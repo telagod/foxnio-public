@@ -21,7 +21,13 @@ import * as events from "@/app/api/events/route";
 import * as eventsLink from "@/app/api/events/link/route";
 import * as fileIndex from "@/app/api/file-index/route";
 import * as filesPath from "@/app/api/files/[...path]/route";
+import * as foxApprovalsIdDecide from "@/app/api/fox/approvals/[id]/decide/route";
+import * as foxApprovals from "@/app/api/fox/approvals/route";
 import * as foxBriefing from "@/app/api/fox/briefing/route";
+import * as foxMissionsId from "@/app/api/fox/missions/[id]/route";
+import * as foxMissions from "@/app/api/fox/missions/route";
+import * as foxRules from "@/app/api/fox/rules/route";
+import * as foxState from "@/app/api/fox/state/route";
 import * as gitDiff from "@/app/api/git/diff/route";
 import * as gitStatus from "@/app/api/git/status/route";
 import * as githubRepo from "@/app/api/github-repo/route";
@@ -130,7 +136,13 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "events/link": eventsLink,
   "file-index": fileIndex,
   "files/[...path]": filesPath,
+  "fox/approvals/[id]/decide": foxApprovalsIdDecide,
+  "fox/approvals": foxApprovals,
   "fox/briefing": foxBriefing,
+  "fox/missions/[id]": foxMissionsId,
+  "fox/missions": foxMissions,
+  "fox/rules": foxRules,
+  "fox/state": foxState,
   "git/diff": gitDiff,
   "git/status": gitStatus,
   "github-repo": githubRepo,

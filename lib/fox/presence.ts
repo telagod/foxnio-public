@@ -62,10 +62,19 @@ export function derivePrimaryFoxSummary(input: {
   briefing: FoxBriefingSnapshot | null;
   onlineHostCount: number;
   offlineHostCount: number;
+  pendingApprovals?: number;
   reading?: boolean;
   now?: number;
 }): DerivedPrimaryFox {
-  const { live, briefing, onlineHostCount, offlineHostCount, reading = false, now = Date.now() } = input;
+  const {
+    live,
+    briefing,
+    onlineHostCount,
+    offlineHostCount,
+    pendingApprovals = 0,
+    reading = false,
+    now = Date.now(),
+  } = input;
 
   const runningCount = live.loaded
     ? live.runningSessionIds.size
@@ -88,7 +97,8 @@ export function derivePrimaryFoxSummary(input: {
   const pendingAsks = Math.max(awaitingIds.size, briefing?.counts.awaitingInput ?? 0);
   const errorCount = Math.max(errorIds.size, briefing?.counts.errors ?? 0);
   const hasError = errorCount > 0;
-  const attentionCount = pendingAsks + errorCount;
+  const normalizedApprovals = Math.max(0, Math.floor(pendingApprovals));
+  const attentionCount = normalizedApprovals + pendingAsks + errorCount;
 
   let unreadReadyCount = 0;
   for (const id of live.unreadSessionIds) {
@@ -100,7 +110,7 @@ export function derivePrimaryFoxSummary(input: {
   const effectiveOfflineHosts = Math.max(offlineHostCount, briefing?.offlineHosts.length ?? 0);
 
   const visualState = deriveFoxDotVisualState({
-    pendingApprovals: 0,
+    pendingApprovals: normalizedApprovals,
     pendingAsks,
     errorCount,
     runningCount,
@@ -110,9 +120,9 @@ export function derivePrimaryFoxSummary(input: {
 
   let statusKind: FoxPrimaryStatusKind = "idle";
   let statusLine = `${onlineHostCount} online`;
-  if (pendingAsks > 0) {
+  if (normalizedApprovals > 0 || pendingAsks > 0) {
     statusKind = "attention";
-    statusLine = `${pendingAsks} awaiting input`;
+    statusLine = `${normalizedApprovals + pendingAsks} awaiting input`;
   } else if (hasError) {
     statusKind = "error";
     statusLine = `${errorCount} error`;
@@ -141,7 +151,7 @@ export function derivePrimaryFoxSummary(input: {
       updatedAt: new Date(now).toISOString(),
       visualState,
       runningWorkers: runningCount,
-      pendingApprovals: 0,
+      pendingApprovals: normalizedApprovals,
       pendingAsks,
       awaitingSignOff: deliverableCount > 0,
     },

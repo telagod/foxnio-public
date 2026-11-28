@@ -15,6 +15,7 @@ export interface FoxBriefingCardProps {
   briefing: FoxBriefingSnapshot | null;
   loading: boolean;
   error: string | null;
+  agentToolsEnabled?: boolean;
   onRefresh: () => void;
   onClose: () => void;
   onSelectSession: (sessionId: string, hostId: string) => void;
@@ -62,6 +63,7 @@ export function FoxBriefingCard({
   briefing,
   loading,
   error,
+  agentToolsEnabled,
   onRefresh,
   onClose,
   onSelectSession,
@@ -114,6 +116,13 @@ export function FoxBriefingCard({
         <div className="fox-briefing-partial-banner" role="status" data-testid="fox-briefing-partial">
           <AlertTriangle size={14} strokeWidth={1.9} aria-hidden="true" />
           <span>{t("fox.briefingPartialWarning", { hosts: offlineHostNames })}</span>
+        </div>
+      )}
+
+      {agentToolsEnabled === false && (
+        <div className="fox-briefing-agent-tools-notice" data-testid="fox-briefing-agent-tools-off">
+          <AlertTriangle size={13} strokeWidth={1.9} aria-hidden="true" />
+          <span>{t("fox.briefingAgentToolsOff")}</span>
         </div>
       )}
 

@@ -7679,3 +7679,389 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
 .fox-briefing-error {
   color: var(--status-error);
 }
+.fox-briefing-agent-tools-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-dim) 10%, transparent);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+/* Phase 5B: Primary FOX + Topic Missions & Non-Blocking Inline Approval Cards */
+.fox-presence-primary-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fox-presence-primary-wrap .fox-presence-row {
+  flex: 1;
+  min-width: 0;
+}
+.fox-new-mission-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm);
+}
+.fox-new-mission-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.fox-new-mission-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.fox-mission-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  margin-top: 3px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--bg-panel) 90%, var(--bg));
+}
+.fox-mission-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.fox-mission-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.fox-missions-list {
+  list-style: none;
+  margin: 3px 0 0;
+  padding: 0 0 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.fox-mission-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+  transition: background var(--dur-fast) var(--ease-out-warm);
+}
+.fox-mission-item:hover,
+.fox-mission-item.active {
+  background: var(--bg-selected);
+}
+.fox-mission-row {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  cursor: pointer;
+}
+.fox-mission-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.fox-mission-title {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fox-mission-subtitle {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fox-mission-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out-warm);
+}
+.fox-mission-item:hover .fox-mission-row-actions,
+.fox-mission-item:focus-within .fox-mission-row-actions {
+  opacity: 1;
+}
+.fox-mission-action-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.fox-mission-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.fox-approval-card {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--status-warning) 44%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-panel) 94%, var(--bg));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+}
+.fox-approval-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fox-approval-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fox-approval-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.fox-approval-nonblocking-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--status-warning) 16%, transparent);
+  color: var(--status-warning);
+}
+.fox-approval-host-pill {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+.fox-approval-intent {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.4;
+}
+.fox-approval-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.fox-approval-meta-label {
+  color: var(--text-dim);
+}
+.fox-approval-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text);
+  word-break: break-all;
+}
+.fox-approval-alias-pill {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+}
+.fox-approval-risks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.fox-approval-risks li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fox-approval-nonsandbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.fox-approval-error {
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--status-error) 14%, transparent);
+  color: var(--status-error);
+  font-size: 11.5px;
+}
+.fox-approval-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fox-approval-scope-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.fox-approval-scope-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.fox-approval-scope-btn {
+  padding: 2px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.fox-approval-scope-btn.active {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 500;
+}
+.fox-approval-actions,
+.fox-approval-deny-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fox-approval-deny-input {
+  flex: 1;
+  min-width: 180px;
+  height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.fox-approval-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.fox-approval-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.fox-approval-btn-primary {
+  background: var(--accent);
+  color: var(--bg);
+}
+.fox-approval-btn-secondary {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.fox-approval-btn-deny {
+  background: color-mix(in srgb, var(--status-error) 12%, transparent);
+  color: var(--status-error);
+  border-color: color-mix(in srgb, var(--status-error) 28%, transparent);
+}
+.fox-approval-btn-ghost {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+.fox-approval-settled {
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 9px;
+  background: var(--bg-panel);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.fox-approval-settled-intent {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.fox-approval-settled-status {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--status-success);
+}
+.fox-approval-settled-denied .fox-approval-settled-status,
+.fox-approval-settled-expired .fox-approval-settled-status {
+  color: var(--status-error);
+}
+.fox-approval-settled-reason {
+  color: var(--text-dim);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

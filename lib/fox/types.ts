@@ -128,3 +128,201 @@ export function isFoxBriefingSnapshot(value: unknown): value is FoxBriefingSnaps
   }
   return Array.isArray(value.items) && value.items.every(isBriefingItem);
 }
+
+export type FoxMissionStatus = "active" | "paused" | "completed" | "archived";
+
+export interface FoxMissionBudget {
+  maxConcurrentWorkers: number;
+  maxDispatches: number;
+  dispatchesUsed: number;
+  maxReworkPerItem: number;
+}
+
+export interface FoxMissionRecord {
+  missionId: string;
+  title: string;
+  objective: string;
+  sessionId: string;
+  hostId: string;
+  cwd: string;
+  workspaceRoots: string[];
+  status: FoxMissionStatus;
+  epoch: number;
+  budget: FoxMissionBudget;
+  persona?: FoxPersona;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FoxPrimaryPointer {
+  sessionId: string | null;
+  hostId: string;
+  cwd: string | null;
+  epoch: number;
+  updatedAt: number;
+}
+
+export type FoxActionKind =
+  | "file_write"
+  | "create_worktree"
+  | "run_mutating_command"
+  | "git_commit"
+  | "git_push"
+  | "dispatch_worker";
+
+export const FOX_ACTION_KINDS: readonly FoxActionKind[] = [
+  "file_write",
+  "create_worktree",
+  "run_mutating_command",
+  "git_commit",
+  "git_push",
+  "dispatch_worker",
+];
+
+export type FoxRuleScope =
+  | { kind: "mission"; missionId: string }
+  | { kind: "workspace"; canonicalRoot: string; hostId: string }
+  | { kind: "global" };
+
+export interface FoxCustomRule {
+  id: string;
+  label: string;
+  effect: "allow" | "read_only_lock";
+  actions: FoxActionKind[];
+  scope: FoxRuleScope;
+  enabled: boolean;
+  createdAt: number;
+  source: "approval_card" | "settings" | "manual";
+}
+
+export type FoxApprovalStatus = "pending" | "approved_once" | "approved_rule" | "denied" | "expired";
+
+export type FoxApprovalDecision = "allow_once" | "always_allow" | "deny";
+
+export interface FoxApprovalRequest {
+  id: string;
+  entityKind: FoxEntityKind;
+  missionId: string | null;
+  sessionId: string;
+  workerSessionId?: string;
+  hostId: string;
+  hostLabel: string;
+  intentSummary: string;
+  action: FoxActionKind;
+  canonicalTargetPath: string;
+  requestedPath: string;
+  paramsDigest: string;
+  sessionEpoch: number;
+  riskNotes: string[];
+  status: FoxApprovalStatus;
+  createdAt: number;
+  resolvedAt?: number;
+  denyReason?: string;
+  createdRuleId?: string;
+  ruleScopeKind?: "mission" | "workspace";
+}
+
+export interface FoxMissionLiveSummary extends FoxMissionRecord {
+  runningWorkers: number;
+  totalWorkers: number;
+  pendingApprovals: number;
+  visualState: FoxDotVisualState;
+}
+
+export interface FoxStateSnapshot {
+  primary: FoxPrimaryPointer;
+  missions: FoxMissionLiveSummary[];
+  rules: FoxCustomRule[];
+  pendingApprovals: FoxApprovalRequest[];
+  recentApprovals: FoxApprovalRequest[];
+  agentToolsEnabled: boolean;
+  nonSandboxNotice: true;
+}
+
+export function isFoxActionKind(value: unknown): value is FoxActionKind {
+  return typeof value === "string" && (FOX_ACTION_KINDS as readonly string[]).includes(value);
+}
+
+function isVisualState(value: unknown): value is FoxDotVisualState {
+  return value === "idle" || value === "reading" || value === "working" || value === "attention" || value === "done";
+}
+
+function isPrimaryPointer(value: unknown): value is FoxPrimaryPointer {
+  if (!isRecord(value)) return false;
+  return (
+    (value.sessionId === null || typeof value.sessionId === "string")
+    && typeof value.hostId === "string"
+    && (value.cwd === null || typeof value.cwd === "string")
+    && isFiniteNumber(value.epoch)
+    && isFiniteNumber(value.updatedAt)
+  );
+}
+
+function isMissionSummary(value: unknown): value is FoxMissionLiveSummary {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.missionId === "string"
+    && typeof value.title === "string"
+    && typeof value.objective === "string"
+    && typeof value.sessionId === "string"
+    && typeof value.hostId === "string"
+    && typeof value.cwd === "string"
+    && Array.isArray(value.workspaceRoots)
+    && (value.status === "active" || value.status === "paused" || value.status === "completed" || value.status === "archived")
+    && isFiniteNumber(value.epoch)
+    && isRecord(value.budget)
+    && isFiniteNumber(value.runningWorkers)
+    && isFiniteNumber(value.totalWorkers)
+    && isFiniteNumber(value.pendingApprovals)
+    && isVisualState(value.visualState)
+  );
+}
+
+function isCustomRule(value: unknown): value is FoxCustomRule {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string"
+    && typeof value.label === "string"
+    && (value.effect === "allow" || value.effect === "read_only_lock")
+    && Array.isArray(value.actions)
+    && value.actions.every(isFoxActionKind)
+    && isRecord(value.scope)
+    && typeof value.enabled === "boolean"
+    && isFiniteNumber(value.createdAt)
+  );
+}
+
+function isApprovalRequest(value: unknown): value is FoxApprovalRequest {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string"
+    && (value.entityKind === "primary" || value.entityKind === "mission")
+    && (value.missionId === null || typeof value.missionId === "string")
+    && typeof value.sessionId === "string"
+    && typeof value.hostId === "string"
+    && typeof value.hostLabel === "string"
+    && typeof value.intentSummary === "string"
+    && isFoxActionKind(value.action)
+    && typeof value.canonicalTargetPath === "string"
+    && typeof value.requestedPath === "string"
+    && typeof value.paramsDigest === "string"
+    && isFiniteNumber(value.sessionEpoch)
+    && Array.isArray(value.riskNotes)
+    && (value.status === "pending" || value.status === "approved_once" || value.status === "approved_rule" || value.status === "denied" || value.status === "expired")
+    && isFiniteNumber(value.createdAt)
+  );
+}
+
+/** Validate untrusted JSON responses for `GET /api/fox/state`. */
+export function isFoxStateSnapshot(value: unknown): value is FoxStateSnapshot {
+  if (!isRecord(value)) return false;
+  return (
+    isPrimaryPointer(value.primary)
+    && Array.isArray(value.missions) && value.missions.every(isMissionSummary)
+    && Array.isArray(value.rules) && value.rules.every(isCustomRule)
+    && Array.isArray(value.pendingApprovals) && value.pendingApprovals.every(isApprovalRequest)
+    && Array.isArray(value.recentApprovals) && value.recentApprovals.every(isApprovalRequest)
+    && typeof value.agentToolsEnabled === "boolean"
+    && value.nonSandboxNotice === true
+  );
+}

@@ -1,0 +1,328 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { LiveSessionsSnapshot } from "@/lib/live-sessions-store";
+import {
+  isFoxStateSnapshot,
+  type FoxActionKind,
+  type FoxApprovalDecision,
+  type FoxApprovalRequest,
+  type FoxCustomRule,
+  type FoxMissionStatus,
+  type FoxRuleScope,
+  type FoxStateSnapshot,
+} from "@/lib/fox/types";
+
+const FOX_STATE_CHANNEL = "omp-web:fox-state";
+const FOX_STATE_STORAGE_PING = "omp-web:fox-state-ping";
+const DEBOUNCE_REFRESH_MS = 400;
+
+export interface DecideApprovalOutcome {
+  ok: boolean;
+  conflict?: boolean;
+  error?: string;
+  approval?: FoxApprovalRequest;
+}
+
+export interface UseFoxStateResult {
+  state: FoxStateSnapshot | null;
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  bindPrimarySession: (input: { sessionId: string | null; hostId?: string; cwd?: string | null; resetEpoch?: boolean }) => Promise<boolean>;
+  createMission: (input: { title: string; objective: string; sessionId: string; hostId?: string; cwd: string; workspaceRoots?: string[] }) => Promise<FoxStateSnapshot["missions"][number] | null>;
+  updateMission: (missionId: string, patch: { status?: FoxMissionStatus; title?: string; sessionId?: string; cwd?: string }) => Promise<boolean>;
+  archiveMission: (missionId: string) => Promise<boolean>;
+  decideApproval: (approvalId: string, input: { decision: FoxApprovalDecision; ruleScope?: "mission" | "workspace"; denyReason?: string }) => Promise<DecideApprovalOutcome>;
+  createRule: (input: { label: string; effect: "allow" | "read_only_lock"; actions: FoxActionKind[]; scope: FoxRuleScope }) => Promise<FoxCustomRule | null>;
+  updateRule: (ruleId: string, patch: { enabled?: boolean; label?: string; actions?: FoxActionKind[] }) => Promise<boolean>;
+  deleteRule: (ruleId: string) => Promise<boolean>;
+}
+
+function broadcastFoxStateChange(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (typeof BroadcastChannel === "function") {
+      const channel = new BroadcastChannel(FOX_STATE_CHANNEL);
+      channel.postMessage({ type: "fox_state_changed", at: Date.now() });
+      channel.close();
+    }
+  } catch {
+    // ignore environments without BroadcastChannel
+  }
+  try {
+    window.localStorage.setItem(FOX_STATE_STORAGE_PING, String(Date.now()));
+  } catch {
+    // ignore storage failures
+  }
+}
+
+/**
+ * Shared client state hook for Primary FOX, parallel Topic Missions,
+ * non-blocking approval cards, and Custom Rules (with multi-tab sync).
+ */
+export function useFoxState({
+  live,
+  enabled = true,
+}: {
+  live: LiveSessionsSnapshot;
+  enabled?: boolean;
+}): UseFoxStateResult {
+  const [state, setState] = useState<FoxStateSnapshot | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const initialLoadedRef = useRef(false);
+
+  const fetchState = useCallback(async () => {
+    if (!enabled) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    try {
+      const response = await fetch("/api/fox/state", {
+        method: "GET",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || !mountedRef.current) return;
+      if (!response.ok) {
+        setError(`HTTP ${response.status}`);
+        return;
+      }
+      const data: unknown = await response.json();
+      if (controller.signal.aborted || !mountedRef.current) return;
+      if (isFoxStateSnapshot(data)) {
+        setState(data);
+        setError(null);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!controller.signal.aborted && mountedRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [enabled]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const signature = `${live.sessions.length}:${live.runningSessionIds.size}:${live.awaitingInputIds.size}`;
+
+  useEffect(() => {
+    if (!enabled) return;
+    if (!initialLoadedRef.current) {
+      initialLoadedRef.current = true;
+      void fetchState();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchState();
+    }, DEBOUNCE_REFRESH_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [enabled, signature, fetchState]);
+
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") return;
+    let channel: BroadcastChannel | null = null;
+    const onSync = () => {
+      void fetchState();
+    };
+    try {
+      if (typeof BroadcastChannel === "function") {
+        channel = new BroadcastChannel(FOX_STATE_CHANNEL);
+        channel.onmessage = onSync;
+      }
+    } catch {
+      channel = null;
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === FOX_STATE_STORAGE_PING) onSync();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      channel?.close();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [enabled, fetchState]);
+
+  const bindPrimarySession = useCallback(async (input: {
+    sessionId: string | null;
+    hostId?: string;
+    cwd?: string | null;
+    resetEpoch?: boolean;
+  }): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/fox/state", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      if (!response.ok) return false;
+      await fetchState();
+      broadcastFoxStateChange();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [fetchState]);
+
+  const createMission = useCallback(async (input: {
+    title: string;
+    objective: string;
+    sessionId: string;
+    hostId?: string;
+    cwd: string;
+    workspaceRoots?: string[];
+  }) => {
+    try {
+      const response = await fetch("/api/fox/missions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { mission?: FoxStateSnapshot["missions"][number] };
+      await fetchState();
+      broadcastFoxStateChange();
+      return data.mission ?? null;
+    } catch {
+      return null;
+    }
+  }, [fetchState]);
+
+  const updateMission = useCallback(async (
+    missionId: string,
+    patch: { status?: FoxMissionStatus; title?: string; sessionId?: string; cwd?: string },
+  ): Promise<boolean> => {
+    try {
+      const response = await fetch(`/api/fox/missions/${encodeURIComponent(missionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!response.ok) return false;
+      await fetchState();
+      broadcastFoxStateChange();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [fetchState]);
+
+  const archiveMission = useCallback(async (missionId: string): Promise<boolean> => {
+    return updateMission(missionId, { status: "archived" });
+  }, [updateMission]);
+
+  const decideApproval = useCallback(async (
+    approvalId: string,
+    input: { decision: FoxApprovalDecision; ruleScope?: "mission" | "workspace"; denyReason?: string },
+  ): Promise<DecideApprovalOutcome> => {
+    try {
+      const response = await fetch(`/api/fox/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        conflict?: boolean;
+        approval?: FoxApprovalRequest;
+      };
+      if (response.status === 409 && data.conflict) {
+        await fetchState();
+        broadcastFoxStateChange();
+        return { ok: false, conflict: true, approval: data.approval };
+      }
+      if (!response.ok) {
+        return { ok: false, error: data.error || `HTTP ${response.status}` };
+      }
+      await fetchState();
+      broadcastFoxStateChange();
+      return { ok: true, approval: data.approval };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [fetchState]);
+
+  const createRule = useCallback(async (input: {
+    label: string;
+    effect: "allow" | "read_only_lock";
+    actions: FoxActionKind[];
+    scope: FoxRuleScope;
+  }): Promise<FoxCustomRule | null> => {
+    try {
+      const response = await fetch("/api/fox/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { rule?: FoxCustomRule };
+      await fetchState();
+      broadcastFoxStateChange();
+      return data.rule ?? null;
+    } catch {
+      return null;
+    }
+  }, [fetchState]);
+
+  const updateRule = useCallback(async (
+    ruleId: string,
+    patch: { enabled?: boolean; label?: string; actions?: FoxActionKind[] },
+  ): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/fox/rules", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: ruleId, ...patch }),
+      });
+      if (!response.ok) return false;
+      await fetchState();
+      broadcastFoxStateChange();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [fetchState]);
+
+  const deleteRule = useCallback(async (ruleId: string): Promise<boolean> => {
+    try {
+      const response = await fetch(`/api/fox/rules?id=${encodeURIComponent(ruleId)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) return false;
+      await fetchState();
+      broadcastFoxStateChange();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [fetchState]);
+
+  return {
+    state,
+    loading,
+    error,
+    refresh: fetchState,
+    bindPrimarySession,
+    createMission,
+    updateMission,
+    archiveMission,
+    decideApproval,
+    createRule,
+    updateRule,
+    deleteRule,
+  };
+}
