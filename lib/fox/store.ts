@@ -22,10 +22,20 @@ import {
 } from "./policy";
 import { deriveFoxDotVisualState } from "./presence";
 import {
+  defaultFoxAttentionSettings,
+  defaultFoxRosterConfig,
+  defaultFoxRoutines,
+  executeReadOnlyRoutineScan,
+  isValidClockTime,
+  localDateKey,
+} from "./routines";
+import {
   FOX_ACTION_KINDS,
   type FoxActionKind,
   type FoxApprovalDecision,
   type FoxApprovalRequest,
+  type FoxAttentionSettings,
+  type FoxBriefingSnapshot,
   type FoxCriterionStatus,
   type FoxCustomRule,
   type FoxEntityKind,
@@ -38,8 +48,16 @@ import {
   type FoxMissionWorkbenchSnapshot,
   type FoxPersona,
   type FoxPrimaryPointer,
+  type FoxProactiveUsageToday,
+  type FoxQuietHoursConfig,
   type FoxRepoGitState,
+  type FoxRosterConfig,
+  type FoxRoutineRecord,
+  type FoxRoutineRunResult,
+  type FoxRoutineTemplateId,
+  type FoxRoutineTrigger,
   type FoxRuleScope,
+  type FoxSettingsSnapshot,
   type FoxStateSnapshot,
   type FoxWorkerLiveSnapshot,
   type FoxWorkerLiveSummary,
@@ -70,6 +88,29 @@ interface PersistedFoxState {
   rules: FoxCustomRule[];
   approvals: FoxApprovalRequest[];
   evidence: FoxEvidenceItem[];
+  routines: FoxRoutineRecord[];
+  attention: FoxAttentionSettings;
+  roster: FoxRosterConfig;
+  proactiveUsage: FoxProactiveUsageToday;
+}
+
+function emptyUsage(now = new Date()): FoxProactiveUsageToday {
+  return {
+    dateKey: localDateKey(now),
+    sentCount: 0,
+    suppressedQuietCount: 0,
+    suppressedBudgetCount: 0,
+    transientRetriesUsed: 0,
+  };
+}
+
+function currentProactiveUsage(
+  usage: FoxProactiveUsageToday | undefined,
+  now = new Date(),
+): FoxProactiveUsageToday {
+  const today = localDateKey(now);
+  if (usage && usage.dateKey === today) return usage;
+  return emptyUsage(now);
 }
 
 function defaultBudget(): FoxMissionBudget {
@@ -95,6 +136,10 @@ function emptyState(): PersistedFoxState {
     rules: [],
     approvals: [],
     evidence: [],
+    routines: defaultFoxRoutines(),
+    attention: defaultFoxAttentionSettings(),
+    roster: defaultFoxRosterConfig(),
+    proactiveUsage: emptyUsage(),
   };
 }
 
@@ -119,6 +164,60 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
       }
     : base.primary;
 
+  const routines = Array.isArray(raw.routines) && raw.routines.length > 0
+    ? (raw.routines as FoxRoutineRecord[]).map((item) => ({
+        ...item,
+        tier: "tier1_readonly" as const,
+      }))
+    : base.routines;
+
+  const rawAttention = isRecord(raw.attention) ? raw.attention : null;
+  const rawQuiet = rawAttention && isRecord(rawAttention.quietHours) ? rawAttention.quietHours : null;
+  const attention: FoxAttentionSettings = {
+    dailyProactiveCap:
+      rawAttention && typeof rawAttention.dailyProactiveCap === "number" && Number.isFinite(rawAttention.dailyProactiveCap)
+        ? Math.max(0, Math.min(20, Math.floor(rawAttention.dailyProactiveCap)))
+        : base.attention.dailyProactiveCap,
+    transientRetryCap:
+      rawAttention && typeof rawAttention.transientRetryCap === "number" && Number.isFinite(rawAttention.transientRetryCap)
+        ? Math.max(0, Math.min(5, Math.floor(rawAttention.transientRetryCap)))
+        : base.attention.transientRetryCap,
+    quietHours: {
+      enabled: rawQuiet?.enabled === true,
+      start: typeof rawQuiet?.start === "string" && isValidClockTime(rawQuiet.start) ? rawQuiet.start.trim() : base.attention.quietHours.start,
+      end: typeof rawQuiet?.end === "string" && isValidClockTime(rawQuiet.end) ? rawQuiet.end.trim() : base.attention.quietHours.end,
+    },
+    quietHoursNeverBlockMissions: true,
+  };
+
+  const rawRoster = isRecord(raw.roster) ? raw.roster : null;
+  const roster: FoxRosterConfig = {
+    multiPersonaEnabled: rawRoster?.multiPersonaEnabled === true,
+    profiles: Array.isArray(rawRoster?.profiles) && rawRoster.profiles.length > 0
+      ? (rawRoster.profiles as FoxRosterConfig["profiles"])
+      : base.roster.profiles,
+  };
+
+  const rawUsage = isRecord(raw.proactiveUsage) ? raw.proactiveUsage : null;
+  const proactiveUsage: FoxProactiveUsageToday = rawUsage && typeof rawUsage.dateKey === "string"
+    ? {
+        dateKey: rawUsage.dateKey,
+        sentCount: typeof rawUsage.sentCount === "number" && Number.isFinite(rawUsage.sentCount) ? rawUsage.sentCount : 0,
+        suppressedQuietCount:
+          typeof rawUsage.suppressedQuietCount === "number" && Number.isFinite(rawUsage.suppressedQuietCount)
+            ? rawUsage.suppressedQuietCount
+            : 0,
+        suppressedBudgetCount:
+          typeof rawUsage.suppressedBudgetCount === "number" && Number.isFinite(rawUsage.suppressedBudgetCount)
+            ? rawUsage.suppressedBudgetCount
+            : 0,
+        transientRetriesUsed:
+          typeof rawUsage.transientRetriesUsed === "number" && Number.isFinite(rawUsage.transientRetriesUsed)
+            ? rawUsage.transientRetriesUsed
+            : 0,
+      }
+    : base.proactiveUsage;
+
   return {
     version: 1,
     primary,
@@ -126,6 +225,10 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
     rules: Array.isArray(raw.rules) ? (raw.rules as FoxCustomRule[]) : [],
     approvals: Array.isArray(raw.approvals) ? (raw.approvals as FoxApprovalRequest[]) : [],
     evidence: Array.isArray(raw.evidence) ? (raw.evidence as FoxEvidenceItem[]) : [],
+    routines,
+    attention,
+    roster,
+    proactiveUsage: currentProactiveUsage(proactiveUsage),
   };
 }
 
@@ -1145,4 +1248,230 @@ export async function buildWorkerLiveSnapshot(sessionId: string): Promise<FoxWor
     recentMessages,
     changedFiles,
   };
+}
+
+function toSettingsSnapshot(state: PersistedFoxState, now = new Date()): FoxSettingsSnapshot {
+  const activeAuthorizedMissionsCount = state.missions.filter((m) => m.status === "active").length;
+  return {
+    rules: state.rules,
+    routines: state.routines,
+    attention: { ...state.attention, quietHoursNeverBlockMissions: true },
+    roster: state.roster,
+    proactiveUsageToday: currentProactiveUsage(state.proactiveUsage, now),
+    activeAuthorizedMissionsCount,
+  };
+}
+
+export function getFoxSettingsSnapshot(): FoxSettingsSnapshot {
+  return toSettingsSnapshot(readStateFromDisk());
+}
+
+export function updateFoxAttentionSettings(patch: {
+  dailyProactiveCap?: number;
+  transientRetryCap?: number;
+  quietHours?: Partial<FoxQuietHoursConfig>;
+}): FoxSettingsSnapshot {
+  return withLockedFoxState((state) => {
+    const nextAttention: FoxAttentionSettings = {
+      ...state.attention,
+      quietHours: { ...state.attention.quietHours },
+      quietHoursNeverBlockMissions: true,
+    };
+
+    if (patch.dailyProactiveCap !== undefined) {
+      if (typeof patch.dailyProactiveCap !== "number" || !Number.isFinite(patch.dailyProactiveCap)) {
+        throw new FoxStoreError(400, "invalid_attention_cap", "dailyProactiveCap must be a finite number.");
+      }
+      nextAttention.dailyProactiveCap = Math.max(0, Math.min(20, Math.floor(patch.dailyProactiveCap)));
+    }
+    if (patch.transientRetryCap !== undefined) {
+      if (typeof patch.transientRetryCap !== "number" || !Number.isFinite(patch.transientRetryCap)) {
+        throw new FoxStoreError(400, "invalid_retry_cap", "transientRetryCap must be a finite number.");
+      }
+      nextAttention.transientRetryCap = Math.max(0, Math.min(5, Math.floor(patch.transientRetryCap)));
+    }
+    if (patch.quietHours) {
+      if (typeof patch.quietHours.enabled === "boolean") {
+        nextAttention.quietHours.enabled = patch.quietHours.enabled;
+      }
+      if (patch.quietHours.start !== undefined) {
+        if (typeof patch.quietHours.start !== "string" || !isValidClockTime(patch.quietHours.start)) {
+          throw new FoxStoreError(400, "invalid_quiet_hours_time", "quietHours.start must match HH:MM (24-hour).");
+        }
+        nextAttention.quietHours.start = patch.quietHours.start.trim();
+      }
+      if (patch.quietHours.end !== undefined) {
+        if (typeof patch.quietHours.end !== "string" || !isValidClockTime(patch.quietHours.end)) {
+          throw new FoxStoreError(400, "invalid_quiet_hours_time", "quietHours.end must match HH:MM (24-hour).");
+        }
+        nextAttention.quietHours.end = patch.quietHours.end.trim();
+      }
+    }
+
+    state.attention = nextAttention;
+    return { next: state, result: toSettingsSnapshot(state) };
+  });
+}
+
+export function updateFoxRosterConfig(patch: {
+  multiPersonaEnabled?: boolean;
+  toggleProfile?: { id: string; enabled: boolean };
+}): FoxSettingsSnapshot {
+  return withLockedFoxState((state) => {
+    const nextRoster: FoxRosterConfig = {
+      multiPersonaEnabled: typeof patch.multiPersonaEnabled === "boolean"
+        ? patch.multiPersonaEnabled
+        : state.roster.multiPersonaEnabled,
+      profiles: state.roster.profiles.map((profile) => {
+        if (profile.id === "fox-coordinator") return { ...profile, enabled: true };
+        if (patch.toggleProfile && profile.id === patch.toggleProfile.id) {
+          return { ...profile, enabled: Boolean(patch.toggleProfile.enabled) };
+        }
+        return profile;
+      }),
+    };
+    if (patch.toggleProfile && !nextRoster.profiles.some((p) => p.id === patch.toggleProfile?.id)) {
+      throw new FoxStoreError(404, "roster_profile_not_found", `Roster profile not found: ${patch.toggleProfile.id}`);
+    }
+    state.roster = nextRoster;
+    return { next: state, result: toSettingsSnapshot(state) };
+  });
+}
+
+export function listFoxRoutines(): FoxRoutineRecord[] {
+  return readStateFromDisk().routines;
+}
+
+export function createFoxRoutine(input: {
+  name: string;
+  instruction: string;
+  template?: FoxRoutineTemplateId;
+  trigger?: FoxRoutineTrigger;
+  enabled?: boolean;
+}): FoxRoutineRecord {
+  const name = input.name.trim();
+  const instruction = input.instruction.trim();
+  if (!name || !instruction) {
+    throw new FoxStoreError(400, "invalid_routine", "Routine name and read-only instruction are required.");
+  }
+  const now = Date.now();
+  const routine: FoxRoutineRecord = {
+    id: `routine-${randomUUID()}`,
+    template: input.template ?? "custom",
+    name: name.slice(0, 120),
+    instruction: instruction.slice(0, 1000),
+    enabled: input.enabled !== false,
+    tier: "tier1_readonly",
+    trigger: input.trigger ?? { kind: "schedule", timeOfDay: "09:00", weekdaysOnly: true },
+    createdAt: now,
+    updatedAt: now,
+  };
+  return withLockedFoxState((state) => {
+    state.routines = [...state.routines, routine];
+    return { next: state, result: routine };
+  });
+}
+
+export function updateFoxRoutine(
+  id: string,
+  patch: {
+    name?: string;
+    instruction?: string;
+    enabled?: boolean;
+    trigger?: FoxRoutineTrigger;
+  },
+): FoxRoutineRecord {
+  return withLockedFoxState((state) => {
+    const idx = state.routines.findIndex((item) => item.id === id);
+    if (idx < 0) throw new FoxStoreError(404, "routine_not_found", `Routine not found: ${id}`);
+    const current = state.routines[idx];
+    const next: FoxRoutineRecord = {
+      ...current,
+      name: typeof patch.name === "string" && patch.name.trim() ? patch.name.trim().slice(0, 120) : current.name,
+      instruction:
+        typeof patch.instruction === "string" && patch.instruction.trim()
+          ? patch.instruction.trim().slice(0, 1000)
+          : current.instruction,
+      enabled: typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
+      trigger: patch.trigger ?? current.trigger,
+      tier: "tier1_readonly",
+      updatedAt: Date.now(),
+    };
+    state.routines[idx] = next;
+    return { next: state, result: next };
+  });
+}
+
+export function deleteFoxRoutine(id: string): boolean {
+  return withLockedFoxState((state) => {
+    const target = state.routines.find((item) => item.id === id);
+    if (!target) return { result: false };
+    if (target.template !== "custom") {
+      throw new FoxStoreError(400, "builtin_routine_protected", "Built-in routines cannot be deleted; disable them instead.");
+    }
+    state.routines = state.routines.filter((item) => item.id !== id);
+    return { next: state, result: true };
+  });
+}
+
+export async function executeFoxRoutine(
+  id: string,
+  options?: {
+    manual?: boolean;
+    now?: Date;
+    collectBriefing?: () => Promise<FoxBriefingSnapshot>;
+  },
+): Promise<{
+  routine: FoxRoutineRecord;
+  result: FoxRoutineRunResult;
+  settings: FoxSettingsSnapshot;
+}> {
+  const preState = readStateFromDisk();
+  const routine = preState.routines.find((item) => item.id === id);
+  if (!routine) throw new FoxStoreError(404, "routine_not_found", `Routine not found: ${id}`);
+
+  const now = options?.now ?? new Date();
+  const usageBefore = currentProactiveUsage(preState.proactiveUsage, now);
+  const execution = await executeReadOnlyRoutineScan({
+    routine,
+    attention: preState.attention,
+    sentToday: usageBefore.sentCount,
+    manual: options?.manual,
+    now,
+    collectBriefing: options?.collectBriefing,
+  });
+
+  return withLockedFoxState((state) => {
+    const idx = state.routines.findIndex((item) => item.id === id);
+    if (idx < 0) throw new FoxStoreError(404, "routine_not_found", `Routine not found: ${id}`);
+
+    const usage = { ...currentProactiveUsage(state.proactiveUsage, now) };
+    usage.transientRetriesUsed += execution.transientRetriesUsed;
+    if (execution.consumedQuota) usage.sentCount += 1;
+    if (execution.suppressedReason === "quiet_hours") usage.suppressedQuietCount += 1;
+    if (execution.suppressedReason === "daily_cap") usage.suppressedBudgetCount += 1;
+    state.proactiveUsage = usage;
+
+    const updatedRoutine: FoxRoutineRecord = {
+      ...state.routines[idx],
+      tier: "tier1_readonly",
+      lastRunAt: execution.result.executedAt,
+      lastRunSummary: execution.result.summary,
+      lastRunStatus: execution.result.status,
+      updatedAt: Date.now(),
+    };
+    state.routines[idx] = updatedRoutine;
+
+    return {
+      next: state,
+      result: {
+        routine: updatedRoutine,
+        result: {
+          ...execution.result,
+          proactiveQuotaUsedToday: usage.sentCount,
+        },
+        settings: toSettingsSnapshot(state, now),
+      },
+    };
+  });
 }

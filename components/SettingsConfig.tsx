@@ -48,6 +48,7 @@ const McpConfig = dynamic(() => import("./McpConfig").then((module) => module.Mc
 const AgentsConfig = dynamic(() => import("./AgentsConfig").then((module) => module.AgentsConfig), { loading: SettingsTabLoading });
 const HostsConfig = dynamic(() => import("./HostsConfig").then((module) => module.HostsConfig), { loading: SettingsTabLoading });
 const UsageConfig = dynamic(() => import("./UsageConfig").then((module) => module.UsageConfig), { loading: SettingsTabLoading });
+const FoxSettingsConfig = dynamic(() => import("./FoxSettingsConfig").then((module) => module.FoxSettingsConfig), { loading: SettingsTabLoading });
 
 type WindowsServiceStatus = {
   isWindows: boolean;
@@ -198,6 +199,11 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "agent-roster", tab: "agents", sectionKey: "settingsConfig.agentsTitle", labelKey: "settingsTabs.agents.label", descKey: "settingsTabs.agents.description", fallbackSection: "Agents", fallbackLabel: "Agent roster", fallbackDesc: "Browse enabled agents filtered by name and source.", scope: "Native OMP" },
   { id: "agent-model", tab: "agents", sectionKey: "settingsConfig.agentsTitle", labelKey: "agentsConfig.modelRoles", descKey: "modelsConfig.modelRolesDesc", fallbackSection: "Agents", fallbackLabel: "Agent model", fallbackDesc: "Model mapping and reasoning effort per agent role.", scope: "Native OMP" },
   { id: "agent-tools", tab: "agents", sectionKey: "settingsConfig.agentsTitle", labelKey: "agentsConfig.tools", descKey: "settingsTabs.agents.description", fallbackSection: "Agents", fallbackLabel: "Agent tools", fallbackDesc: "Allowed tools and delegated task prompt per agent.", scope: "Native OMP" },
+  // FOX
+  { id: "fox-rules", tab: "fox", sectionKey: "settingsConfig.foxTitle", labelKey: "fox.settings.rulesTitle", descKey: "fox.settings.rulesDesc", fallbackSection: "FOX", fallbackLabel: "Custom Rules & Read-Only Locks", fallbackDesc: "Manage workspace write permissions and read-only locks while keeping Tier 3 invariants locked.", scope: "UI" },
+  { id: "fox-routines", tab: "fox", sectionKey: "settingsConfig.foxTitle", labelKey: "fox.settings.routinesTitle", descKey: "fox.settings.routinesDesc", fallbackSection: "FOX", fallbackLabel: "Declarative Routines", fallbackDesc: "Tier 1 Read-Only schedules and event checks replacing continuous polling.", scope: "UI" },
+  { id: "fox-quiet-hours", tab: "fox", sectionKey: "settingsConfig.foxTitle", labelKey: "fox.settings.attentionTitle", descKey: "fox.settings.attentionDesc", fallbackSection: "FOX", fallbackLabel: "Quiet Hours & Attention Budget", fallbackDesc: "Cap daily proactive digests and configure quiet hours without blocking Missions.", scope: "UI" },
+  { id: "fox-roster", tab: "fox", sectionKey: "settingsConfig.foxTitle", labelKey: "fox.settings.rosterTitle", descKey: "fox.settings.rosterDesc", fallbackSection: "FOX", fallbackLabel: "FOX Roster (v2.5)", fallbackDesc: "Configure multi-persona engineering teammate profiles.", scope: "UI" },
   // Extensions & Tools
   { id: "load-project-mcp-servers", tab: "mcp", sectionKey: "settingsConfig.extensionsTools", labelKey: "settingsConfig.loadProjectMcp", descKey: "settingsConfig.loadProjectMcpDesc", fallbackSection: "Extensions & Tools", fallbackLabel: "Load Project MCP Servers", fallbackDesc: "Allow project-root MCP configuration to be discovered.", scope: "Native OMP" },
   { id: "render-mcp-markdown", tab: "mcp", sectionKey: "settingsConfig.extensionsTools", labelKey: "settingsConfig.renderMcpMarkdown", descKey: "settingsConfig.renderMcpMarkdownDesc", fallbackSection: "Extensions & Tools", fallbackLabel: "Render MCP Markdown", fallbackDesc: "Render non-JSON MCP results as Markdown in transcript.", scope: "Native OMP" },
@@ -2044,6 +2050,27 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                   </p>
                 </div>
                 {panelsUnavailable ? remoteUnavailable : <AgentsConfig cwd={panelCwd} userOnly={remoteHost} />}
+              </div>
+            )}
+
+            {/* FOX TAB */}
+            {currentTab === "fox" && (
+              <div
+                role="tabpanel"
+                id="settings-panel-fox"
+                aria-labelledby="settings-tab-fox"
+                className="settings-panel-inner"
+                style={{ padding: isMobile ? "16px 14px 32px" : "32px 24px 64px", gap: 16 }}
+              >
+                <div style={{ marginBottom: 4 }}>
+                  <h2 className="display-serif" style={{ fontSize: "var(--text-2xl)", fontWeight: 600, margin: 0, color: "var(--text)", letterSpacing: "-0.01em" }}>
+                    {t("settingsConfig.foxTitle")}
+                  </h2>
+                  <p className="settings-content-subtitle" style={{ margin: "4px 0 16px", fontSize: "var(--text-md)", color: "var(--text-muted)", lineHeight: 1.45 }}>
+                    {t("settingsConfig.foxDesc")}
+                  </p>
+                </div>
+                <FoxSettingsConfig cwd={panelCwd} />
               </div>
             )}
 

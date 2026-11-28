@@ -8606,3 +8606,178 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
 .fox-evidence-complete-btn {
   align-self: flex-end;
 }
+
+/* Phase 5D: FOX Settings Tab (Custom Rules, Routines, Quiet Hours, v2.5 Roster) */
+.fox-settings-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 900px;
+}
+.fox-settings-loading {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding: 16px 0;
+}
+.fox-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.fox-settings-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fox-settings-section-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.fox-settings-section-desc {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.fox-settings-tier3-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--status-warning) 10%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--status-warning) 28%, var(--border));
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.fox-settings-guarantee {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--status-success) 10%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--status-success) 28%, var(--border));
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.45;
+}
+.fox-settings-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.fox-settings-form-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fox-settings-input {
+  flex: 1;
+  min-width: 180px;
+  height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.fox-settings-select,
+.fox-settings-time {
+  height: 30px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.fox-settings-empty {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 4px 0;
+}
+.fox-settings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fox-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  flex-wrap: wrap;
+}
+.fox-settings-row-main {
+  flex: 1;
+  min-width: 200px;
+}
+.fox-settings-row-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fox-settings-row-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.fox-settings-row-meta {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.fox-settings-routine-run {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--accent);
+}
+.fox-settings-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fox-settings-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.fox-settings-pill-lock {
+  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
+  color: var(--status-warning);
+}
+.fox-settings-pill-allow {
+  border-color: color-mix(in srgb, var(--status-success) 35%, transparent);
+  color: var(--status-success);
+}
+.fox-settings-pill-tier1 {
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+}

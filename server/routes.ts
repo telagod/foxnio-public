@@ -28,7 +28,9 @@ import * as foxMissionsIdEvidence from "@/app/api/fox/missions/[id]/evidence/rou
 import * as foxMissionsId from "@/app/api/fox/missions/[id]/route";
 import * as foxMissionsIdWorkbench from "@/app/api/fox/missions/[id]/workbench/route";
 import * as foxMissions from "@/app/api/fox/missions/route";
+import * as foxRoutines from "@/app/api/fox/routines/route";
 import * as foxRules from "@/app/api/fox/rules/route";
+import * as foxSettings from "@/app/api/fox/settings/route";
 import * as foxState from "@/app/api/fox/state/route";
 import * as foxWorkersSessionIdLive from "@/app/api/fox/workers/[sessionId]/live/route";
 import * as gitDiff from "@/app/api/git/diff/route";
@@ -146,7 +148,9 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/missions/[id]": foxMissionsId,
   "fox/missions/[id]/workbench": foxMissionsIdWorkbench,
   "fox/missions": foxMissions,
+  "fox/routines": foxRoutines,
   "fox/rules": foxRules,
+  "fox/settings": foxSettings,
   "fox/state": foxState,
   "fox/workers/[sessionId]/live": foxWorkersSessionIdLive,
   "git/diff": gitDiff,

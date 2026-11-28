@@ -487,3 +487,160 @@ export function isFoxWorkerLiveSnapshot(value: unknown): value is FoxWorkerLiveS
     && Array.isArray(value.changedFiles)
   );
 }
+
+/** Phase 5D: Declarative Tier 1 read-only Routines, Quiet Hours, Attention Budget & v2.5 Roster. */
+export type FoxRoutineTemplateId =
+  | "morning_digest"
+  | "stalled_worker_watch"
+  | "post_merge_ci_check"
+  | "custom";
+
+export type FoxRoutineTrigger =
+  | { kind: "schedule"; timeOfDay: string; weekdaysOnly?: boolean }
+  | { kind: "on_return"; minAwayMinutes: number }
+  | { kind: "event"; event: "worker_stalled" | "repo_changed" };
+
+export type FoxRoutineRunStatus =
+  | "ok"
+  | "suppressed_quiet"
+  | "suppressed_budget"
+  | "error";
+
+export interface FoxRoutineRecord {
+  id: string;
+  template: FoxRoutineTemplateId;
+  name: string;
+  instruction: string;
+  enabled: boolean;
+  /** Unattended Routines are unconditionally locked to Tier 1 read-only inspection. */
+  tier: "tier1_readonly";
+  trigger: FoxRoutineTrigger;
+  lastRunAt?: number;
+  lastRunSummary?: string;
+  lastRunStatus?: FoxRoutineRunStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FoxQuietHoursConfig {
+  enabled: boolean;
+  /** Local wall-clock time (`HH:MM`). */
+  start: string;
+  /** Local wall-clock time (`HH:MM`). */
+  end: string;
+}
+
+export interface FoxAttentionSettings {
+  dailyProactiveCap: number;
+  transientRetryCap: number;
+  quietHours: FoxQuietHoursConfig;
+  /** Architecturally true: quiet hours suppress proactive pings, never active Missions. */
+  quietHoursNeverBlockMissions: true;
+}
+
+export interface FoxRosterProfile {
+  id: string;
+  name: string;
+  role: string;
+  persona: FoxPersona;
+  defaultReadOnly: boolean;
+  enabled: boolean;
+}
+
+export interface FoxRosterConfig {
+  multiPersonaEnabled: boolean;
+  profiles: FoxRosterProfile[];
+}
+
+export interface FoxProactiveUsageToday {
+  dateKey: string;
+  sentCount: number;
+  suppressedQuietCount: number;
+  suppressedBudgetCount: number;
+  transientRetriesUsed: number;
+}
+
+export interface FoxRoutineRunResult {
+  routineId: string;
+  executedAt: number;
+  status: FoxRoutineRunStatus;
+  tierEnforced: "tier1_readonly";
+  summary: string;
+  findingsCount: number;
+  authorizedMissionsUntouched: true;
+  proactiveQuotaUsedToday: number;
+  proactiveQuotaCap: number;
+}
+
+export interface FoxSettingsSnapshot {
+  rules: FoxCustomRule[];
+  routines: FoxRoutineRecord[];
+  attention: FoxAttentionSettings;
+  roster: FoxRosterConfig;
+  proactiveUsageToday: FoxProactiveUsageToday;
+  activeAuthorizedMissionsCount: number;
+}
+
+function isRoutineTrigger(value: unknown): value is FoxRoutineTrigger {
+  if (!isRecord(value)) return false;
+  if (value.kind === "schedule") return typeof value.timeOfDay === "string";
+  if (value.kind === "on_return") return isFiniteNumber(value.minAwayMinutes);
+  if (value.kind === "event") {
+    return value.event === "worker_stalled" || value.event === "repo_changed";
+  }
+  return false;
+}
+
+function isRoutineRecord(value: unknown): value is FoxRoutineRecord {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string"
+    && (
+      value.template === "morning_digest"
+      || value.template === "stalled_worker_watch"
+      || value.template === "post_merge_ci_check"
+      || value.template === "custom"
+    )
+    && typeof value.name === "string"
+    && typeof value.instruction === "string"
+    && typeof value.enabled === "boolean"
+    && value.tier === "tier1_readonly"
+    && isRoutineTrigger(value.trigger)
+    && isFiniteNumber(value.createdAt)
+    && isFiniteNumber(value.updatedAt)
+  );
+}
+
+function isRosterProfile(value: unknown): value is FoxRosterProfile {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string"
+    && typeof value.name === "string"
+    && typeof value.role === "string"
+    && isRecord(value.persona) && typeof value.persona.slug === "string"
+    && typeof value.defaultReadOnly === "boolean"
+    && typeof value.enabled === "boolean"
+  );
+}
+
+export function isFoxSettingsSnapshot(value: unknown): value is FoxSettingsSnapshot {
+  if (!isRecord(value)) return false;
+  if (!Array.isArray(value.rules) || !value.rules.every(isCustomRule)) return false;
+  if (!Array.isArray(value.routines) || !value.routines.every(isRoutineRecord)) return false;
+  if (!isRecord(value.attention) || !isFiniteNumber(value.attention.dailyProactiveCap) || !isFiniteNumber(value.attention.transientRetryCap)) {
+    return false;
+  }
+  if (
+    !isRecord(value.attention.quietHours)
+    || typeof value.attention.quietHours.enabled !== "boolean"
+    || typeof value.attention.quietHours.start !== "string"
+    || typeof value.attention.quietHours.end !== "string"
+    || value.attention.quietHoursNeverBlockMissions !== true
+  ) {
+    return false;
+  }
+  if (!isRecord(value.roster) || typeof value.roster.multiPersonaEnabled !== "boolean") return false;
+  if (!Array.isArray(value.roster.profiles) || !value.roster.profiles.every(isRosterProfile)) return false;
+  if (!isRecord(value.proactiveUsageToday) || typeof value.proactiveUsageToday.dateKey !== "string") return false;
+  return isFiniteNumber(value.activeAuthorizedMissionsCount);
+}
