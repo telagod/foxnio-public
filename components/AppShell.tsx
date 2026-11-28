@@ -2468,13 +2468,18 @@ export function AppShell({ appName }: { appName: string }) {
       toast.info(t("appShell.crossHostUploadsDropped", { count: droppedUploads }));
     }
     suppressCwdRef.current = project.path;
+    const keepPrimaryFox = primaryFoxMode && selectedSession === null;
     setActivePoolProject(project.poolId ? project : null);
     setActiveCwd(project.poolId ? null : project.path);
     setActiveHostId(project.poolId ? undefined : remoteHostId(project.hostId));
     handleNewSession(randomUUID(), project.poolId ? null : project.path, project.hostId, project);
+    if (keepPrimaryFox) {
+      pendingPrimaryFoxRef.current = true;
+      setPrimaryFoxMode(true);
+    }
     requestAnimationFrame(() => chatInputRef.current?.focus());
-  }, [currentBlankTargetKey, effectivePoolProject, newSessionHost, handleNewSession, t]);
-  const activeBlankProjectKey = selectedSession === null && (effectiveNewSessionCwd || effectivePoolProject)
+  }, [currentBlankTargetKey, effectivePoolProject, newSessionHost, handleNewSession, primaryFoxMode, selectedSession, t]);
+  const activeBlankProjectKey = selectedSession === null && !primaryFoxMode && (effectiveNewSessionCwd || effectivePoolProject)
     ? blankProjectKeyForTarget(effectivePoolProject, effectiveNewSessionCwd, newSessionHost, newSessionProject)
     : null;
   const disambiguatedWorkspaceNames = useMemo(() => disambiguateWorkspaceLabels(
@@ -2740,7 +2745,10 @@ export function AppShell({ appName }: { appName: string }) {
     );
     pendingPrimaryFoxRef.current = true;
     setPrimaryFoxMode(true);
-    setFoxBriefingOpen(true);
+    const hasActionableBriefing = Boolean(
+      foxBriefingData && (foxBriefingData.partial || foxBriefingData.items.length > 0),
+    );
+    setFoxBriefingOpen(hasActionableBriefing);
     void refreshFoxBriefing();
     requestAnimationFrame(() => chatInputRef.current?.focus());
   }, [
@@ -2749,6 +2757,7 @@ export function AppShell({ appName }: { appName: string }) {
     foxStateData?.primary.sessionId,
     foxStateData?.primary.hostId,
     foxStateData?.primary.cwd,
+    foxBriefingData,
     handleOpenFoxSession,
     bindPrimaryFoxSessionRequest,
     workspaceOptions.projects,
@@ -3375,7 +3384,7 @@ export function AppShell({ appName }: { appName: string }) {
         {/* Top bar: single-row adaptive workbench when inline session tabs are active */}
         {(() => {
           const effectiveProject = selectedSession?.projectRoot ?? selectedSession?.cwd ?? activeCwd ?? "";
-          const sessionTitle = selectedSession?.name || selectedSession?.firstMessage || t("appShell.newSession");
+          const sessionTitle = selectedSession?.name || selectedSession?.firstMessage || (isViewingPrimaryFox ? t("fox.primaryTitle") : t("appShell.newSession"));
           const hasMessages = Boolean(
             selectedSession
             && (sessionStats?.userMessages ?? selectedSession.messageCount) > 0,
@@ -3815,7 +3824,7 @@ export function AppShell({ appName }: { appName: string }) {
               hostStatus={chatHost?.status}
               hostLabel={chatHost ? hostName(t, chatHost) : undefined}
               newSessionWorkspace={(effectiveNewSessionCwd || effectivePoolProject) && (
-                <div className="new-session-workspace">
+                <div className={isViewingPrimaryFox && selectedSession === null ? "new-session-workspace is-compact" : "new-session-workspace"}>
                   {creationTargets.length > 1 && (
                     <>
                       <label htmlFor="new-session-host" className="new-session-workspace-label">
@@ -3949,6 +3958,7 @@ export function AppShell({ appName }: { appName: string }) {
               searchTarget={searchMatchTarget && searchMatchTarget.sessionId === selectedSession?.id ? searchMatchTarget : null}
               onSearchTargetHandled={clearSearchMatchTarget}
               topExtension={foxTopExtensionNode}
+              hideDefaultHeroIntro={isViewingPrimaryFox && selectedSession === null}
             />
           ) : initialCwdStatus === "validating" ? (
             <WorkspaceState
@@ -3984,8 +3994,8 @@ export function AppShell({ appName }: { appName: string }) {
             )
           ) : (
               <div className="chat-window-layout chat-window-phase-hero relative flex h-full flex-col overflow-hidden" data-chat-phase="hero">
-                <div className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", padding: "24px 16px" }}>
-                  <div style={{ width: "100%", maxWidth: 640, display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
+                <div className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "flex-start", alignItems: "center", overflowY: "auto", overflowX: "hidden", padding: "24px 16px" }}>
+                  <div style={{ width: "100%", maxWidth: 640, marginBlock: "auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
                     <div className="empty-session-intro" style={{ textAlign: "center" }}>
                       <h1 className="display-serif">{t("appShell.newSessionTitle")}</h1>
                       <p>{t("appShell.getStartedStep1")}</p>

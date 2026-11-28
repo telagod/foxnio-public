@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { ChevronDown, Layers } from "lucide-react";
+import { ArrowDown, ArrowUp, Brain, ChevronDown, Clock, Database, Layers, Wrench } from "lucide-react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ToolResultMessage } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { turnHasError, type ActivityPiece, type TranscriptRow } from "@/lib/chat-transcript-plan";
@@ -64,52 +64,96 @@ function ProcessDetailsGroup({
 }) {
   const { t, tn } = useI18n();
   const [expanded, setExpanded] = useState(Boolean(defaultExpanded));
-  // A finished turn folds to one summary row ("Completed N steps · M tool
-  // calls · K thinking blocks"); error turns stay expanded by default so
-  // underlying diagnostics are never hidden.
-  const parts = [tn("chatWindow.completedSteps", messageCount)];
-  if (toolCallCount > 0) parts.push(tn("chatWindow.toolCallCount", toolCallCount));
-  if (thinkingBlockCount > 0) parts.push(tn("chatWindow.thinkingBlockCount", thinkingBlockCount));
-  // First slice of #392: the turn's duration and token totals ride on the
-  // same summary line. Either part is omitted when its data is unavailable,
-  // so a missing timestamp or missing usage never renders as zero.
+  // Keep the full localized summary on aria-label/title for screen readers
+  // and desktop hover tooltips, while rendering crisp icon+value badges so
+  // mobile and narrow viewports never truncate mid-label.
+  const stepsLabel = tn("chatWindow.completedSteps", messageCount);
+  const toolsLabel = toolCallCount > 0 ? tn("chatWindow.toolCallCount", toolCallCount) : null;
+  const thinkingLabel = thinkingBlockCount > 0 ? tn("chatWindow.thinkingBlockCount", thinkingBlockCount) : null;
   const duration = formatTurnDuration(turnStats?.durationMs ?? null);
+  const hasTokens = Boolean(turnStats && turnStats.inputTokens !== null);
+  const inputText = hasTokens ? (formatTokens(turnStats?.inputTokens ?? 0) ?? "0") : null;
+  const outputText = hasTokens ? (formatTokens(turnStats?.outputTokens ?? 0) ?? "0") : null;
+  const cacheCount = turnStats?.cacheReadTokens ?? 0;
+  const cachedText = hasTokens ? (formatTokens(cacheCount) ?? "0") : null;
+  const tokensLabel = hasTokens
+    ? t("chatWindow.turnTokens", {
+        input: inputText ?? "0",
+        output: outputText ?? "0",
+        cached: cachedText ?? "0",
+      })
+    : null;
+
+  const parts = [stepsLabel];
+  if (toolsLabel) parts.push(toolsLabel);
+  if (thinkingLabel) parts.push(thinkingLabel);
   if (duration) parts.push(duration);
-  if (turnStats && turnStats.inputTokens !== null) {
-    parts.push(t("chatWindow.turnTokens", {
-      input: formatTokens(turnStats.inputTokens) ?? "0",
-      output: formatTokens(turnStats.outputTokens ?? 0) ?? "0",
-      cached: formatTokens(turnStats.cacheReadTokens ?? 0) ?? "0",
-    }));
-  }
+  if (tokensLabel) parts.push(tokensLabel);
+  const summaryText = parts.join(" · ");
+  const toggleActionLabel = expanded ? t("chatWindow.collapseProcessDetails") : t("chatWindow.expandProcessDetails");
 
   return (
     <div style={{ marginBottom: 4 }}>
       <button
         type="button"
         aria-expanded={expanded}
+        aria-label={summaryText}
         onClick={() => setExpanded((v) => !v)}
         className="process-details-toggle"
-        title={expanded ? t("chatWindow.collapseProcessDetails") : t("chatWindow.expandProcessDetails")}
+        title={`${toggleActionLabel} · ${summaryText}`}
       >
-        <Layers
-          size={12}
-          strokeWidth={1.8}
-          aria-hidden="true"
-          style={{ flexShrink: 0, color: "var(--accent)" }}
-        />
         <ChevronDown
           size={12}
           strokeWidth={1.8}
           aria-hidden="true"
           style={{
             flexShrink: 0,
+            color: "var(--text-dim)",
             transform: expanded ? "rotate(180deg)" : "none",
             transition: "transform var(--dur-fast) var(--ease-out-warm)",
           }}
         />
-        <span className="process-details-label">
-          {parts.join(" · ")}
+        <span className="process-details-metrics">
+          <span className="process-details-metric" data-metric="steps" title={stepsLabel}>
+            <Layers size={12} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--accent)" }} />
+            <span>{messageCount}</span>
+          </span>
+          {toolCallCount > 0 && toolsLabel && (
+            <span className="process-details-metric" data-metric="tools" title={toolsLabel}>
+              <Wrench size={11} strokeWidth={1.8} aria-hidden="true" />
+              <span>{toolCallCount}</span>
+            </span>
+          )}
+          {thinkingBlockCount > 0 && thinkingLabel && (
+            <span className="process-details-metric" data-metric="thinking" title={thinkingLabel}>
+              <Brain size={11} strokeWidth={1.8} aria-hidden="true" />
+              <span>{thinkingBlockCount}</span>
+            </span>
+          )}
+          {duration && (
+            <span className="process-details-metric" data-metric="duration" title={duration}>
+              <Clock size={11} strokeWidth={1.8} aria-hidden="true" />
+              <span>{duration}</span>
+            </span>
+          )}
+          {hasTokens && inputText && outputText && tokensLabel && (
+            <>
+              <span className="process-details-metric" data-metric="input" title={tokensLabel}>
+                <ArrowUp size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>{inputText}</span>
+              </span>
+              <span className="process-details-metric" data-metric="output" title={tokensLabel}>
+                <ArrowDown size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>{outputText}</span>
+              </span>
+              {cacheCount > 0 && cachedText && (
+                <span className="process-details-metric" data-metric="cache" title={tokensLabel}>
+                  <Database size={11} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{cachedText}</span>
+                </span>
+              )}
+            </>
+          )}
         </span>
       </button>
       {expanded && (

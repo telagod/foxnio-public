@@ -116,6 +116,8 @@ interface Props {
   onSearchTargetHandled?: () => void;
   /** Optional FOX / briefing extension rendered in hero & active top slot without unmounting composer. */
   topExtension?: ReactNode;
+  /** Suppress default "omp web" / new-session hero intro (used by dedicated Primary FOX Talk view). */
+  hideDefaultHeroIntro?: boolean;
 }
 
 function phaseLabel(phase: AgentPhase): string {
@@ -430,7 +432,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
   );
 });
 
-export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenDiff: onOpenWorkspaceDiff, onOpenSubagentInPanel: onOpenWorkspaceSubagentInPanel, onSubagentsSnapshotChange, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, topExtension }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenDiff: onOpenWorkspaceDiff, onOpenSubagentInPanel: onOpenWorkspaceSubagentInPanel, onSubagentsSnapshotChange, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, topExtension, hideDefaultHeroIntro = false }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -1240,37 +1242,46 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       )}
 
       {isEmptyNew ? (
-        <div key="chat-stage-hero" className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "flex-end", overflowY: "auto", paddingInline: CHAT_COLUMN_PADDING, paddingTop: 24, paddingBottom: 12 }}>
-          <div className="w-full" style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
-            <div
-               className="mb-3 empty-chat-brand"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                rowGap: 4,
-                gap: 12,
-                marginLeft: 8,
-                marginRight: 8,
-                fontFamily: "var(--font-mono)",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1, lineHeight: 1.4, overflow: "hidden" }}>
-                <OmpWebLogo size={26} />
-                <span className="omp-wordmark" style={{ fontSize: 18, color: "var(--text)", fontWeight: 600, letterSpacing: "0.02em", flexShrink: 0, whiteSpace: "nowrap", fontFamily: "var(--font-mono)" }}>omp web</span>
+        <div key="chat-stage-hero" className="chat-hero-stage" style={{ flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "flex-start", overflowY: "auto", overflowX: "hidden", paddingInline: CHAT_COLUMN_PADDING, paddingTop: 20, paddingBottom: 10 }}>
+          <div className="w-full chat-hero-inner" style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, marginInline: "auto", marginTop: "auto" }}>
+            {!hideDefaultHeroIntro && (
+              <>
+                <div
+                  className="mb-3 empty-chat-brand"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    rowGap: 4,
+                    gap: 12,
+                    marginLeft: 8,
+                    marginRight: 8,
+                    fontFamily: "var(--font-mono)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1, lineHeight: 1.4, overflow: "hidden" }}>
+                    <OmpWebLogo size={26} />
+                    <span className="omp-wordmark" style={{ fontSize: 18, color: "var(--text)", fontWeight: 600, letterSpacing: "0.02em", flexShrink: 0, whiteSpace: "nowrap", fontFamily: "var(--font-mono)" }}>omp web</span>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2, flexShrink: 0 }}>
+                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      web <span style={{ color: "var(--text)" }}>v{process.env.OMP_WEB_PUBLIC_APP_VERSION ?? "0.0.0"}</span>
+                    </span>
+                    <OmpRuntimeVersion />
+                  </div>
+                </div>
+                <div className="empty-session-intro">
+                  <h1 className="display-serif">{t("appShell.newSessionTitle")}</h1>
+                  <p>{t("appShell.newSessionDescription")}</p>
+                </div>
+              </>
+            )}
+            {hideDefaultHeroIntro && (
+              <div className="chat-hero-extension-slot" data-slot="chat.hero-extension">
+                {topExtension}
               </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2, flexShrink: 0 }}>
-                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  web <span style={{ color: "var(--text)" }}>v{process.env.OMP_WEB_PUBLIC_APP_VERSION ?? "0.0.0"}</span>
-                </span>
-                <OmpRuntimeVersion />
-              </div>
-            </div>
-            <div className="empty-session-intro">
-              <h1 className="display-serif">{t("appShell.newSessionTitle")}</h1>
-              <p>{t("appShell.newSessionDescription")}</p>
-            </div>
+            )}
             {newSessionWorkspace}
             {!newSessionWorkspace && onOpenWorkspacePicker && (
               <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}>
@@ -1286,9 +1297,11 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
             {hostBanner}
             <NoticeShelf notices={notices} onDismiss={dismissNotice} align="right" />
             <ComposerPanels todoPhases={[]} subagents={[]} onSelectSubagent={setSelectedSubagent} btw={btwPanel} />
-            <div className="chat-hero-extension-slot" data-slot="chat.hero-extension">
-              {topExtension}
-            </div>
+            {!hideDefaultHeroIntro && (
+              <div className="chat-hero-extension-slot" data-slot="chat.hero-extension">
+                {topExtension}
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -1536,7 +1549,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       </div>
 
       {isEmptyNew && (
-        <div key="hero-bottom-spacer" className="chat-hero-bottom-spacer" aria-hidden="true" style={{ flex: "1 1 0%", minHeight: 16 }} />
+        <div key="hero-bottom-spacer" className="chat-hero-bottom-spacer" aria-hidden="true" style={{ flex: "1 1 0%", minHeight: 0 }} />
       )}
       </div>
     </WorkspaceFileContext.Provider>

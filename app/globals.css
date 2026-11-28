@@ -2102,6 +2102,52 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
     padding: 10px;
   }
 }
+.new-session-workspace.is-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+  margin-bottom: 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+.new-session-workspace.is-compact .new-session-workspace-label {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.new-session-workspace.is-compact .new-session-workspace-control {
+  min-height: 32px;
+  flex: 0 1 220px;
+  min-width: 128px;
+}
+.new-session-workspace.is-compact .new-session-workspace-icon {
+  left: 7px;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+}
+.new-session-workspace.is-compact .new-session-workspace-icon svg {
+  width: 12px;
+  height: 12px;
+}
+.new-session-workspace.is-compact .workspace-select-trigger {
+  height: 30px;
+  padding: 0 26px 0 34px;
+  font-size: 12.5px;
+}
+.new-session-workspace.is-compact .new-session-workspace-chevron {
+  right: 8px;
+  width: 13px;
+  height: 13px;
+}
+.new-session-workspace.is-compact .new-session-workspace-path {
+  flex: 1 1 120px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 @media (prefers-reduced-motion: reduce) {
   .new-session-workspace,
   .new-session-workspace-control,
@@ -4020,11 +4066,10 @@ html[data-touch-targets="accessible"] .shell-toolbar-btn.right-panel-close-butto
 .process-details-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   width: auto;
   max-width: 100%;
   min-width: 0;
-  overflow: hidden;
   min-height: 22px;
   padding: 2px 0;
   margin: 0;
@@ -4058,11 +4103,35 @@ html[data-touch-targets="accessible"] .shell-toolbar-btn.right-panel-close-butto
   outline-offset: 1px;
 }
 
-.process-details-label {
+.process-details-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 9px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.process-details-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   white-space: nowrap;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.process-details-metric svg {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  transition: color var(--dur-fast) var(--ease-out-warm);
+}
+.process-details-toggle:hover .process-details-metric {
+  color: var(--text);
+}
+.process-details-toggle:hover .process-details-metric svg {
+  color: var(--text-muted);
 }
 /* Terminal-like operation timeline: one quiet row per tool/thinking block. */
 .activity-row {
@@ -7460,6 +7529,13 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
 .chat-active-extension-slot {
   flex-shrink: 0;
   padding: 10px 16px 2px;
+  max-height: 45%;
+  overflow-y: auto;
+}
+.chat-active-extension-slot > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .fox-briefing-card {
@@ -8804,13 +8880,17 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
   min-width: 0;
   overflow-x: hidden;
 }
+.chat-hero-extension-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 
 .fox-primary-header {
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  margin-bottom: 8px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
   border-radius: 11px;
@@ -8988,6 +9068,17 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
   .fox-briefing-item-top {
     flex-wrap: wrap;
     row-gap: 2px;
+  }
+  .fox-primary-status {
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .fox-starter-chip {
+    padding: 5px 10px;
+    line-height: 1.35;
+  }
+  .new-session-workspace.is-compact .new-session-workspace-control {
+    flex: 1 1 140px;
   }
   .fox-approval-path {
     overflow-wrap: anywhere;

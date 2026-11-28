@@ -143,3 +143,40 @@ test("counts thinking blocks in Process details and keeps error turns expanded b
   assert.match(html, /2 thinking blocks|chatWindow\.thinkingBlockCount/);
   assert.match(html, /aria-expanded="true"/, "error turns must keep Process details expanded by default");
 });
+
+test("Process details renders crisp icon+value metric chips without verbose summary text", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { renderTranscriptGroupRow } = await import("./ChatWindow-transcript-group-row.tsx");
+  const { planTranscriptRows } = await import("../lib/chat-transcript-plan.ts");
+  const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const messages = [
+    { role: "user", content: "go", timestamp: 1_000_000 },
+    { ...assistant([{ type: "thinking", thinking: "plan" }, call("a"), call("b")]), timestamp: 1_005_000, usage: { input: 12_000, output: 3_000, cacheRead: 8_000, cacheWrite: 0, cost: zeroCost } },
+    { ...assistant([{ type: "text", text: "done" }]), timestamp: 1_072_000, usage: { input: 500, output: 200, cacheRead: 100, cacheWrite: 0, cost: zeroCost } },
+  ];
+  const rows = planTranscriptRows(messages, {});
+  const group = rows.find((row) => row.kind === "group");
+  assert.ok(group);
+  const rendered = renderTranscriptGroupRow(group, {
+    messages,
+    renderMessage: (idx) => React.createElement("div", { key: `msg-${idx}` }, `msg-${idx}`),
+    flat: false,
+    messageRefs: { current: [] },
+    visibleRefIndexByMessage: new Map(),
+  });
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null, ...rendered));
+  const metricsStart = html.indexOf('class="process-details-metrics"');
+  assert.notEqual(metricsStart, -1, "expected .process-details-metrics element");
+  const metricsHtml = html.slice(metricsStart);
+  for (const metric of ["steps", "tools", "thinking", "duration", "input", "output", "cache"]) {
+    assert.match(metricsHtml, new RegExp(`data-metric="${metric}"`), `expected icon metric chip for ${metric}`);
+  }
+  assert.match(metricsHtml, /<svg/);
+  const visibleValues = metricsHtml.replace(/title="[^"]*"/g, "").replace(/<[^>]+>/g, " ").trim();
+  assert.doesNotMatch(visibleValues, /Completed|tool call|thinking block|cached|已完成|工具调用|思考块/i);
+  assert.match(visibleValues, /\b1m 12s\b/);
+  assert.match(visibleValues, /\b13k\b/);
+  assert.match(visibleValues, /\b3\.2k\b/);
+  assert.match(visibleValues, /\b8\.1k\b/);
+});
