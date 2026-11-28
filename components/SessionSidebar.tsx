@@ -18,7 +18,7 @@ import { comparableProjectPath } from "@/lib/comparable-path";
 import { initialSessionMatches } from "@/lib/initial-navigation";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
-import { Archive, ArrowDownUp, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Loader2, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Filter, Loader2, PanelLeftClose, Plus, RefreshCw, RotateCcw, Search, Settings2, SlidersHorizontal, SquarePen, X } from "lucide-react";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 import { openEventStream } from "@/lib/event-stream";
 import {
@@ -34,9 +34,9 @@ import {
   EMPTY_PROJECT_SET,
   INITIAL_RESTORE_MAX_ATTEMPTS,
   INITIAL_RESTORE_RETRY_MS,
-  MAX_PROJECT_SESSIONS,
   UNREAD_SESSIONS_STORAGE_KEY,
   buildSessionTree,
+  formatRelativeTime,
   livePlace,
   loadExpandedProjects,
   loadProjectSortMode,
@@ -53,7 +53,27 @@ import {
   hostsCameOnline,
 } from "./SessionSidebar-helpers";
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
-import { HostGroup, ProjectRow } from "./SessionSidebar-rows";
+import { HostGroup, ProjectRow, SessionItem } from "./SessionSidebar-rows";
+import { SessionSidebarRail } from "./SessionSidebar-rail";
+import type { ArchivedSessionInfo } from "@/lib/types";
+import {
+  SIDEBAR_DEFAULT_VISIBLE_SESSIONS,
+  buildProjectHierarchy,
+  computeMonotonicWatermark,
+  loadSidebarArchiveFilter,
+  loadSidebarGroupMode,
+  loadSidebarManualOrder,
+  loadSidebarSessionOrder,
+  reconcileManualOrder,
+  saveSidebarArchiveFilter,
+  saveSidebarGroupMode,
+  saveSidebarManualOrder,
+  saveSidebarSessionOrder,
+  type ProjectHierarchyNode,
+  type SidebarArchiveFilter,
+  type SidebarGroupMode,
+  type SidebarSessionOrder,
+} from "@/lib/sidebar-model";
 
 /** Deadline for one /api/sessions fetch. A wedged-but-listening server never
  * answers; without this the initial spinner would pend forever. */
@@ -120,6 +140,16 @@ interface Props {
   onSearchQueryChange?: (query: string) => void;
   /** A hit picked from a session's match list; the session is opened too. */
   onOpenSearchMatch?: (target: SearchMatchTarget) => void;
+  /** Desktop: whether the sidebar is collapsed to the 56px compact rail. */
+  collapsed?: boolean;
+  /** Desktop: resolved track width in CSS pixels. */
+  columnWidth?: number;
+  /** Desktop: toggle sidebar collapsed state. */
+  onToggleSidebar?: () => void;
+  /** Monotonically bumped when rail Quick Search triggers expand + search focus. */
+  pendingSearchFocus?: number;
+  /** Desktop rail helper: expand sidebar and open inline search cleanly. */
+  onExpandAndSearch?: () => void;
 }
 
 
@@ -144,10 +174,10 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch }: Props) {
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch }: Props) {
 
 
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -255,9 +285,122 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // The sidebar is server-rendered: start at "none" and read storage after mount.
   const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("none");
   useEffect(() => setProjectSortMode(loadProjectSortMode()), []);
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const sortButtonRef = useRef<HTMLButtonElement>(null);
-  const closeSortMenu = useCallback(() => setSortMenuOpen(false), []);
+
+  // DSH Phase 1C state: 150ms no-reflow collapse choreography & 2s quiet scrollbar
+  const [collapseSettled, setCollapseSettled] = useState(collapsed);
+  useEffect(() => {
+    if (!collapsed) {
+      setCollapseSettled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setCollapseSettled(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [collapsed]);
+  const wide = !collapsed || !collapseSettled;
+  const lastWideWidthRef = useRef(columnWidth && columnWidth > 56 ? columnWidth : 280);
+  if (!collapsed && columnWidth && columnWidth > 56) lastWideWidthRef.current = columnWidth;
+  const everWideRef = useRef(!collapsed);
+  if (!collapsed) everWideRef.current = true;
+
+  const columnRef = useRef<HTMLDivElement>(null);
+  const [pointerInside, setPointerInside] = useState(false);
+  const scrollbarLingerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armScrollbarLinger = useCallback(() => {
+    if (scrollbarLingerRef.current !== null) return;
+    scrollbarLingerRef.current = setTimeout(() => {
+      scrollbarLingerRef.current = null;
+      setPointerInside(false);
+    }, 2000);
+  }, []);
+  const cancelScrollbarLinger = useCallback(() => {
+    if (scrollbarLingerRef.current !== null) {
+      clearTimeout(scrollbarLingerRef.current);
+      scrollbarLingerRef.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    if (!pointerInside) return;
+    const onMove = (event: PointerEvent) => {
+      const rect = columnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const inside = event.clientX >= rect.left && event.clientX < rect.right
+        && event.clientY >= rect.top && event.clientY < rect.bottom;
+      if (inside) cancelScrollbarLinger();
+      else armScrollbarLinger();
+    };
+    document.addEventListener("pointermove", onMove);
+    return () => {
+      document.removeEventListener("pointermove", onMove);
+      cancelScrollbarLinger();
+    };
+  }, [pointerInside, armScrollbarLinger, cancelScrollbarLinger]);
+
+  // View options (grouping mode, session order, archive filter) + monotonic watermarks
+  const [groupMode, setGroupMode] = useState<SidebarGroupMode>(() => loadSidebarGroupMode());
+  const [archiveFilter, setArchiveFilter] = useState<SidebarArchiveFilter>(() => loadSidebarArchiveFilter());
+  const [sessionOrder, setSessionOrder] = useState<SidebarSessionOrder>(() => loadSidebarSessionOrder());
+  const [manualOrderByAccount, setManualOrderByAccount] = useState<Record<string, string[]>>(() => loadSidebarManualOrder());
+  const [flatDragState, setFlatDragState] = useState<{
+    sourceId: string;
+    overId: string | null;
+    half: "before" | "after" | null;
+  } | null>(null);
+  const [projectWatermarks, setProjectWatermarks] = useState<Record<string, number>>({});
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeViewMenu = useCallback(() => setViewMenuOpen(false), []);
+
+  const chooseGroupMode = useCallback((mode: SidebarGroupMode) => {
+    setGroupMode(mode);
+    saveSidebarGroupMode(mode);
+  }, []);
+  const chooseArchiveFilter = useCallback((filter: SidebarArchiveFilter) => {
+    setArchiveFilter(filter);
+    saveSidebarArchiveFilter(filter);
+  }, []);
+  const chooseSessionOrder = useCallback((order: SidebarSessionOrder) => {
+    setSessionOrder(order);
+    saveSidebarSessionOrder(order);
+  }, []);
+
+  const [archivedEntries, setArchivedEntries] = useState<ArchivedSessionInfo[]>([]);
+  const [archivedLoading, setArchivedLoading] = useState(false);
+  const [restoringArchiveKey, setRestoringArchiveKey] = useState<string | null>(null);
+  const loadArchivedSessions = useCallback(async () => {
+    setArchivedLoading(true);
+    try {
+      const res = await fetch("/api/sessions/archive", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json() as { archives?: ArchivedSessionInfo[] };
+      setArchivedEntries(Array.isArray(data.archives) ? data.archives : []);
+    } catch {
+      // ignore network fetch failure for auxiliary archive view
+    } finally {
+      setArchivedLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (archiveFilter !== "hide") {
+      void loadArchivedSessions();
+    }
+  }, [archiveFilter, refreshKey, loadArchivedSessions]);
+
+  const expandProjectMore = useCallback((key: string, currentCount: number) => {
+    setProjectWatermarks((prev) => ({
+      ...prev,
+      [key]: Math.max(prev[key] ?? SIDEBAR_DEFAULT_VISIBLE_SESSIONS, currentCount) + 10,
+    }));
+  }, []);
+
+  const resetProjectWatermark = useCallback((key: string) => {
+    setProjectWatermarks((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
   const pinsActive = projectSortMode !== "none";
 
   // Once the SSE stream has delivered a frame it is the source of truth for
@@ -627,11 +770,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     const key = foldedHostProjectKey(project.hostId, workspaceKeyOf(project));
     setExpandedProjects((prev) => {
       const next = new Set(prev ?? []);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(key)) {
+        next.delete(key);
+        resetProjectWatermark(key);
+      } else {
+        next.add(key);
+      }
       return next;
     });
-  }, []);
+  }, [resetProjectWatermark]);
 
 
   /** Activate a project (effective cwd = its root) and expand it, without
@@ -1003,6 +1150,117 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     for (const { project, sessions, scores } of visibleProjectEntries) m.set(projectIdentity(project), buildSessionTree(sessions, scores));
     return m;
   }, [visibleProjectEntries]);
+
+  const activeWatermarkIds = useMemo(() => {
+    const ids = new Set<string>(runningSessionIds);
+    for (const id of awaitingInputIds) ids.add(id);
+    for (const id of unreadSessionIds) ids.add(id);
+    return ids;
+  }, [runningSessionIds, awaitingInputIds, unreadSessionIds]);
+
+  const effectiveWatermarks = useMemo(() => {
+    const result = new Map<string, number>();
+    for (const { project } of visibleProjectEntries) {
+      const pKey = foldedHostProjectKey(project.hostId, workspaceKeyOf(project));
+      const tree = treesByProject.get(projectIdentity(project)) ?? [];
+      const rootSessions = tree.map((node) => node.session);
+      const next = computeMonotonicWatermark({
+        sessions: rootSessions,
+        previousWatermark: projectWatermarks[pKey] ?? 0,
+        activeIds: activeWatermarkIds,
+        selectedSessionId,
+      });
+      result.set(pKey, next);
+    }
+    return result;
+  }, [visibleProjectEntries, treesByProject, projectWatermarks, activeWatermarkIds, selectedSessionId]);
+
+  // Persist lifted watermarks monotonically so finishing tasks do not shrink expanded lists.
+  useEffect(() => {
+    setProjectWatermarks((prev) => {
+      let changed = false;
+      const next: Record<string, number> = { ...prev };
+      for (const [pKey, limit] of effectiveWatermarks) {
+        if (limit > (prev[pKey] ?? SIDEBAR_DEFAULT_VISIBLE_SESSIONS)) {
+          next[pKey] = limit;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [effectiveWatermarks]);
+
+  // Smart auto-expand on first paint before the user has persisted explicit folder choices:
+  // expand the active workspace plus any workspace holding active/awaiting/unread work.
+  const smartAutoExpandedRef = useRef(false);
+  useEffect(() => {
+    if (smartAutoExpandedRef.current || expandedProjects !== null || visibleProjectEntries.length === 0) return;
+    smartAutoExpandedRef.current = true;
+    const autoKeys = new Set<string>();
+    for (const { project, sessions } of visibleProjectEntries) {
+      const pKey = foldedHostProjectKey(project.hostId, workspaceKeyOf(project));
+      const containsSelected = selectedProject !== null
+        && (project.poolId ? selectedProject === projectIdentity(project) : !selectedPoolKey && selectedHostId === hostOf(project) && comparableProjectPath(selectedProject) === comparableProjectPath(project.path));
+      const containsActive = sessions.some((s) => activeWatermarkIds.has(s.id) || s.id === selectedSessionId);
+      if (containsSelected || containsActive) autoKeys.add(pKey);
+    }
+    if (autoKeys.size > 0) setExpandedProjects(autoKeys);
+  }, [expandedProjects, visibleProjectEntries, selectedProject, selectedPoolKey, selectedHostId, activeWatermarkIds, selectedSessionId]);
+
+  const archivedByProjectKey = useMemo(() => {
+    const map = new Map<string, ArchivedSessionInfo[]>();
+    if (archiveFilter === "hide" || archivedEntries.length === 0) return map;
+    for (const entry of archivedEntries) {
+      const entryHost = entry.hostId ?? LOCAL_HOST_ID;
+      const entryPath = comparableProjectPath(entry.cwd ?? "");
+      const matched = visibleProjectEntries.find(({ project }) => (
+        !project.poolId
+        && hostOf(project) === entryHost
+        && comparableProjectPath(project.path) === entryPath
+      ));
+      const bucketKey = matched
+        ? foldedHostProjectKey(matched.project.hostId, workspaceKeyOf(matched.project))
+        : foldedHostProjectKey(entryHost, entryPath);
+      const list = map.get(bucketKey) ?? [];
+      list.push(entry);
+      map.set(bucketKey, list);
+    }
+    return map;
+  }, [archiveFilter, archivedEntries, visibleProjectEntries]);
+
+  const flatOrderedSessions = useMemo(() => {
+    if (groupMode !== "flat") return [];
+    const seen = new Set<string>();
+    const all: SessionInfo[] = [];
+    for (const { sessions } of visibleProjectEntries) {
+      for (const session of sessions) {
+        if (seen.has(session.id)) continue;
+        seen.add(session.id);
+        all.push(session);
+      }
+    }
+    if (sessionOrder === "manual" && !filtersActive) {
+      const byId = new Map(all.map((s) => [s.id, s]));
+      const ids = reconcileManualOrder(all.map((s) => s.id), manualOrderByAccount["__flat__"]);
+      return ids.map((id) => byId.get(id)).filter((s): s is SessionInfo => Boolean(s));
+    }
+    return [...all].sort((a, b) => new Date(b.modified).getTime() - new Date(a.modified).getTime());
+  }, [groupMode, visibleProjectEntries, sessionOrder, filtersActive, manualOrderByAccount]);
+
+  const handleFlatSessionDrop = useCallback((sourceId: string, targetId: string, half: "before" | "after") => {
+    if (sourceId === targetId) return;
+    const currentIds = flatOrderedSessions.map((s) => s.id);
+    const filtered = currentIds.filter((id) => id !== sourceId);
+    const targetIdx = filtered.indexOf(targetId);
+    if (targetIdx < 0) return;
+    const insertIdx = half === "before" ? targetIdx : targetIdx + 1;
+    filtered.splice(insertIdx, 0, sourceId);
+    setManualOrderByAccount((prev) => {
+      const next = { ...prev, __flat__: filtered };
+      saveSidebarManualOrder(next);
+      return next;
+    });
+  }, [flatOrderedSessions]);
 
   // Drop persisted expansion keys whose project no longer exists (removed or
   // vanished), so the storage stays bounded to real projects. Only runs after
@@ -1381,8 +1639,12 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     setSelectedPoolKey(s.poolId ? workspaceKeyOf(s) : null);
     setSelectedHostId(hostOf(s));
     expandProject(workspaceKeyOf(s), hostOf(s));
+    if (searchOpen || searchQuery) {
+      setSearchOpen(false);
+      setSearchQuery("");
+    }
     onSelectSession(s);
-  }, [onSelectSession, expandProject, hostUnavailableReason]);
+  }, [onSelectSession, expandProject, hostUnavailableReason, searchOpen, searchQuery]);
   const handleOpenSearchMatch = useCallback((s: SessionInfo, target: SearchMatchTarget) => {
     handleSelectSessionFromList(s);
     // An unreachable host refused the selection (with a toast): leave no pending jump behind.
@@ -1398,6 +1660,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, selectedPoolProject ? null : selectedCwd, selectedPoolProject ? undefined : selectedHostId, selectedPoolProject);
   }, [selectedCwd, selectedHostId, selectedPoolProject, onNewSession, hostUnavailableReason]);
+
+  const handleNewSessionForProject = useCallback((project: ManagedProject) => {
+    if (!project.poolId && hostUnavailableReason(hostOf(project))) return;
+    activateProject(project);
+    const tempId = typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    onNewSession?.(tempId, project.poolId ? null : project.path, project.poolId ? undefined : projectTargetId(project), project.poolId ? project : undefined);
+  }, [activateProject, hostUnavailableReason, onNewSession]);
   const newSessionBlockedReason = selectedPoolProject ? null : hostUnavailableReason(selectedHostId);
   const newSessionEnabled = Boolean(selectedCwd || selectedPoolProject) && newSessionBlockedReason === null;
 
@@ -1479,8 +1750,102 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     loadSessions();
   }, [onSessionDeleted, loadSessions]);
 
+  useEffect(() => {
+    if (pendingSearchFocus <= 0 || collapsed) return;
+    setSearchOpen(true);
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [pendingSearchFocus, collapsed]);
+
+  const handleRestoreArchiveEntry = useCallback(async (key: string, hostId?: string) => {
+    if (restoringArchiveKey) return;
+    setRestoringArchiveKey(key);
+    try {
+      const res = await fetch("/api/sessions/archive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, ...(hostId ? { hostId } : {}) }),
+      });
+      if (!res.ok) throw new Error("Restore failed");
+      setArchivedEntries((prev) => prev.filter((item) => item.key !== key));
+      await loadSessions(false);
+      if (archiveFilter !== "hide") void loadArchivedSessions();
+      toast.success(t("sessionSidebar.archiveRestored"));
+    } catch {
+      toast.error(t("sessionSidebar.archiveRestoreFailed"));
+    } finally {
+      setRestoringArchiveKey(null);
+    }
+  }, [restoringArchiveKey, loadSessions, archiveFilter, loadArchivedSessions, t]);
+
+  const handleUndoArchive = useCallback(async (archived: SessionInfo) => {
+    try {
+      const listRes = await fetch("/api/sessions/archive", { cache: "no-store" });
+      if (!listRes.ok) throw new Error("Archive list failed");
+      const listData = await listRes.json() as { archives?: Array<ArchivedSessionInfo & { hostId?: string }> };
+      const entries = Array.isArray(listData.archives) ? listData.archives : [];
+      const match = entries.find((item) => item.id === archived.id && (!archived.hostId || item.hostId === archived.hostId))
+        ?? entries.find((item) => item.id === archived.id);
+      if (!match) throw new Error("Archive entry not found");
+      await handleRestoreArchiveEntry(match.key, match.hostId ?? remoteHostId(archived.hostId));
+    } catch {
+      toast.error(t("sessionSidebar.archiveRestoreFailed"));
+    }
+  }, [handleRestoreArchiveEntry, t]);
+
+  const handleSessionArchived = useCallback((archived: SessionInfo, { wasActive }: { wasActive: boolean }) => {
+    onSessionDeleted?.(archived.id);
+    loadSessions();
+    if (archiveFilter !== "hide") void loadArchivedSessions();
+    const title = archived.name || archived.firstMessage?.slice(0, 40) || archived.id.slice(0, 12);
+    toast.info(
+      t(wasActive ? "sessionSidebar.archivedStoppedToast" : "sessionSidebar.archivedToast", { title }),
+      (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
+          <button
+            type="button"
+            className="toast-inline-action"
+            onClick={() => void handleUndoArchive(archived)}
+          >
+            {t("sessionSidebar.undoArchive")}
+          </button>
+          {onOpenArchive && (
+            <button
+              type="button"
+              className="toast-inline-action secondary"
+              onClick={() => onOpenArchive()}
+            >
+              {t("sessionSidebar.viewArchived")}
+            </button>
+          )}
+        </div>
+      ),
+      { timeout: 6000 },
+    );
+  }, [onSessionDeleted, loadSessions, archiveFilter, loadArchivedSessions, handleUndoArchive, onOpenArchive, t]);
+
   return (
-    <div className="sidebar-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
+    <div
+      ref={columnRef}
+      className={`sidebar-shell${!wide ? " sidebar-shell-rail" : ""}${collapsed && wide ? " sidebar-fading" : ""}${!collapsed && everWideRef.current ? " sidebar-wide-in" : ""}${!pointerInside ? " sidebar-quiet-bars" : ""}`}
+      onPointerEnter={() => {
+        cancelScrollbarLinger();
+        setPointerInside(true);
+      }}
+      onPointerLeave={() => {
+        armScrollbarLinger();
+      }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "100%",
+        overflow: "hidden",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        ...(wide && collapsed ? { width: lastWideWidthRef.current, minWidth: lastWideWidthRef.current } : {}),
+      }}
+    >
       {addProjectOpen && (
         <DirectoryPicker
           key={addProjectHostId}
@@ -1506,18 +1871,42 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           }}
         />
       )}
+      {!wide ? (
+        <SessionSidebarRail
+          railIn={everWideRef.current}
+          onExpandSidebar={() => onToggleSidebar?.()}
+          onNewSession={newSessionEnabled ? handleNewSession : undefined}
+          onExpandAndSearch={() => {
+            if (onExpandAndSearch) onExpandAndSearch();
+            else {
+              onToggleSidebar?.();
+              setSearchOpen(true);
+              window.setTimeout(() => searchInputRef.current?.focus(), 300);
+            }
+          }}
+          onAddWorkspace={() => {
+            setAddProjectOpen(true, selectedPoolProject ? projectTargetId(selectedPoolProject) : selectedHostId);
+            setAddProjectError(null);
+          }}
+          onOpenArchive={onOpenArchive}
+          onOpenSettings={onOpenSettings}
+          settingsOpen={settingsOpen}
+          updateAvailable={updateAvailable}
+        />
+      ) : (
+      <>
       {/* Header: branding + quiet utilities + New Session */}
       <div
+        className="sidebar-wide-header"
         style={{
           padding: "10px 10px 8px",
-          borderBottom: "1px solid var(--border)",
           flexShrink: 0,
           display: "flex",
           flexDirection: "column",
           gap: 8,
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
             {onClose && (
               <button
@@ -1532,7 +1921,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             )}
             <OmpWebTitle />
           </div>
-          <div style={{ display: "flex", gap: 2 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
             {navigation && (
               <span className="sidebar-nav-buttons">
                 <Tooltip content={`${t("sessionSidebar.navigateBack")} (${navigation.backShortcut})`} side="bottom">
@@ -1590,6 +1979,16 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                 )}
               </SidebarIconButton>
             </Tooltip>
+            {!onClose && onToggleSidebar && (
+              <Tooltip content={t("sessionSidebar.collapseSidebar")} side="bottom">
+                <SidebarIconButton
+                  label={t("sessionSidebar.collapseSidebar")}
+                  onClick={onToggleSidebar}
+                >
+                  <PanelLeftClose size={15} strokeWidth={1.9} aria-hidden="true" />
+                </SidebarIconButton>
+              </Tooltip>
+            )}
           </div>
         </div>
         <input
@@ -1620,11 +2019,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             gap: 7,
             background: "var(--bg-hover)",
             border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
+            borderRadius: 12,
             color: newSessionEnabled ? "var(--text)" : "var(--text-dim)",
             cursor: newSessionEnabled ? "pointer" : "not-allowed",
-            fontSize: 12.5,
-            fontWeight: 600,
+            fontSize: 13,
+            fontWeight: 500,
             letterSpacing: "-0.01em",
             opacity: newSessionEnabled ? 1 : 0.65,
             transition: SIDEBAR_BUTTON_TRANSITION,
@@ -1639,141 +2038,221 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             e.currentTarget.style.borderColor = "var(--border)";
           }}
         >
-          <Plus size={15} strokeWidth={2.2} style={{ color: "var(--accent)", flexShrink: 0 }} aria-hidden="true" />
+          <SquarePen size={14} strokeWidth={2} style={{ color: "var(--accent)", flexShrink: 0 }} aria-hidden="true" />
           <span>{t("sessionSidebar.new")}</span>
           {newSessionBlockedReason && <span id="sidebar-new-session-reason" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0, 0, 0, 0)", whiteSpace: "nowrap" }}>{newSessionBlockedReason}</span>}
         </button>
       </div>
 
-      {/* Workspaces section header: label + search / sort / filter / add */}
-      <div style={{ flexShrink: 0, padding: "4px 10px 2px", display: "flex", alignItems: "center", gap: 2 }}>
-        <span
-          style={{
-            flex: 1,
-            color: "var(--text-muted)",
-            fontSize: 11,
-            fontWeight: 600,
-            letterSpacing: "0.08em",
-            textTransform: "uppercase",
-          }}
-        >
-          {t("projects.heading")}
+      {/* Reserved slot for future FOX entry card */}
+      <div className="sidebar-extension-slot" data-slot="sidebar.top-extension" />
+
+      {/* Section header: label + inline 180ms expanding search + running filter + View Options + Add workspace */}
+      <div className="sidebar-section-header">
+        <span className={`sidebar-section-label${searchOpen ? " hidden" : ""}`}>
+          {groupMode === "flat" ? t("sessionSidebar.flatSessionsTitle") : t("projects.heading")}
         </span>
-        <SidebarIconButton
-          label={t("sessionSidebar.search")}
-          title={t("sessionSidebar.searchTitle")}
-          active={searchOpen}
-          onClick={() => {
-            const nextOpen = !searchOpen;
-            setSearchOpen(nextOpen);
-            if (nextOpen) setTimeout(() => searchInputRef.current?.focus(), 0);
-            else setSearchQuery("");
-          }}
-        >
-          <Search size={15} strokeWidth={1.9} aria-hidden="true" />
-        </SidebarIconButton>
-        <SidebarIconButton
-          ref={sortButtonRef}
-          label={t("projects.sort")}
-          active={pinsActive || sortMenuOpen}
-          menuExpanded={sortMenuOpen}
-          onClick={() => setSortMenuOpen((open) => !open)}
-        >
-          <ArrowDownUp size={15} strokeWidth={1.9} aria-hidden="true" />
-        </SidebarIconButton>
-        <SidebarPortalMenu anchor={sortButtonRef} open={sortMenuOpen} onClose={closeSortMenu} placement="below" minWidth={150}>
-          {([
-            ["none", t("projects.sortNone")],
-            ["alphabetical", t("projects.sortAlphabetical")],
-            ["updated", t("projects.sortUpdated")],
-          ] as const).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              role="menuitemradio"
-              aria-checked={projectSortMode === mode}
-              className="sidebar-menu-item"
-              onClick={() => chooseProjectSortMode(mode)}
-              style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}
+        <div className={`sidebar-search-slot${searchOpen ? " expanded" : ""}`}>
+          <div
+            className={`sidebar-search-box${searchOpen ? " expanded" : ""}`}
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button")) return;
+              if (!searchOpen) setSearchOpen(true);
+              searchInputRef.current?.focus();
+            }}
+          >
+            <SidebarIconButton
+              label={t("sessionSidebar.search")}
+              title={t("sessionSidebar.searchTitle")}
+              active={searchOpen}
+              onClick={() => {
+                if (searchOpen && !searchQuery) {
+                  setSearchOpen(false);
+                } else {
+                  setSearchOpen(true);
+                  window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                }
+              }}
             >
-              <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: projectSortMode === mode ? "visible" : "hidden" }} />
-              {label}
-            </button>
-          ))}
-        </SidebarPortalMenu>
-        <SidebarIconButton
-          label={t("sessionSidebar.filterRunning")}
-          title={t("sessionSidebar.filterRunningTitle", { count: recentRunsLimit })}
-          active={runningOnly}
-          onClick={() => setRunningOnly((v) => !v)}
-        >
-          <SlidersHorizontal size={15} strokeWidth={1.9} aria-hidden="true" />
-        </SidebarIconButton>
-        <SidebarIconButton
-          label={t("projects.add")}
-          title={t("projects.addTitle")}
-          onClick={() => {
-            setAddProjectOpen(true, selectedPoolProject ? projectTargetId(selectedPoolProject) : LOCAL_HOST_ID);
-            setAddProjectError(null);
-          }}
-        >
-          <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
-        </SidebarIconButton>
-      </div>
-      {searchOpen && (
-        <div style={{ padding: "0 10px 6px", flexShrink: 0 }}>
-          <input
-            className="sidebar-session-search"
-            ref={searchInputRef}
-            value={searchQuery}
-            maxLength={500}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setSearchOpen(false);
-                setSearchQuery("");
-              }
-            }}
-            placeholder={t("sessionSidebar.searchPlaceholder")}
-            aria-label={t("sessionSidebar.search")}
-            style={{
-              width: "100%",
-              height: 27,
-              boxSizing: "border-box",
-              padding: "0 9px",
-              background: "var(--bg)",
-              border: "1px solid var(--border)",
-              borderRadius: "var(--radius-control)",
-              outline: "none",
-              color: "var(--text)",
-              fontSize: 12,
-            }}
-            onFocus={(e) => { e.currentTarget.style.borderColor = "var(--accent)"; }}
-            onBlur={(e) => { e.currentTarget.style.borderColor = "var(--border)"; }}
-          />
-          {currentTranscriptSearch && currentTranscriptSearch.status !== "done" && (
-            <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 5, color: "var(--text-dim)", fontSize: 11, lineHeight: 1.35 }}>
-              {currentTranscriptSearch.status === "running" && <Loader2 size={11} strokeWidth={2} className="animate-spin" style={{ flexShrink: 0 }} aria-hidden="true" />}
-              <span style={{ flex: 1, minWidth: 0 }}>
-                {t(currentTranscriptSearch.status === "running" ? "sessionSidebar.searchingTranscripts" : "sessionSidebar.searchStopped")}
-              </span>
-              {currentTranscriptSearch.status === "running" && (
-                <button
-                  type="button"
-                  onClick={() => transcriptSearchAbortRef.current?.abort()}
-                  style={{ flexShrink: 0, padding: "1px 6px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11 }}
-                >
-                  {t("sessionSidebar.stopSearch")}
-                </button>
-              )}
+              <Search size={14} strokeWidth={1.9} aria-hidden="true" />
+            </SidebarIconButton>
+            <input
+              className="sidebar-session-search"
+              ref={searchInputRef}
+              value={searchQuery}
+              maxLength={500}
+              tabIndex={searchOpen ? 0 : -1}
+              aria-hidden={!searchOpen || undefined}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }
+              }}
+              placeholder={t("sessionSidebar.searchPlaceholder")}
+              aria-label={t("sessionSidebar.search")}
+            />
+            {searchOpen && (
+              <button
+                type="button"
+                className="sidebar-search-clear ui-focus-ring"
+                aria-label={t("sessionSidebar.clearSearch")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }}
+              >
+                <X size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+        <div className={`sidebar-section-actions${searchOpen ? " hidden" : ""}`}>
+          <SidebarIconButton
+            label={t("sessionSidebar.filterRunning")}
+            title={t("sessionSidebar.filterRunningTitle", { count: recentRunsLimit })}
+            active={runningOnly}
+            onClick={() => setRunningOnly((v) => !v)}
+          >
+            <Filter size={14} strokeWidth={1.9} aria-hidden="true" />
+          </SidebarIconButton>
+          <SidebarIconButton
+            ref={viewMenuButtonRef}
+            label={t("sessionSidebar.viewOptions")}
+            title={t("sessionSidebar.viewOptions")}
+            active={viewMenuOpen || groupMode !== "workspace" || archiveFilter !== "hide" || sessionOrder !== "updated" || pinsActive}
+            menuExpanded={viewMenuOpen}
+            onClick={() => setViewMenuOpen((open) => !open)}
+          >
+            <SlidersHorizontal size={14} strokeWidth={1.9} aria-hidden="true" />
+          </SidebarIconButton>
+          <SidebarPortalMenu anchor={viewMenuButtonRef} open={viewMenuOpen} onClose={closeViewMenu} placement="below" minWidth={184}>
+            <div style={{ padding: "4px 9px 2px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>
+              {t("sessionSidebar.groupByLabel")}
             </div>
-          )}
+            {([
+              ["workspace", t("sessionSidebar.groupByWorkspace")],
+              ["tree", t("sessionSidebar.groupByTree")],
+              ["flat", t("sessionSidebar.groupByFlat")],
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                role="menuitemradio"
+                aria-checked={groupMode === mode}
+                className="sidebar-menu-item"
+                onClick={() => { chooseGroupMode(mode); closeViewMenu(); }}
+                style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "5px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+              >
+                <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: groupMode === mode ? "visible" : "hidden" }} />
+                {label}
+              </button>
+            ))}
+            <div style={{ height: 1, margin: "4px 6px", background: "var(--border)" }} role="separator" />
+            <div style={{ padding: "2px 9px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>
+              {t("sessionSidebar.orderByLabel")}
+            </div>
+            {([
+              ["updated", t("sessionSidebar.orderByUpdated")],
+              ["manual", t("sessionSidebar.orderByManual")],
+            ] as const).map(([order, label]) => (
+              <button
+                key={order}
+                type="button"
+                role="menuitemradio"
+                aria-checked={sessionOrder === order}
+                className="sidebar-menu-item"
+                onClick={() => { chooseSessionOrder(order); closeViewMenu(); }}
+                style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "5px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+              >
+                <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: sessionOrder === order ? "visible" : "hidden" }} />
+                {label}
+              </button>
+            ))}
+            <div style={{ height: 1, margin: "4px 6px", background: "var(--border)" }} role="separator" />
+            <div style={{ padding: "2px 9px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>
+              {t("projects.sort")}
+            </div>
+            {([
+              ["none", t("projects.sortNone")],
+              ["alphabetical", t("projects.sortAlphabetical")],
+              ["updated", t("projects.sortUpdated")],
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                role="menuitemradio"
+                aria-checked={projectSortMode === mode}
+                className="sidebar-menu-item"
+                onClick={() => { chooseProjectSortMode(mode); closeViewMenu(); }}
+                style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "5px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+              >
+                <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: projectSortMode === mode ? "visible" : "hidden" }} />
+                {label}
+              </button>
+            ))}
+            <div style={{ height: 1, margin: "4px 6px", background: "var(--border)" }} role="separator" />
+            <div style={{ padding: "2px 9px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>
+              {t("sessionSidebar.archiveFilterLabel")}
+            </div>
+            {([
+              ["hide", t("sessionSidebar.archiveFilterHide")],
+              ["all", t("sessionSidebar.archiveFilterAll")],
+              ["only", t("sessionSidebar.archiveFilterOnly")],
+            ] as const).map(([filter, label]) => (
+              <button
+                key={filter}
+                type="button"
+                role="menuitemradio"
+                aria-checked={archiveFilter === filter}
+                className="sidebar-menu-item"
+                onClick={() => { chooseArchiveFilter(filter); closeViewMenu(); }}
+                style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "5px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+              >
+                <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: archiveFilter === filter ? "visible" : "hidden" }} />
+                {label}
+              </button>
+            ))}
+          </SidebarPortalMenu>
+          <SidebarIconButton
+            label={t("projects.add")}
+            title={t("projects.addTitle")}
+            onClick={() => {
+              setAddProjectOpen(true, selectedPoolProject ? projectTargetId(selectedPoolProject) : LOCAL_HOST_ID);
+              setAddProjectError(null);
+            }}
+          >
+            <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
+          </SidebarIconButton>
+        </div>
+      </div>
+      {searchOpen && currentTranscriptSearch && currentTranscriptSearch.status !== "done" && (
+        <div style={{ padding: "0 10px 6px", flexShrink: 0 }}>
+          <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--text-dim)", fontSize: 11, lineHeight: 1.35 }}>
+            {currentTranscriptSearch.status === "running" && <Loader2 size={11} strokeWidth={2} className="animate-spin" style={{ flexShrink: 0 }} aria-hidden="true" />}
+            <span style={{ flex: 1, minWidth: 0 }}>
+              {t(currentTranscriptSearch.status === "running" ? "sessionSidebar.searchingTranscripts" : "sessionSidebar.searchStopped")}
+            </span>
+            {currentTranscriptSearch.status === "running" && (
+              <button
+                type="button"
+                onClick={() => transcriptSearchAbortRef.current?.abort()}
+                style={{ flexShrink: 0, padding: "1px 6px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11 }}
+              >
+                {t("sessionSidebar.stopSearch")}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Workspaces */}
+      {/* Workspaces / Sessions scrolling list */}
         <div
+          className="sidebar-scroll-list"
           style={{
             flex: "1 1 auto",
             overflowY: "auto",
@@ -1781,6 +2260,18 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             minHeight: 80,
           }}
         >
+          {archiveFilter === "only" && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "6px 8px", marginBottom: 8, borderRadius: 8, background: "var(--bg-subtle)", border: "1px solid var(--border)", fontSize: 11.5 }}>
+              <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>{t("sessionSidebar.archiveFilterOnly")}</span>
+              <button
+                type="button"
+                onClick={() => chooseArchiveFilter("hide")}
+                style={{ border: "none", background: "none", color: "var(--accent)", cursor: "pointer", fontSize: 11.5, fontWeight: 600, padding: "2px 4px" }}
+              >
+                {t("sessionSidebar.backToActiveSessions")}
+              </button>
+            </div>
+          )}
           {loading && (
             <div role="status" aria-live="polite" aria-label={t("sessionSidebar.loading")} style={{ display: "grid", gap: 10, padding: "10px 4px" }}>
               <div aria-hidden="true" className="skeleton" style={{ width: "78%", height: 18 }} />
@@ -1806,112 +2297,284 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               <button className="load-retry-button" type="button" onClick={() => { loadSessions(false); void loadProjects(); }} style={{ minHeight: 32, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{t("sessionSidebar.refresh")}</button>
             </div>
           )}
-          {!loading && !projectsError && !error && sortedProjects.length === 0 && (
+          {!loading && !projectsError && !error && sortedProjects.length === 0 && archiveFilter !== "only" && (
             <div style={{ padding: "10px 4px", color: "var(--text-muted)", fontSize: 12, lineHeight: 1.5 }}>
               {t("projects.noProjects")}
             </div>
           )}
-          {!loading && !projectsError && !error && sortedProjects.length > 0 && visibleProjectEntries.length === 0 && (
+          {!loading && !projectsError && !error && sortedProjects.length > 0 && visibleProjectEntries.length === 0 && archiveFilter !== "only" && (
             <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
               {t("sessionSidebar.noMatches")}
             </div>
           )}
 
-          {groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
-            // A search or running filter hides hosts that have no match.
-            if (showHostGroups && filtersActive && entries.length === 0) return null;
-            const rows = entries.map(({ project, sessions }) => {
-              const projectKey = projectIdentity(project);
-              // A member's own project listed in the cluster group: name its node.
-              const node = project.poolId || host.id === hostOf(project) ? undefined : hosts?.find((candidate) => candidate.id === hostOf(project));
-              const unavailable = node ? hostUnavailableReason(node.id) : null;
-              const tree = treesByProject.get(projectKey) ?? buildSessionTree(sessions);
-              // Sessions group under a project through the case-folded comparable
-              // form (see groupSessionsByProject), so the active highlight must
-              // use the same comparison: a session whose cwd/projectRoot spells
-              // the project folder with different casing (Windows/NTFS) lands in
-              // this row — the row must light up for it too.
-              const isActive = selectedProject !== null && (project.poolId ? selectedProject === projectKey : !selectedPoolKey && selectedHostId === hostOf(project) && comparableProjectPath(selectedProject) === comparableProjectPath(project.path));
-              return (
-                <ProjectRow
-                  key={projectKey}
-                  project={project}
-                  node={node ? { label: hostName(t, node), statusText: unavailable ? hostStatusText(t, node) : null, unavailableReason: unavailable } : undefined}
-                  isActive={isActive}
-                  activity={projectActivity.get(foldedHostProjectKey(project.hostId, workspaceKeyOf(project)))}
-                  tree={tree}
-                  isExpanded={expandedProjectKeys.has(foldedHostProjectKey(project.hostId, workspaceKeyOf(project)))}
-                  hiddenCount={filtersActive ? 0 : Math.max(0, tree.length - MAX_PROJECT_SESSIONS)}
-                  selectedSessionId={selectedSessionId}
-                  runningSessionIds={runningSessionIds}
-                  awaitingInputIds={awaitingInputIds}
-                  unreadSessionIds={unreadSessionIds}
-                  exitedSessions={exitedSessions}
-                  relativeTimeNow={relativeTimeNow}
-                  onActivate={activateProject}
-                  onToggleExpand={toggleProjectExpanded}
-                  onRemoveProject={handleRemoveProject}
-                  onEditLaunchConfig={setLaunchConfigProject}
-                  onUpdatePresentation={handleUpdateProjectPresentation}
-                  onDragProjectChange={setDraggedProject}
-                  onDropProject={(target) => void handleProjectDrop(target)}
-                  onMoveProject={(target, delta) => void handleMoveProject(target, delta)}
-                  pinnable={pinsActive}
-                  onTogglePin={handleTogglePin}
-                  isDragTarget={draggedProject !== null && projectTargetId(draggedProject, pools) === projectTargetId(project, pools) && projectIdentity(draggedProject) !== projectKey && (!pinsActive || project.pinOrder !== undefined)}
-                  removeBusy={removeProjectKey === projectKey}
-                  onSelectSession={handleSelectSessionFromList}
-                  searchQuery={trimmedSearchQuery || undefined}
-                  onOpenSearchMatch={onOpenSearchMatch ? handleOpenSearchMatch : undefined}
-                  onRenamed={loadSessions}
-                  onSessionDeleted={handleSessionDeleted}
-                />
-              );
-            });
-            if (!showHostGroups) return rows;
-            const row = hosts?.find((candidate) => candidate.id === host.id);
-            const member = pools.some((pool) => pool.members.some((member) => member.hostId === host.id));
-            if (member && entries.length === 0) return null;
-            const canAdd = host.id.startsWith("pool:") || (!member && (host.id === LOCAL_HOST_ID || poolsLoaded));
-            return (
-              <HostGroup
-                key={host.id}
-                name={row ? hostName(t, row) : host.label}
-                color={row ? HOST_STATUS_COLOR[row.status] : undefined}
-                statusText={row && row.status !== "online" ? hostStatusText(t, row) : null}
-                unavailableReason={hostUnavailableReason(host.id)}
-                collapsed={collapsedHosts.has(host.id)}
-                onToggle={() => toggleHostCollapsed(host.id)}
-                onAdd={canAdd ? () => {
-                  setAddProjectOpen(true, host.id);
-                  setAddProjectError(null);
-                } : undefined}
-                empty={entries.length === 0 ? t("projects.noProjects") : null}
-              >
-                {rows}
-              </HostGroup>
-            );
-          })}
+          {groupMode === "flat" ? (
+            <>
+              {archiveFilter !== "only" && flatOrderedSessions.map((session) => {
+                const sessId = session.id;
+                const manualReorderProps = sessionOrder === "manual" && !filtersActive ? {
+                  draggable: true,
+                  dragActive: flatDragState !== null,
+                  marker: flatDragState?.overId === sessId ? flatDragState.half : null,
+                  onDragStart: () => setFlatDragState({ sourceId: sessId, overId: null, half: null }),
+                  onDragEnd: () => setFlatDragState(null),
+                  onDragOver: (half: "before" | "after") => {
+                    setFlatDragState((prev) => prev ? { ...prev, overId: sessId, half } : prev);
+                  },
+                  onDrop: (half: "before" | "after") => {
+                    if (flatDragState) handleFlatSessionDrop(flatDragState.sourceId, sessId, half);
+                    setFlatDragState(null);
+                  },
+                } : undefined;
+                return (
+                  <SessionItem
+                    key={sessId}
+                    session={session}
+                    isSelected={sessId === selectedSessionId}
+                    isRunning={runningSessionIds.has(sessId)}
+                    isAwaitingInput={awaitingInputIds.has(sessId)}
+                    isUnread={unreadSessionIds.has(sessId)}
+                    exited={exitedSessions.get(sessId)}
+                    relativeTimeNow={relativeTimeNow}
+                    flat
+                    manualReorder={manualReorderProps}
+                    onClick={() => handleSelectSessionFromList(session)}
+                    onRenamed={loadSessions}
+                    onDeleted={handleSessionDeleted}
+                    onArchived={handleSessionArchived}
+                  />
+                );
+              })}
+              {archiveFilter !== "hide" && archivedEntries.map((entry) => {
+                const entryTitle = entry.name || entry.firstMessage?.slice(0, 50) || entry.id.slice(0, 12);
+                const restoring = restoringArchiveKey === entry.key;
+                return (
+                  <div
+                    key={entry.key}
+                    className="sidebar-archived-row"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      minHeight: 32,
+                      padding: "0 8px 0 12px",
+                      borderRadius: 8,
+                      color: "var(--text-dim)",
+                    }}
+                  >
+                    <Archive size={13} strokeWidth={1.8} style={{ flexShrink: 0, opacity: 0.7 }} aria-hidden="true" />
+                    <span title={entryTitle} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12 }}>
+                      {entryTitle}
+                    </span>
+                    <span style={{ fontSize: 10, opacity: 0.8, flexShrink: 0 }}>
+                      {formatRelativeTime(entry.archivedAt, locale, relativeTimeNow)}
+                    </span>
+                    <button
+                      type="button"
+                      className="session-item-icon-button"
+                      disabled={restoring}
+                      onClick={() => void handleRestoreArchiveEntry(entry.key, entry.hostId)}
+                      title={t("sessionSidebar.restoreSession")}
+                      aria-label={t("sessionSidebar.restoreSession")}
+                      style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, border: "none", borderRadius: 6, background: "transparent", color: "var(--accent)", cursor: restoring ? "default" : "pointer", opacity: restoring ? 0.5 : 1 }}
+                    >
+                      <RotateCcw size={13} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+              {archiveFilter === "only" && !archivedLoading && archivedEntries.length === 0 && (
+                <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
+                  {t("sessionSidebar.archivedOnlyEmpty")}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
+                // A search or running filter hides hosts that have no match.
+                if (showHostGroups && filtersActive && entries.length === 0) return null;
+
+                const renderArchivedForProject = (archivedList: ArchivedSessionInfo[]) => (
+                  archivedList.length > 0 ? (
+                    <div className="sidebar-archived-group" style={{ margin: "2px 0 6px" }}>
+                      {archivedList.map((entry) => {
+                        const entryTitle = entry.name || entry.firstMessage?.slice(0, 50) || entry.id.slice(0, 12);
+                        const restoring = restoringArchiveKey === entry.key;
+                        return (
+                          <div
+                            key={entry.key}
+                            className="sidebar-archived-row"
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              minHeight: 30,
+                              padding: "0 8px 0 30px",
+                              borderRadius: 8,
+                              color: "var(--text-dim)",
+                            }}
+                          >
+                            <Archive size={12} strokeWidth={1.8} style={{ flexShrink: 0, opacity: 0.7 }} aria-hidden="true" />
+                            <span title={entryTitle} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11.5 }}>
+                              {entryTitle}
+                            </span>
+                            <button
+                              type="button"
+                              className="session-item-icon-button"
+                              disabled={restoring}
+                              onClick={() => void handleRestoreArchiveEntry(entry.key, entry.hostId)}
+                              title={t("sessionSidebar.restoreSession")}
+                              aria-label={t("sessionSidebar.restoreSession")}
+                              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, border: "none", borderRadius: 6, background: "transparent", color: "var(--accent)", cursor: restoring ? "default" : "pointer", opacity: restoring ? 0.5 : 1 }}
+                            >
+                              <RotateCcw size={12} strokeWidth={2} aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null
+                );
+
+                const renderEntryRow = (entry: (typeof entries)[number], depth: number, nestedProjects?: React.ReactNode) => {
+                  const { project, sessions } = entry;
+                  const projectKey = projectIdentity(project);
+                  const foldedKey = foldedHostProjectKey(project.hostId, workspaceKeyOf(project));
+                  const archivedForProject = archiveFilter === "hide" ? [] : (archivedByProjectKey.get(foldedKey) ?? []);
+                  if (archiveFilter === "only" && archivedForProject.length === 0 && !nestedProjects) return null;
+
+                  const node = project.poolId || host.id === hostOf(project) ? undefined : hosts?.find((candidate) => candidate.id === hostOf(project));
+                  const unavailable = node ? hostUnavailableReason(node.id) : null;
+                  const fullTree = archiveFilter === "only" ? [] : (treesByProject.get(projectKey) ?? buildSessionTree(sessions));
+                  const watermark = effectiveWatermarks.get(foldedKey) ?? SIDEBAR_DEFAULT_VISIBLE_SESSIONS;
+                  const slicedTree = filtersActive ? fullTree : fullTree.slice(0, watermark);
+                  const remainingCount = filtersActive ? 0 : Math.max(0, fullTree.length - slicedTree.length);
+                  const canCollapse = !filtersActive && watermark > SIDEBAR_DEFAULT_VISIBLE_SESSIONS && slicedTree.length > SIDEBAR_DEFAULT_VISIBLE_SESSIONS;
+                  const isActive = selectedProject !== null && (project.poolId ? selectedProject === projectKey : !selectedPoolKey && selectedHostId === hostOf(project) && comparableProjectPath(selectedProject) === comparableProjectPath(project.path));
+                  const isRowExpanded = archiveFilter === "only"
+                    || (groupMode === "tree" && trimmedSearchQuery.length > 0)
+                    || expandedProjectKeys.has(foldedKey);
+
+                  return (
+                    <div key={projectKey}>
+                      <ProjectRow
+                        project={project}
+                        depth={depth}
+                        nestedProjects={nestedProjects}
+                        node={node ? { label: hostName(t, node), statusText: unavailable ? hostStatusText(t, node) : null, unavailableReason: unavailable } : undefined}
+                        isActive={isActive}
+                        activity={projectActivity.get(foldedKey)}
+                        tree={slicedTree}
+                        isExpanded={isRowExpanded}
+                        hiddenCount={remainingCount}
+                        onExpandMore={() => expandProjectMore(foldedKey, slicedTree.length)}
+                        canCollapseSessions={canCollapse}
+                        onCollapseSessions={() => resetProjectWatermark(foldedKey)}
+                        onNewSessionForProject={handleNewSessionForProject}
+                        onSessionArchived={handleSessionArchived}
+                        selectedSessionId={selectedSessionId}
+                        runningSessionIds={runningSessionIds}
+                        awaitingInputIds={awaitingInputIds}
+                        unreadSessionIds={unreadSessionIds}
+                        exitedSessions={exitedSessions}
+                        relativeTimeNow={relativeTimeNow}
+                        onActivate={activateProject}
+                        onToggleExpand={toggleProjectExpanded}
+                        onRemoveProject={handleRemoveProject}
+                        onEditLaunchConfig={setLaunchConfigProject}
+                        onUpdatePresentation={handleUpdateProjectPresentation}
+                        onDragProjectChange={setDraggedProject}
+                        onDropProject={(target) => void handleProjectDrop(target)}
+                        onMoveProject={(target, delta) => void handleMoveProject(target, delta)}
+                        pinnable={pinsActive}
+                        onTogglePin={handleTogglePin}
+                        isDragTarget={draggedProject !== null && projectTargetId(draggedProject, pools) === projectTargetId(project, pools) && projectIdentity(draggedProject) !== projectKey && (!pinsActive || project.pinOrder !== undefined)}
+                        removeBusy={removeProjectKey === projectKey}
+                        onSelectSession={handleSelectSessionFromList}
+                        searchQuery={trimmedSearchQuery || undefined}
+                        onOpenSearchMatch={onOpenSearchMatch ? handleOpenSearchMatch : undefined}
+                        onRenamed={loadSessions}
+                        onSessionDeleted={handleSessionDeleted}
+                      />
+                      {isRowExpanded && renderArchivedForProject(archivedForProject)}
+                    </div>
+                  );
+                };
+
+                let renderedRows: React.ReactNode;
+                if (groupMode === "tree") {
+                  const wrapped = entries.map((entry) => ({
+                    path: entry.project.path,
+                    hostId: entry.project.hostId,
+                    poolId: entry.project.poolId,
+                    entry,
+                  }));
+                  const treeNodes = buildProjectHierarchy(wrapped);
+                  const renderHierarchy = (nodes: ProjectHierarchyNode<(typeof wrapped)[number]>[]): React.ReactNode[] => nodes.map((hNode) => {
+                    const childrenList = hNode.children.length > 0 ? renderHierarchy(hNode.children).filter(Boolean) : [];
+                    const nested = childrenList.length > 0 ? <>{childrenList}</> : undefined;
+                    return renderEntryRow(hNode.project.entry, hNode.depth, nested);
+                  });
+                  renderedRows = renderHierarchy(treeNodes);
+                } else {
+                  renderedRows = entries.map((entry) => renderEntryRow(entry, 0));
+                }
+
+                if (!showHostGroups) return renderedRows;
+                const row = hosts?.find((candidate) => candidate.id === host.id);
+                const member = pools.some((pool) => pool.members.some((member) => member.hostId === host.id));
+                if (member && entries.length === 0) return null;
+                const canAdd = host.id.startsWith("pool:") || (!member && (host.id === LOCAL_HOST_ID || poolsLoaded));
+                return (
+                  <HostGroup
+                    key={host.id}
+                    name={row ? hostName(t, row) : host.label}
+                    color={row ? HOST_STATUS_COLOR[row.status] : undefined}
+                    statusText={row && row.status !== "online" ? hostStatusText(t, row) : null}
+                    unavailableReason={hostUnavailableReason(host.id)}
+                    collapsed={collapsedHosts.has(host.id)}
+                    onToggle={() => toggleHostCollapsed(host.id)}
+                    onAdd={canAdd ? () => {
+                      setAddProjectOpen(true, host.id);
+                      setAddProjectError(null);
+                    } : undefined}
+                    empty={entries.length === 0 ? t("projects.noProjects") : null}
+                  >
+                    {renderedRows}
+                  </HostGroup>
+                );
+              })}
+              {archiveFilter === "only" && !archivedLoading && archivedEntries.length === 0 && (
+                <div style={{ padding: "14px 4px", color: "var(--text-dim)", fontSize: 11.5, lineHeight: 1.5 }}>
+                  {t("sessionSidebar.archivedOnlyEmpty")}
+                </div>
+              )}
+            </>
+          )}
         </div>
 
       {/* Provider usage bar — pinned above Settings */}
       {usageVisible && <ProviderUsageBar />}
-      {/* Pinned footer: Settings */}
-      <div style={{ borderTop: "1px solid var(--border)", flexShrink: 0 }}>
+      {/* Pinned footer: Settings (DSH pill) */}
+      <div style={{ padding: "4px 8px 8px", flexShrink: 0 }}>
         <button
           className="sidebar-settings-row"
           data-active={settingsOpen}
           onClick={onOpenSettings}
           title={t("chatInput.settings")}
           aria-label={t("chatInput.settings")}
+          aria-haspopup="dialog"
+          aria-expanded={settingsOpen}
           style={{
             width: "100%",
-            height: 36,
+            height: 40,
             boxSizing: "border-box",
             display: "flex",
             alignItems: "center",
             gap: 9,
-            padding: "0 12px",
+            padding: "0 10px",
+            borderRadius: 10,
             background: settingsOpen ? "var(--bg-selected)" : "none",
             border: "none",
             color: settingsOpen ? "var(--text)" : "var(--text-muted)",
@@ -1922,8 +2585,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           onMouseEnter={(e) => { e.currentTarget.style.background = settingsOpen ? "var(--bg-selected)" : "var(--bg-hover)"; e.currentTarget.style.color = "var(--text)"; }}
           onMouseLeave={(e) => { e.currentTarget.style.background = settingsOpen ? "var(--bg-selected)" : "none"; e.currentTarget.style.color = settingsOpen ? "var(--text)" : "var(--text-muted)"; }}
         >
-          <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, color: "var(--accent)" }}>
-            <Settings2 size={14} strokeWidth={2} aria-hidden="true" />
+          <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, color: settingsOpen ? "var(--accent)" : "currentColor" }}>
+            <Settings2 size={16} strokeWidth={1.9} aria-hidden="true" />
             {updateAvailable && (
               <span
                 aria-label={t("skillsConfig.updateAvailable")}
@@ -1932,12 +2595,14 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               />
             )}
           </span>
-          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, fontWeight: 500 }}>
+          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13.5, fontWeight: 500 }}>
             {t("chatInput.settings")}
           </span>
           <ChevronRight size={13} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />
         </button>
       </div>
+      </>
+      )}
     </div>
   );
 });

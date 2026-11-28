@@ -1,5 +1,7 @@
 "use client";
 
+import { StateDot } from "./SessionSidebar-hovercard";
+
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Popover } from "@base-ui/react/popover";
@@ -481,5 +483,6 @@ export {
   SIDEBAR_BUTTON_TRANSITION,
   SidebarIconButton,
   SidebarPortalMenu,
+  StateDot,
   useScramble,
 };

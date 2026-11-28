@@ -2,10 +2,10 @@
 
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition, cloneElement, isValidElement, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { getSubmitDuringRunBehavior, getWordCompletionMode, setSubmitDuringRunBehavior, setWordCompletionMode, type SubmitDuringRunBehavior, type WordCompletionMode } from "@/lib/composer-prefs";
 import dynamic from "@/lib/dynamic";
-import { ArrowDown, ArrowLeft, ArrowUp, Copy, Download, RefreshCw, RotateCcw, Search, Monitor, Play, Square, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Copy, Download, Moon, RefreshCw, RotateCcw, Search, Monitor, Play, Square, Sun, Trash2, X } from "lucide-react";
 import { COMPACTION_METHODS, DEFAULT_COMPACTION_METHOD_ORDER, type CompactionMethod } from "@/lib/compaction-methods";
 import { formatAgentEnvText, parseAgentEnvText, type AgentEnvErrorLabels } from "@/lib/omp/agent-env-policy";
 import { isRecord } from "@/lib/type-guards";
@@ -18,6 +18,7 @@ import { SettingsTabs, type SettingsTab, SETTINGS_CATEGORIES, getNormalizedActiv
 import { copyText } from "@/lib/clipboard";
 import type { AppUpdateInfo } from "./AppUpdateDialog";
 import { useFontSize, type FontSizePreference } from "@/hooks/useFontSize";
+import { DARK_THEMES, LIGHT_THEMES, useTheme, type DarkTheme, type LightTheme } from "@/hooks/useTheme";
 import { useUiScale, type UiScalePreference } from "@/hooks/useUiScale";
 import { useTouchTargets, type TouchTargetsPreference } from "@/hooks/useTouchTargets";
 import { useRecentRunsLimit, type RecentRunsLimitPreset } from "@/hooks/useRecentRunsLimit";
@@ -144,6 +145,7 @@ type SettingIndexEntry = {
 
 const SETTING_INDEX: SettingIndexEntry[] = [
   // Interface & Behavior
+  { id: "appearance", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.appearance", descKey: "settingsConfig.themePalette", fallbackSection: "Interface & Behavior", fallbackLabel: "Appearance", fallbackDesc: "Switch between Light, Dark, or System appearance and curated palettes.", scope: "UI" },
   { id: "completion-sound", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.completionSound", descKey: "settingsConfig.completionSoundDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Completion sound", fallbackDesc: "Play a tone when the agent completes a run.", scope: "UI" },
   { id: "keep-tool-calls-collapsed", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.keepToolCallsCollapsed", descKey: "settingsConfig.keepToolCallsCollapsedDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Keep tool calls collapsed", fallbackDesc: "Show only compact headers while tools execute.", scope: "UI" },
   { id: "expand-thinking-by-default", tab: "general", sectionKey: "settingsConfig.interfaceBehavior", labelKey: "settingsConfig.expandThinkingByDefault", descKey: "settingsConfig.expandThinkingByDefaultDesc", fallbackSection: "Interface & Behavior", fallbackLabel: "Expand thinking blocks by default", fallbackDesc: "Open every thinking block as it appears, including while it streams, and keep it out of Process details so reasoning is readable without clicking each one. Collapsing a block by hand still works.", scope: "UI" },
@@ -988,7 +990,7 @@ function CompactionMethodOrder({ value, onChange, ...aria }: { value: readonly C
  * agents. Interface, System, usage, hosts and notifications belong to this browser or this server only. */
 const CLUSTER_CONFIG_TABS: readonly SettingsTab[] = ["safety", "models", "providers", "intelligence", "agents", "mcp", "skills", "plugins"];
 
-export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCallsDefaultCollapsedChange, hideToolActivity, onHideToolActivityChange, neverFoldActivity, onNeverFoldActivityChange, showToolCallsUnfolded, onShowToolCallsUnfoldedChange, expandThinkingByDefault, onExpandThinkingByDefaultChange, onHideThinkingBlockChange, providerUsageVisible, onProviderUsageVisibleChange, scopeNativeSelectAll, onScopeNativeSelectAllChange, openUrlAutomatically, onOpenUrlAutomaticallyChange, cwd, remoteHost, cluster, sessionId, onModelsSaved, onPluginsReloaded, appUpdate, onRefreshAppUpdate, onRequestAppUpdate, onSelectTab, onClose }: {
+export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCallsDefaultCollapsedChange, hideToolActivity, onHideToolActivityChange, neverFoldActivity, onNeverFoldActivityChange, showToolCallsUnfolded, onShowToolCallsUnfoldedChange, expandThinkingByDefault, onExpandThinkingByDefaultChange, onHideThinkingBlockChange, providerUsageVisible, onProviderUsageVisibleChange, scopeNativeSelectAll, onScopeNativeSelectAllChange, openUrlAutomatically, onOpenUrlAutomaticallyChange, cwd, remoteHost, cluster, sessionId, onModelsSaved, onPluginsReloaded, appUpdate, onRefreshAppUpdate, onRequestAppUpdate, onSelectTab, onClose, modal = false, clearSearchRef }: {
   activeTab: SettingsTab;
   toolCallsDefaultCollapsed: boolean;
   onToolCallsDefaultCollapsedChange: (collapsed: boolean) => void;
@@ -1020,6 +1022,8 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   onRequestAppUpdate: () => void;
   onSelectTab: (tab: SettingsTab) => void;
   onClose: () => void;
+  modal?: boolean;
+  clearSearchRef?: MutableRefObject<(() => boolean) | null>;
 }) {
   const isMobile = useIsMobile();
   const { t } = useI18n();
@@ -1034,6 +1038,16 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   const panelSessionId = remoteHost ? null : sessionId;
   const { fontSize, setFontSize } = useFontSize();
   const { uiScale, setUiScale } = useUiScale();
+  const { preference: themePreference, setTheme } = useTheme();
+  const lastLightThemeRef = useRef<LightTheme>("light");
+  const lastDarkThemeRef = useRef<DarkTheme>("omp");
+  if (LIGHT_THEMES.some((item) => item.id === themePreference)) lastLightThemeRef.current = themePreference as LightTheme;
+  if (DARK_THEMES.some((item) => item.id === themePreference)) lastDarkThemeRef.current = themePreference as DarkTheme;
+  const activeAppearanceBucket = themePreference === "system"
+    ? "system"
+    : LIGHT_THEMES.some((item) => item.id === themePreference)
+      ? "light"
+      : "dark";
   const { touchTargets, setTouchTargets } = useTouchTargets();
   const {
     preset: recentRunsPreset,
@@ -1279,6 +1293,20 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   }), [isPending]);
 
   useEffect(() => {
+    if (!clearSearchRef) return;
+    clearSearchRef.current = () => {
+      if (!searchQuery) return false;
+      setSearchQuery("");
+      setHighlightId(null);
+      return true;
+    };
+    return () => {
+      clearSearchRef.current = null;
+    };
+  }, [clearSearchRef, searchQuery]);
+
+  useEffect(() => {
+    if (modal) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         // Keep Escape for clearing a filled field; a checkbox's DOM value is always "on".
@@ -1289,95 +1317,81 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [modal, onClose]);
 
-  return (
-    <div className="settings-view" role="region" aria-label={t("settingsConfig.title")}>
-      <header className="settings-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+  const useDesktopModalLayout = modal && !isMobile;
+
+  const saveStatusBadge = nativeSavesInFlight > 0 ? (
+    <span className="settings-save-status" style={{ fontSize: "var(--text-xs)", color: "var(--accent)", padding: "2px 8px", borderRadius: 10, background: "var(--bg-subtle)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+      <RefreshCw size={11} className="spin" aria-hidden="true" /> {t("settingsConfig.saving")}
+    </span>
+  ) : nativeSettingsLoading ? (
+    <span className="settings-save-status" style={{ fontSize: "var(--text-xs)", color: "var(--text-dim)", padding: "2px 8px", borderRadius: 10, background: "var(--bg-subtle)" }}>
+      {t("appShell.loading")}
+    </span>
+  ) : nativeSettingsError ? null : (
+    <span className="settings-save-status" style={{ fontSize: "var(--text-xs)", color: "var(--text-dim)", padding: "2px 8px", borderRadius: 10, background: "var(--bg-subtle)" }}>
+      {t("settingsConfig.autoSaved")}
+    </span>
+  );
+
+  const headerSearchControls = (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, maxWidth: 380, justifyContent: "flex-end" }}>
+      <div style={{ position: "relative", width: "100%", maxWidth: 280 }}>
+        <Search size={13} aria-hidden="true" style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)", pointerEvents: "none" }} />
+        <input
+          type="text"
+          aria-label={t("settingsConfig.searchPlaceholder")}
+          placeholder={t("settingsConfig.searchPlaceholder")}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              if (searchQuery) {
+                e.stopPropagation();
+                setSearchQuery("");
+                setHighlightId(null);
+              } else {
+                onClose();
+              }
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          style={{ width: "100%", height: "var(--row-height-compact)", padding: "0 28px 0 30px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", fontSize: "var(--text-sm)", outline: "none" }}
+        />
+        {searchQuery && (
           <button
             type="button"
-            className="settings-back"
-            onClick={onClose}
-            aria-label={t("settingsConfig.back")}
-            title={`${t("settingsConfig.back")} (Esc)`}
+            onClick={() => { setSearchQuery(""); setHighlightId(null); }}
+            style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", padding: 2, display: "flex", alignItems: "center", justifyContent: "center" }}
+            aria-label="Clear search"
           >
-            <ArrowLeft size={15} aria-hidden="true" />
-            <span>{t("settingsConfig.back")}</span>
+            <X size={12} aria-hidden="true" />
           </button>
-          <span style={{ width: 1, height: 18, background: "var(--border)", opacity: 0.8 }} aria-hidden="true" />
-          <h1 style={{ fontSize: "var(--text-lg)", margin: 0, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--text)" }}>
-            {t("settingsConfig.title")}
-          </h1>
-          {nativeSavesInFlight > 0 ? (
-            <span className="settings-save-status" style={{ fontSize: "var(--text-xs)", color: "var(--accent)", padding: "2px 8px", borderRadius: 10, background: "var(--bg-subtle)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <RefreshCw size={11} className="spin" aria-hidden="true" /> {t("settingsConfig.saving")}
-            </span>
-          ) : nativeSettingsLoading ? (
-            <span className="settings-save-status" style={{ fontSize: "var(--text-xs)", color: "var(--text-dim)", padding: "2px 8px", borderRadius: 10, background: "var(--bg-subtle)" }}>
-              {t("appShell.loading")}
-            </span>
-          ) : nativeSettingsError ? null : (
-            <span className="settings-save-status" style={{ fontSize: "var(--text-xs)", color: "var(--text-dim)", padding: "2px 8px", borderRadius: 10, background: "var(--bg-subtle)" }}>
-              {t("settingsConfig.autoSaved")}
-            </span>
-          )}
-        </div>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={t("settingsConfig.closeSettings")}
+        title={`${t("settingsConfig.closeSettings")} (Esc)`}
+        className="settings-close-btn ui-focus-ring"
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, maxWidth: 380, justifyContent: "flex-end" }}>
-          <div style={{ position: "relative", width: "100%", maxWidth: 280 }}>
-            <Search size={13} aria-hidden="true" style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: "var(--text-muted)", pointerEvents: "none" }} />
-            <input
-              type="text"
-              aria-label={t("settingsConfig.searchPlaceholder")}
-              placeholder={t("settingsConfig.searchPlaceholder")}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  if (searchQuery) {
-                    e.stopPropagation();
-                    setSearchQuery("");
-                    setHighlightId(null);
-                  } else {
-                    onClose();
-                  }
-                  (e.target as HTMLInputElement).blur();
-                }
-              }}
-              style={{ width: "100%", height: "var(--row-height-compact)", padding: "0 28px 0 30px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", fontSize: "var(--text-sm)", outline: "none" }}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => { setSearchQuery(""); setHighlightId(null); }}
-                style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", padding: 2, display: "flex", alignItems: "center", justifyContent: "center" }}
-                aria-label="Clear search"
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t("settingsConfig.closeSettings")}
-            title={`${t("settingsConfig.closeSettings")} (Esc)`}
-            className="settings-close-btn ui-focus-ring"
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
-
-      <div className="settings-body">
-        {searchActive ? (
-          <SearchResultsList results={searchResults} query={searchQuery.trim()} onSelect={openSearchResult} />
-        ) : (
-          <SettingsHighlightContext.Provider value={highlightId}>
+  const tabsMainContent = (
+    <>
+      {searchActive ? (
+        <SearchResultsList results={searchResults} query={searchQuery.trim()} onSelect={openSearchResult} />
+      ) : (
+        <SettingsHighlightContext.Provider value={highlightId}>
+          {!useDesktopModalLayout && (
             <SettingsTabs active={currentTab} onSelect={handleSelectTab} workspaceReady={workspaceReady} layout={isMobile ? "horizontal" : "vertical"} attentionTabs={attentionTabs} />
-
-            <div className="settings-content" style={contentStyle}>
+          )}
+          <div className="settings-content" style={contentStyle}>
             {cluster && CLUSTER_CONFIG_TABS.includes(currentTab) && (
               <p style={{ flexShrink: 0, margin: isMobile ? "16px 14px 0" : "16px 24px 0", fontSize: 13, color: "var(--text-muted)", lineHeight: 1.45 }}>{t("settings.clusterConfigNotice")}</p>
             )}
@@ -1389,30 +1403,97 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
               </div>
             ) : (
               <>
-            {nativeSettingsRequired && nativeSettingsError && (
-              <div style={{ margin: 16 }}>
-                <Alert variant="error" description={nativeSettingsError} onDismiss={() => setNativeSettingsError(null)} />
-              </div>
-            )}
-            {nativeSettingsRequired && nativeSettingsError && (
-              <div style={{ margin: "0 16px 16px", display: "flex", justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  onClick={() => void loadNativeSettings()}
-                  style={{ minHeight: "var(--control-height)", padding: "5px var(--control-padding-inline)", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: "var(--text-sm)", fontWeight: 600 }}
-                >
-                  {t("chatWindow.retry")}
-                </button>
-              </div>
-            )}
+                {nativeSettingsRequired && nativeSettingsError && (
+                  <div style={{ margin: 16 }}>
+                    <Alert variant="error" description={nativeSettingsError} onDismiss={() => setNativeSettingsError(null)} />
+                  </div>
+                )}
+                {nativeSettingsRequired && nativeSettingsError && (
+                  <div style={{ margin: "0 16px 16px", display: "flex", justifyContent: "flex-end" }}>
+                    <button
+                      type="button"
+                      onClick={() => void loadNativeSettings()}
+                      style={{ minHeight: "var(--control-height)", padding: "5px var(--control-padding-inline)", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: "var(--text-sm)", fontWeight: 600 }}
+                    >
+                      {t("chatWindow.retry")}
+                    </button>
+                  </div>
+                )}
 
-            {/* GENERAL & UI TAB */}
-            {currentTab === "general" && (
-              <div role="tabpanel" id="settings-panel-general" aria-labelledby="settings-tab-general" className="settings-panel-inner" style={{ padding: isMobile ? "16px 14px 32px" : "32px 24px 64px", gap: 16 }}>
-                <div style={{ marginBottom: 4 }}>
-                  <h2 className="display-serif" style={{ fontSize: "var(--text-2xl)", fontWeight: 600, margin: 0, color: "var(--text)", letterSpacing: "-0.01em" }}>{t("settingsConfig.interfaceBehavior")}</h2>
-                  <p className="settings-content-subtitle" style={{ margin: "4px 0 16px", fontSize: "var(--text-md)", color: "var(--text-muted)", lineHeight: 1.45 }}>{t("settingsConfig.interfaceBehaviorDesc")}</p>
-                </div>
+                {/* GENERAL & UI TAB */}
+                {currentTab === "general" && (
+                  <div role="tabpanel" id="settings-panel-general" aria-labelledby="settings-tab-general" className="settings-panel-inner" style={{ padding: isMobile ? "16px 14px 32px" : "24px 24px 48px", gap: 16 }}>
+                    <div style={{ marginBottom: 4 }}>
+                      <h2 className="display-serif" style={{ fontSize: "var(--text-2xl)", fontWeight: 600, margin: 0, color: "var(--text)", letterSpacing: "-0.01em" }}>{t("settingsConfig.interfaceBehavior")}</h2>
+                      <p className="settings-content-subtitle" style={{ margin: "4px 0 16px", fontSize: "var(--text-md)", color: "var(--text-muted)", lineHeight: 1.45 }}>{t("settingsConfig.interfaceBehaviorDesc")}</p>
+                    </div>
+                    <div
+                      className="settings-appearance-group"
+                      data-search-id="appearance"
+                      style={{
+                        borderColor: highlightId === "appearance" ? "var(--accent)" : undefined,
+                        boxShadow: highlightId === "appearance" ? "0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent)" : undefined,
+                      }}
+                    >
+                      <div className="settings-appearance-title">{t("settingsConfig.appearance")}</div>
+                      <div className="settings-appearance-cubes" role="group" aria-label={t("settingsConfig.appearance")}>
+                        <button
+                          type="button"
+                          className={`settings-theme-cube ui-focus-ring${activeAppearanceBucket === "light" ? " selected" : ""}`}
+                          aria-pressed={activeAppearanceBucket === "light"}
+                          onClick={() => setTheme(lastLightThemeRef.current)}
+                        >
+                          <Sun size={18} strokeWidth={1.85} aria-hidden="true" />
+                          <span>{t("settingsConfig.appearanceLight")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`settings-theme-cube ui-focus-ring${activeAppearanceBucket === "dark" ? " selected" : ""}`}
+                          aria-pressed={activeAppearanceBucket === "dark"}
+                          onClick={() => setTheme(lastDarkThemeRef.current)}
+                        >
+                          <Moon size={18} strokeWidth={1.85} aria-hidden="true" />
+                          <span>{t("settingsConfig.appearanceDark")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`settings-theme-cube ui-focus-ring${activeAppearanceBucket === "system" ? " selected" : ""}`}
+                          aria-pressed={activeAppearanceBucket === "system"}
+                          onClick={() => setTheme("system")}
+                        >
+                          <Monitor size={18} strokeWidth={1.85} aria-hidden="true" />
+                          <span>{t("settingsConfig.appearanceSystem")}</span>
+                        </button>
+                      </div>
+                      <div className="settings-palette-caption">{t("settingsConfig.themePalette")}</div>
+                      <div className="settings-palette-row">
+                        {[...LIGHT_THEMES, ...DARK_THEMES].map((item) => {
+                          const selected = themePreference === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`settings-palette-pill ui-focus-ring${selected ? " selected" : ""}`}
+                              aria-pressed={selected}
+                              onClick={() => setTheme(item.id)}
+                            >
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: 10,
+                                  height: 10,
+                                  borderRadius: "50%",
+                                  background: `linear-gradient(135deg, ${item.bg} 55%, ${item.accent} 55%)`,
+                                  border: "1px solid var(--border)",
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <span>{item.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
                   <NativeSetting searchId="keep-tool-calls-collapsed" label={t("settingsConfig.keepToolCallsCollapsed")} description={t("settingsConfig.keepToolCallsCollapsedDesc")} scope="UI">
                     <ToggleSwitch checked={toolCallsDefaultCollapsed} onChange={onToolCallsDefaultCollapsedChange} />
@@ -2185,10 +2266,70 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
             )}
               </>
             )}
+          </div>
+        </SettingsHighlightContext.Provider>
+      )}
+    </>
+  );
+
+  if (useDesktopModalLayout) {
+    return (
+      <div className="settings-view settings-modal-view" role="region" aria-label={t("settingsConfig.title")}>
+        <div className="settings-body">
+          <div className="settings-nav-rail">
+            <div className="settings-nav-title">
+              <h1 style={{ fontSize: 16, fontWeight: 600, margin: 0, color: "var(--text)", letterSpacing: "-0.01em" }}>
+                {t("settingsConfig.title")}
+              </h1>
+            </div>
+            <SettingsTabs
+              active={currentTab}
+              onSelect={(tab) => { setSearchQuery(""); setHighlightId(null); handleSelectTab(tab); }}
+              workspaceReady={workspaceReady}
+              layout="vertical"
+              compact
+              attentionTabs={attentionTabs}
+            />
+          </div>
+          <div className="settings-main-col">
+            <header className="settings-header settings-modal-header">
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {saveStatusBadge}
               </div>
-            </SettingsHighlightContext.Provider>
-          )}
+              {headerSearchControls}
+            </header>
+            {tabsMainContent}
+          </div>
         </div>
       </div>
+    );
+  }
+
+  return (
+    <div className="settings-view" role="region" aria-label={t("settingsConfig.title")}>
+      <header className="settings-header">
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <button
+            type="button"
+            className="settings-back"
+            onClick={onClose}
+            aria-label={t("settingsConfig.back")}
+            title={`${t("settingsConfig.back")} (Esc)`}
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
+            <span>{t("settingsConfig.back")}</span>
+          </button>
+          <span style={{ width: 1, height: 18, background: "var(--border)", opacity: 0.8 }} aria-hidden="true" />
+          <h1 style={{ fontSize: "var(--text-lg)", margin: 0, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--text)" }}>
+            {t("settingsConfig.title")}
+          </h1>
+          {saveStatusBadge}
+        </div>
+        {headerSearchControls}
+      </header>
+      <div className="settings-body">
+        {tabsMainContent}
+      </div>
+    </div>
   );
 }

@@ -52,12 +52,14 @@ export function SettingsTabs({
   onSelect,
   workspaceReady = true,
   layout = "vertical",
+  compact = false,
   attentionTabs,
 }: {
   active: SettingsTab;
   onSelect: (tab: SettingsTab) => void;
   workspaceReady?: boolean;
   layout?: "horizontal" | "vertical";
+  compact?: boolean;
   attentionTabs?: Partial<Record<SettingsTab, boolean | string>>;
 }) {
   const { t } = useI18n();
@@ -87,7 +89,7 @@ export function SettingsTabs({
         aria-label={t("settingsTabs.ariaLabel")}
         role="tablist"
         aria-orientation="vertical"
-        className="settings-nav"
+        className={`settings-nav${compact ? " settings-nav-compact" : ""}`}
       >
         {SETTINGS_CATEGORIES.map(({ id, label, description, Icon, needsWorkspace }, index) => {
           const labelKey = `settingsTabs.${id}.label`;
@@ -140,12 +142,14 @@ export function SettingsTabs({
                 )}
               </span>
               <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                <div style={{ fontSize: 13, fontWeight: selected ? 600 : 500, lineHeight: 1.3, color: selected ? "var(--text)" : "inherit" }}>
+                <div style={{ fontSize: 13.5, fontWeight: selected ? 600 : 500, lineHeight: 1.3, color: selected ? "var(--text)" : "inherit", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {displayLabel}
                 </div>
-                <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.35, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {displayDescription}
-                </div>
+                {!compact && (
+                  <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.35, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {displayDescription}
+                  </div>
+                )}
               </div>
             </button>
           );

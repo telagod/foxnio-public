@@ -1,0 +1,97 @@
+import "../tests/setup-dom.mjs";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { act, createElement } from "react";
+
+const { cleanup, fireEvent, render, within } = await import("@testing-library/react/pure.js");
+const { SettingsConfig } = await import("./SettingsConfig");
+const { SettingsTabs } = await import("./SettingsTabs");
+
+const noop = () => {};
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+const modalSettingsProps = {
+  activeTab: "general",
+  modal: true,
+  toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
+  hideToolActivity: false, onHideToolActivityChange: noop,
+  neverFoldActivity: false, onNeverFoldActivityChange: noop,
+  showToolCallsUnfolded: false, onShowToolCallsUnfoldedChange: noop,
+  expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
+  providerUsageVisible: true, onProviderUsageVisibleChange: noop,
+  scopeNativeSelectAll: false, onScopeNativeSelectAllChange: noop,
+  openUrlAutomatically: false, onOpenUrlAutomaticallyChange: noop,
+  cwd: null, remoteHost: false, cluster: false, sessionId: null,
+  onModelsSaved: noop, onPluginsReloaded: noop,
+  appUpdate: null, onRefreshAppUpdate: async () => null,
+  onRequestAppUpdate: noop, onSelectTab: noop, onClose: noop,
+};
+
+test("SettingsTabs compact vertical mode omits descriptions while preserving accessibility labels", () => {
+  const { container } = render(createElement(SettingsTabs, {
+    active: "general",
+    onSelect: noop,
+    layout: "vertical",
+    compact: true,
+    attentionTabs: { system: "Update available" },
+  }));
+
+  try {
+    const nav = container.querySelector(".settings-nav");
+    assert.ok(nav?.classList.contains("settings-nav-compact"));
+    const generalBtn = container.querySelector("#settings-tab-general");
+    assert.ok(generalBtn);
+    assert.equal(generalBtn.textContent.includes("UI preferences"), false, "compact nav omits subtitle line");
+    const sysBtn = container.querySelector("#settings-tab-system");
+    assert.match(sysBtn?.getAttribute("aria-label") ?? "", /Update available/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("SettingsConfig modal mode renders DSH nav rail, 3-cube Appearance selector, and single-scroller content", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalTheme = document.documentElement.getAttribute("data-theme");
+  const originalStored = localStorage.getItem("omp-theme");
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/omp-settings")) return Response.json({ settings: {} });
+    if (u.includes("/api/web-settings")) return Response.json({});
+    if (u.includes("/api/notification-prefs")) return Response.json({});
+    return Response.json({});
+  };
+
+  t.after(() => {
+    cleanup();
+    globalThis.fetch = originalFetch;
+    if (originalTheme === null) document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", originalTheme);
+    if (originalStored === null) localStorage.removeItem("omp-theme");
+    else localStorage.setItem("omp-theme", originalStored);
+  });
+
+  const { container } = render(createElement(SettingsConfig, modalSettingsProps));
+  await settle();
+
+  assert.ok(container.querySelector(".settings-modal-view"), "renders modal view class");
+  assert.ok(container.querySelector(".settings-nav-rail"), "renders DSH nav rail");
+  assert.ok(container.querySelector(".settings-main-col"), "renders DSH main column");
+  assert.ok(container.querySelector(".settings-content .settings-panel-inner"), "keeps single-scroller DOM hierarchy");
+
+  const cubesGroup = within(container).getByRole("group", { name: "Appearance" });
+  const lightBtn = within(cubesGroup).getByRole("button", { name: "Light" });
+  const darkBtn = within(cubesGroup).getByRole("button", { name: "Dark" });
+  const systemBtn = within(cubesGroup).getByRole("button", { name: "System" });
+
+  await act(async () => { fireEvent.click(lightBtn); });
+  assert.equal(lightBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(localStorage.getItem("omp-theme"), "light");
+
+  await act(async () => { fireEvent.click(darkBtn); });
+  assert.equal(darkBtn.getAttribute("aria-pressed"), "true");
+
+  await act(async () => { fireEvent.click(systemBtn); });
+  assert.equal(systemBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(localStorage.getItem("omp-theme"), "system");
+});

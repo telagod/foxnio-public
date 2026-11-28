@@ -75,12 +75,14 @@ import {
   RIGHT_PANEL_WIDTH_STORAGE_KEY,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_WIDTH_STORAGE_KEY,
-  clampRightPanelWidth,
+  clampRightPanelWidthForViewport,
   clampSidebarWidth,
+  computeShellColumns,
   loadRightPanelWidth,
   loadSidebarWidth,
   projectLabel,
   WorkspaceState,
+  type RightPanelMode,
 } from "./AppShell-layout";
 import type { CrossSessionHostToolCall, ManagedProject, SessionInfo, SessionTreeNode } from "@/lib/types";
 import { runHostTool } from "@/hooks/useAgentSession-stream";
@@ -204,9 +206,38 @@ export function AppShell({ appName }: { appName: string }) {
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [explorerRefreshing, setExplorerRefreshing] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const settingsSearchClearRef = useRef<(() => boolean) | null>(null);
+  const settingsModalRef = useModalDialog<HTMLDivElement>({
+    active: Boolean(settingsTab),
+    onClose: () => {
+      if (settingsSearchClearRef.current?.()) return;
+      setSettingsTab(null);
+    },
+  });
+  const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window === "undefined" ? 1440 : Math.round(window.innerWidth)));
+  useEffect(() => {
+    const measure = () => {
+      const raw = getComputedStyle(document.documentElement).getPropertyValue("--ui-scale");
+      const scale = Number.parseFloat(raw);
+      const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+      setViewportWidth(Math.round(window.innerWidth / s));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = new MutationObserver(measure);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-scale", "style"] });
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer.disconnect();
+    };
+  }, []);
   const [archiveBrowserOpen, setArchiveBrowserOpen] = useState(false);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarManualOverride, setSidebarManualOverride] = useState(false);
+  const [rightPanelMode, setRightPanelMode] = useState<RightPanelMode>("push");
+  const [pendingSidebarSearchFocus, setPendingSidebarSearchFocus] = useState(0);
+  const desktopSidebarCollapsedRef = useRef(false);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
   const [toolCallsDefaultCollapsed, setToolCallsDefaultCollapsed] = useState(true);
@@ -902,9 +933,29 @@ export function AppShell({ appName }: { appName: string }) {
     if (isMobile) {
       setActiveTopPanel(null);
       if (mobileToolsRef.current) mobileToolsRef.current.open = false;
+      setSidebarOpen((open) => !open);
+      return;
     }
-    setSidebarOpen((open) => !open);
-  }, [isMobile]);
+    const currentlyCollapsed = desktopSidebarCollapsedRef.current;
+    if (viewportWidth < 1024) {
+      if (currentlyCollapsed) {
+        setSidebarOpen(true);
+        setSidebarManualOverride(true);
+      } else {
+        setSidebarOpen(false);
+        setSidebarManualOverride(false);
+      }
+    } else {
+      setSidebarOpen(currentlyCollapsed);
+      setSidebarManualOverride(false);
+    }
+  }, [isMobile, viewportWidth]);
+
+  const handleExpandAndSearch = useCallback(() => {
+    if (viewportWidth < 1024) setSidebarManualOverride(true);
+    setSidebarOpen(true);
+    setPendingSidebarSearchFocus((n) => n + 1);
+  }, [viewportWidth]);
 
   const resetSidebarWidth = useCallback(() => {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
@@ -931,11 +982,6 @@ export function AppShell({ appName }: { appName: string }) {
     if (isMobile) return;
     e.preventDefault();
     const startX = e.clientX;
-    const startWidth = sidebarWidth;
-    // Interface Scale (html[data-ui-scale] zoom) leaves clientX in viewport
-    // pixels while the sidebar width is zoomed layout pixels: scale the drag
-    // delta so the edge tracks the pointer at any zoom (same --ui-scale
-    // ground truth as the zoom-aware menus in SessionSidebar-chrome).
     let uiScale = 1;
     try {
       const raw = getComputedStyle(document.documentElement).getPropertyValue("--ui-scale");
@@ -944,6 +990,8 @@ export function AppShell({ appName }: { appName: string }) {
     } catch {
       // SSR/unavailable: fall back to unscaled math.
     }
+    const measuredWidth = sidebarContainerRef.current?.getBoundingClientRect().width;
+    const startWidth = measuredWidth ? clampSidebarWidth(measuredWidth / uiScale) : sidebarWidth;
     setSidebarResizing(true);
     const onMove = (ev: MouseEvent) => {
       const next = clampSidebarWidth(startWidth + (ev.clientX - startX) / uiScale);
@@ -993,11 +1041,11 @@ export function AppShell({ appName }: { appName: string }) {
       // Keyboard steps from the fluid default start at the panel's live
       // width so the first press doesn't jump to the clamp minimum.
       const base = prev ?? rightPanelRef.current?.getBoundingClientRect().width ?? RIGHT_PANEL_MIN_WIDTH;
-      const next = clampRightPanelWidth(base + delta);
+      const next = clampRightPanelWidthForViewport(base + delta, viewportWidth);
       rightPanelRef.current?.style.setProperty("--right-panel-width", `${next}px`);
       return next;
     });
-  }, []);
+  }, [viewportWidth]);
 
   const handleRightPanelResizeKey = useCallback((e: React.KeyboardEvent) => {
     // The handle sits on the panel's left edge: left widens, right narrows.
@@ -1044,7 +1092,7 @@ export function AppShell({ appName }: { appName: string }) {
     };
     const onMove = (ev: MouseEvent) => {
       // Dragging the left edge left grows the panel: inverse of the sidebar.
-      pendingRightPanelWidthRef.current = clampRightPanelWidth(startWidth - (ev.clientX - startX) / uiScale);
+      pendingRightPanelWidthRef.current = clampRightPanelWidthForViewport(startWidth - (ev.clientX - startX) / uiScale, viewportWidth);
       if (frame === null) frame = requestAnimationFrame(applyWidth);
     };
     const onUp = () => {
@@ -1066,7 +1114,7 @@ export function AppShell({ appName }: { appName: string }) {
     rightResizeHandlersRef.current = { onMove, onUp, cancelFrame };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  }, [isMobile]);
+  }, [isMobile, viewportWidth]);
 
   // If the app unmounts mid-drag, remove the window listeners and restore the
   // body cursor; otherwise the handlers leak and body stays cursor:col-resize.
@@ -1148,13 +1196,34 @@ export function AppShell({ appName }: { appName: string }) {
   // User-chosen pixel width (null = fluid 42% default), persisted.
   const [rightPanelWidth, setRightPanelWidth] = useState<number | null>(null);
   const [rightPanelResizing, setRightPanelResizing] = useState(false);
+  const shellColumns = computeShellColumns({
+    viewportWidth,
+    isMobile,
+    sidebarPreferredOpen: sidebarOpen,
+    sidebarManualOverride,
+    sidebarPreferredWidth: sidebarWidth,
+    rightPanelOpen,
+    rightPanelMode,
+    rightPanelPreferredWidth: rightPanelWidth,
+  });
+  desktopSidebarCollapsedRef.current = shellColumns.sidebarCollapsed;
+  useEffect(() => {
+    if (rightPanelOpen && viewportWidth < 1024) {
+      setSidebarManualOverride(false);
+    }
+  }, [rightPanelOpen, viewportWidth]);
+  useEffect(() => {
+    if (viewportWidth >= 1024 && sidebarManualOverride) {
+      setSidebarManualOverride(false);
+    }
+  }, [viewportWidth, sidebarManualOverride]);
   // The panel is code-split and mounts a render after its first open, so the
   // dialog behavior (focus, Escape, Tab wrap) waits until the element exists.
   // The rest of the page goes inert at the same moment: made inert earlier,
   // it would drop focus from the opener (e.g. a file link in the chat) before
   // the dialog records it, and closing could not return focus there.
   const [rightPanelMounted, setRightPanelMounted] = useState(false);
-  const rightPanelIsModal = isCompactOverlay && rightPanelMounted && rightPanelOpen && !settingsTab;
+  const rightPanelIsModal = (isCompactOverlay || shellColumns.rightEffectiveMode === "fullscreen") && rightPanelMounted && rightPanelOpen && !shellColumns.rightDerivedCollapsed && !settingsTab;
   const rightPanelRef = useModalDialog<HTMLDivElement>({
     onClose: closeRightPanel,
     active: rightPanelIsModal,
@@ -2096,6 +2165,11 @@ export function AppShell({ appName }: { appName: string }) {
       navigation={sidebarNavigation}
       updateAvailable={Boolean(appUpdate?.updateAvailable)}
       onClose={isMobile ? handleSidebarToggle : undefined}
+      collapsed={!isMobile && shellColumns.sidebarCollapsed}
+      columnWidth={shellColumns.sidebarTrackWidth}
+      onToggleSidebar={handleSidebarToggle}
+      pendingSearchFocus={pendingSidebarSearchFocus}
+      onExpandAndSearch={handleExpandAndSearch}
       onSearchQueryChange={handleSearchQueryChange}
       onOpenSearchMatch={setSearchMatchTarget}
     />
@@ -2215,19 +2289,21 @@ export function AppShell({ appName }: { appName: string }) {
     </style>
     <a href="#main-content" className="skip-link">{t("appShell.skipToContent")}</a>
     <div style={{ display: "flex", height: "100%", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg)" }}>
-      {/* Left sidebar: hidden on full-page Settings */}
-      {!settingsTab && (
-        <>
+      {/* Left sidebar: kept mounted even while Settings modal is open */}
       <nav
         id="workspace-sidebar"
         role={isMobile ? "dialog" : undefined}
         aria-modal={isMobile ? true : undefined}
         tabIndex={-1}
         ref={sidebarContainerRef}
-        className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizing ? " sidebar-resizing" : ""}`}
+        className={`sidebar-container${isMobile ? (sidebarOpen ? " sidebar-open" : " sidebar-closed") : (shellColumns.sidebarCollapsed ? " sidebar-rail" : " sidebar-open")}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizing ? " sidebar-resizing" : ""}`}
         aria-label={t("projects.heading")}
-        aria-hidden={mobileSidebarReady && (!sidebarOpen || rightPanelIsModal) ? true : undefined}
-        inert={mobileSidebarReady && (!sidebarOpen || rightPanelIsModal) ? true : undefined}
+        aria-hidden={isMobile
+          ? (mobileSidebarReady && (!sidebarOpen || rightPanelIsModal || Boolean(settingsTab)) ? true : undefined)
+          : (rightPanelIsModal || Boolean(settingsTab) ? true : undefined)}
+        inert={isMobile
+          ? (mobileSidebarReady && (!sidebarOpen || rightPanelIsModal || Boolean(settingsTab)) ? true : undefined)
+          : (rightPanelIsModal || Boolean(settingsTab) ? true : undefined)}
         style={{
           background: "var(--bg-panel)",
           borderRight: isMobile ? "none" : "1px solid var(--border)",
@@ -2235,15 +2311,14 @@ export function AppShell({ appName }: { appName: string }) {
           flexDirection: "column",
           flexShrink: 0,
           zIndex: 200,
-          // Desktop-only: the width is user-adjustable via the resize handle.
-          ...(!isMobile ? { "--sidebar-width": `${sidebarWidth}px` } : {}),
+          ...(!isMobile ? { "--sidebar-width": `${shellColumns.sidebarTrackWidth}px` } : {}),
         }}
       >
         {sidebarContent}
       </nav>
 
-      {/* Resize handle — desktop only, hidden while the sidebar is closed */}
-      {!isMobile && sidebarOpen && (
+      {/* Resize handle — desktop only, hidden while the sidebar is collapsed to 56px rail */}
+      {!isMobile && !shellColumns.sidebarCollapsed && (
         <div
           className="sidebar-resize-handle"
           role="separator"
@@ -2270,45 +2345,9 @@ export function AppShell({ appName }: { appName: string }) {
           onBlur={(e) => { e.currentTarget.style.background = "transparent"; }}
         />
       )}
-        </>
-      )}
 
       {/* Center: chat */}
-      <main id="main-content" tabIndex={-1} inert={rightPanelIsModal ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
-        {settingsTab ? (
-          <SettingsConfig
-            activeTab={settingsTab}
-            toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
-            onToolCallsDefaultCollapsedChange={handleToolCallsDefaultCollapsedChange}
-            hideToolActivity={hideToolActivity}
-            onHideToolActivityChange={handleHideToolActivityChange}
-            neverFoldActivity={neverFoldActivity}
-            onNeverFoldActivityChange={handleNeverFoldActivityChange}
-            showToolCallsUnfolded={showToolCallsUnfolded}
-            onShowToolCallsUnfoldedChange={handleShowToolCallsUnfoldedChange}
-            expandThinkingByDefault={expandThinkingByDefault}
-            onExpandThinkingByDefaultChange={handleExpandThinkingByDefaultChange}
-            onHideThinkingBlockChange={setHideThinkingBlock}
-            providerUsageVisible={providerUsageVisible}
-            onProviderUsageVisibleChange={handleProviderUsageVisibleChange}
-            scopeNativeSelectAll={scopeNativeSelectAll}
-            onScopeNativeSelectAllChange={handleScopeNativeSelectAllChange}
-            openUrlAutomatically={openUrlAutomatically}
-            onOpenUrlAutomaticallyChange={handleOpenUrlAutomaticallyChange}
-            cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd}
-            remoteHost={settingsHostId !== undefined}
-            cluster={clusterSettings}
-            sessionId={selectedSession?.id ?? null}
-            onModelsSaved={() => setModelsRefreshKey((k) => k + 1)}
-            onPluginsReloaded={() => setSessionKey((k) => k + 1)}
-            appUpdate={appUpdate}
-            onRefreshAppUpdate={refreshAppUpdate}
-            onRequestAppUpdate={requestAppUpdateFromSettings}
-            onSelectTab={setSettingsTab}
-            onClose={() => setSettingsTab(null)}
-          />
-        ) : (
-          <>
+      <main id="main-content" tabIndex={-1} inert={rightPanelIsModal || Boolean(settingsTab) ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
         {/* Top bar: 3-zone segmented control bar */}
         <div ref={topBarRef} className="shell-topbar" style={{
           position: "relative",
@@ -2325,13 +2364,13 @@ export function AppShell({ appName }: { appName: string }) {
           <div className="shell-topbar-tools" style={{ display: "flex", alignItems: "center", gap: 4, height: isMobile ? 43 : 35, minWidth: 0, flexShrink: 0 }}>
             <button
               onClick={handleSidebarToggle}
-              aria-expanded={sidebarOpen}
+              aria-expanded={isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed}
               aria-controls="workspace-sidebar"
-              title={sidebarOpen ? t("appShell.hideSidebar") : t("appShell.showSidebar")}
-              aria-label={sidebarOpen ? t("appShell.hideSidebar") : t("appShell.showSidebar")}
+              title={(isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed) ? t("appShell.hideSidebar") : t("appShell.showSidebar")}
+              aria-label={(isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed) ? t("appShell.hideSidebar") : t("appShell.showSidebar")}
               className="shell-toolbar-btn ui-focus-ring"
             >
-              {sidebarOpen ? <PanelLeft size={16} strokeWidth={1.8} aria-hidden="true" /> : <Menu size={16} strokeWidth={1.8} aria-hidden="true" />}
+              {(isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed) ? <PanelLeft size={16} strokeWidth={1.8} aria-hidden="true" /> : <Menu size={16} strokeWidth={1.8} aria-hidden="true" />}
             </button>
             <details
               ref={mobileToolsRef}
@@ -2907,8 +2946,6 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
           )}
         </div>
-          </>
-        )}
       </main>
       {rightPanelIsModal && (
         <div
@@ -2917,7 +2954,7 @@ export function AppShell({ appName }: { appName: string }) {
           onClick={closeRightPanel}
         />
       )}
-      {!settingsTab && rightPanelHasOpened && (
+      {rightPanelHasOpened && (
         <RightPanel
         fileTabs={fileTabs}
         activeFileTabId={activeFileTabId}
@@ -2965,10 +3002,66 @@ export function AppShell({ appName }: { appName: string }) {
         onResetRightPanelWidth={resetRightPanelWidth}
         onRightPanelResizeStart={handleRightPanelResizeStart}
         onRightPanelResizeKey={handleRightPanelResizeKey}
+        rightPanelMode={shellColumns.rightEffectiveMode}
+        rightPanelDerivedCollapsed={shellColumns.rightDerivedCollapsed}
+        rightPanelTrackWidth={shellColumns.rightTrackWidth}
+        settingsOpen={Boolean(settingsTab)}
+        onToggleFullscreen={() => setRightPanelMode((mode) => (mode === "fullscreen" ? "push" : "fullscreen"))}
       />
       )}
 
     </div>
+    {settingsTab && (
+      <div className="settings-modal-overlay" role="presentation">
+        <div
+          className="settings-modal-mask"
+          aria-hidden="true"
+          onClick={() => setSettingsTab(null)}
+        />
+        <div
+          ref={settingsModalRef}
+          className="settings-modal-panel"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("settingsConfig.title")}
+          tabIndex={-1}
+        >
+          <SettingsConfig
+            modal
+            clearSearchRef={settingsSearchClearRef}
+            activeTab={settingsTab}
+            toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
+            onToolCallsDefaultCollapsedChange={handleToolCallsDefaultCollapsedChange}
+            hideToolActivity={hideToolActivity}
+            onHideToolActivityChange={handleHideToolActivityChange}
+            neverFoldActivity={neverFoldActivity}
+            onNeverFoldActivityChange={handleNeverFoldActivityChange}
+            showToolCallsUnfolded={showToolCallsUnfolded}
+            onShowToolCallsUnfoldedChange={handleShowToolCallsUnfoldedChange}
+            expandThinkingByDefault={expandThinkingByDefault}
+            onExpandThinkingByDefaultChange={handleExpandThinkingByDefaultChange}
+            onHideThinkingBlockChange={setHideThinkingBlock}
+            providerUsageVisible={providerUsageVisible}
+            onProviderUsageVisibleChange={handleProviderUsageVisibleChange}
+            scopeNativeSelectAll={scopeNativeSelectAll}
+            onScopeNativeSelectAllChange={handleScopeNativeSelectAllChange}
+            openUrlAutomatically={openUrlAutomatically}
+            onOpenUrlAutomaticallyChange={handleOpenUrlAutomaticallyChange}
+            cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd}
+            remoteHost={settingsHostId !== undefined}
+            cluster={clusterSettings}
+            sessionId={selectedSession?.id ?? null}
+            onModelsSaved={() => setModelsRefreshKey((k) => k + 1)}
+            onPluginsReloaded={() => setSessionKey((k) => k + 1)}
+            appUpdate={appUpdate}
+            onRefreshAppUpdate={refreshAppUpdate}
+            onRequestAppUpdate={requestAppUpdateFromSettings}
+            onSelectTab={setSettingsTab}
+            onClose={() => setSettingsTab(null)}
+          />
+        </div>
+      </div>
+    )}
     <LocalDaemonBanner />
     <AppUpdateDialog open={appUpdateDialogOpen} update={appUpdate} phase={appUpdatePhase} visibleStage={appUpdateVisibleStage} error={appUpdateError} plan={appUpdatePlan} planStatus={appUpdatePlanStatus} onRefreshPlan={refreshAppUpdatePlan} onCheckStatus={checkStalledAppUpdate} onProceed={(approval) => void proceedWithAppUpdate(approval)} onNotNow={dismissAppUpdate} />
     {archiveBrowserOpen && (

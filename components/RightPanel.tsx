@@ -11,6 +11,8 @@ import {
   Folder,
   GitBranch,
   LocateFixed,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Search,
   Upload,
@@ -80,6 +82,11 @@ interface Props {
   onResetRightPanelWidth: () => void;
   onRightPanelResizeStart: (e: React.MouseEvent) => void;
   onRightPanelResizeKey: (e: React.KeyboardEvent) => void;
+  rightPanelMode?: "push" | "fullscreen";
+  rightPanelDerivedCollapsed?: boolean;
+  rightPanelTrackWidth?: number;
+  settingsOpen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 // Memo boundary: AppShell re-renders on polls, timers, and session updates
@@ -134,8 +141,23 @@ export const RightPanel = memo(function RightPanel({
   onResetRightPanelWidth,
   onRightPanelResizeStart,
   onRightPanelResizeKey,
+  rightPanelMode = "push",
+  rightPanelDerivedCollapsed = false,
+  rightPanelTrackWidth,
+  settingsOpen = false,
+  onToggleFullscreen,
 }: Props) {
   const { t } = useI18n();
+  const isFullscreen = rightPanelMode === "fullscreen";
+  const panelEffectivelyVisible = rightPanelOpen && !rightPanelDerivedCollapsed;
+  const effectiveWidthStyle =
+    !isMobile && !isFullscreen && !rightPanelDerivedCollapsed
+      ? (rightPanelTrackWidth && rightPanelTrackWidth > 0
+          ? { "--right-panel-width": `${rightPanelTrackWidth}px` }
+          : rightPanelWidth !== null
+            ? { "--right-panel-width": `${rightPanelWidth}px` }
+            : {})
+      : {};
   const openWorkspaceFile = useCallback((filePath: string, fileName: string) => {
     onOpenFile(filePath, fileName, { hostId, sessionId: sourceSessionId ?? null, cwd: explorerCwd });
   }, [onOpenFile, hostId, sourceSessionId, explorerCwd]);
@@ -155,8 +177,8 @@ export const RightPanel = memo(function RightPanel({
 
   return (
     <>
-      {/* Resize handle — desktop only, hidden while the panel is closed */}
-      {!isMobile && rightPanelOpen && (
+      {/* Resize handle — desktop only, hidden while the panel is closed, derived-collapsed, or fullscreen */}
+      {!isMobile && panelEffectivelyVisible && !isFullscreen && (
         <div
           className="right-panel-resize-handle"
           role="separator"
@@ -187,20 +209,20 @@ export const RightPanel = memo(function RightPanel({
       <aside
         id="workspace-file-panel"
         ref={rightPanelRef}
-        className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelResizing ? " right-panel-resizing" : ""}`}
-        role={isCompactOverlay ? "dialog" : undefined}
-        aria-modal={isCompactOverlay ? true : undefined}
+        className={`right-panel-container${panelEffectivelyVisible ? " right-panel-open" : " right-panel-closed"}${rightPanelResizing ? " right-panel-resizing" : ""}${isFullscreen ? " right-panel-fullscreen" : ""}${rightPanelDerivedCollapsed ? " right-panel-derived-collapsed" : ""}`}
+        role={isCompactOverlay || isFullscreen ? "dialog" : undefined}
+        aria-modal={isCompactOverlay || isFullscreen ? true : undefined}
         aria-label={t("appShell.filePanel")}
-        aria-hidden={!rightPanelOpen}
-        tabIndex={isCompactOverlay ? -1 : undefined}
-        inert={!rightPanelOpen ? true : undefined}
+        aria-hidden={!panelEffectivelyVisible}
+        tabIndex={isCompactOverlay || isFullscreen ? -1 : undefined}
+        inert={!panelEffectivelyVisible || settingsOpen ? true : undefined}
         style={{
           display: "flex",
           flexDirection: "column",
-          borderLeft: "1px solid var(--border)",
+          borderLeft: isFullscreen || rightPanelDerivedCollapsed ? "none" : "1px solid var(--border)",
           background: "var(--bg)",
-          zIndex: isCompactOverlay ? 210 : undefined,
-          ...(!isMobile && rightPanelWidth !== null ? { "--right-panel-width": `${rightPanelWidth}px` } : {}),
+          zIndex: isCompactOverlay || isFullscreen ? 260 : undefined,
+          ...effectiveWidthStyle,
         }}
       >
         {/* Right panel toolbar: tabs + editor integrations (chat, path, explorer) */}
@@ -358,6 +380,18 @@ export const RightPanel = memo(function RightPanel({
                 <FileX size={13} strokeWidth={2} aria-hidden="true" />
               </button>
             </div>
+          )}
+          {!isMobile && onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              title={t(isFullscreen ? "appShell.exitFullscreenPanel" : "appShell.fullscreenPanel")}
+              aria-label={t(isFullscreen ? "appShell.exitFullscreenPanel" : "appShell.fullscreenPanel")}
+              aria-pressed={isFullscreen}
+              className="shell-toolbar-btn ui-focus-ring"
+            >
+              {isFullscreen ? <Minimize2 size={14} strokeWidth={1.9} aria-hidden="true" /> : <Maximize2 size={14} strokeWidth={1.9} aria-hidden="true" />}
+            </button>
           )}
           <button
             type="button"

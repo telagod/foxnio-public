@@ -138,7 +138,7 @@ export function applyDomTheme(theme: Theme): void {
 }
 
 function applyTheme(preference: ThemePreference): void {
-  const theme = resolveTheme(preference, window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  const theme = resolveTheme(preference, window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
   applyDomTheme(theme);
   try {
     localStorage.setItem(STORAGE_KEY, preference);
@@ -180,7 +180,7 @@ export function useTheme() {
   // time: consumers on an explicit light/dark preference still keep osDark
   // fresh for when they switch back to system.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => setOsDark(media.matches);
     onChange();
@@ -194,12 +194,12 @@ export function useTheme() {
   // without this, hot-reloaded windows keep stale classes until restarted.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const current = resolveTheme(preference, window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+    const current = resolveTheme(preference, window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
     applyDomTheme(current);
   }, [preference]);
 
   useEffect(() => {
-    if (preference !== "system" || typeof window === "undefined") return;
+    if (preference !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
       const current = resolveTheme("system", media.matches);
@@ -212,7 +212,7 @@ export function useTheme() {
 
   const setTheme = useCallback((next: ThemePreference, origin?: ToggleOrigin) => {
     const apply = () => applyTheme(next);
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     const supportsVT = typeof document.startViewTransition === "function";
     if (!supportsVT || reduceMotion) {
       apply();

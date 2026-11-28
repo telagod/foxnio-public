@@ -3,9 +3,16 @@
 import { memo, useCallback, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { AgentMessage, ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
 import { formatExitedSessionNotice, useI18n } from "@/lib/i18n";
-import { ChevronDown, ChevronRight, Folder, GitBranch, MessageCircleQuestion, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
-import { Tooltip } from "./ui/primitives";
+import { ChevronDown, ChevronRight, Folder, FolderOpen, GitBranch, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
 import { ConfirmDialog } from "./ui/field";
+import {
+  SessionHoverCard,
+  SessionHoverContent,
+  StateDot,
+  WorkspaceHoverContent,
+  type HoverCardStatusItem,
+} from "./SessionSidebar-hovercard";
+import { abbreviateHomePath, resolveSessionStatus } from "@/lib/sidebar-model";
 import { copyText } from "@/lib/clipboard";
 import { transcriptToMarkdown } from "@/lib/transcript";
 import { toast } from "./ui/toast";
@@ -19,9 +26,7 @@ import {
   type SessionTreeNode,
 } from "./SessionSidebar-helpers";
 import {
-  CompletedUnreadIndicator,
   ExitedSessionIndicator,
-  RunningSessionIndicator,
   SIDEBAR_BUTTON_TRANSITION,
   SidebarIconButton,
   SidebarPortalMenu,
@@ -107,6 +112,14 @@ interface ProjectRowProps {
   relativeTimeNow: number;
   onActivate: (project: ManagedProject) => void;
   onToggleExpand: (project: ManagedProject) => void;
+  depth?: number;
+  homePath?: string;
+  onNewSessionForProject?: (project: ManagedProject) => void;
+  onSessionArchived?: (session: SessionInfo, options: { wasActive: boolean }) => void;
+  onExpandMore?: () => void;
+  onCollapseSessions?: () => void;
+  canCollapseSessions?: boolean;
+  nestedProjects?: ReactNode;
   onRemoveProject: (project: ManagedProject) => void;
   onEditLaunchConfig: (project: ManagedProject) => void;
   onUpdatePresentation: (project: ManagedProject, updates: { alias?: string | null; sortOrder?: number | null; launchConfig?: ProjectLaunchConfig | null }) => Promise<void>;
@@ -146,6 +159,14 @@ function ProjectRow({
   relativeTimeNow,
   onActivate,
   onToggleExpand,
+  depth = 0,
+  homePath,
+  onNewSessionForProject,
+  onSessionArchived,
+  onExpandMore,
+  onCollapseSessions,
+  canCollapseSessions = false,
+  nestedProjects,
   onRemoveProject,
   onEditLaunchConfig,
   onUpdatePresentation,
@@ -167,6 +188,7 @@ function ProjectRow({
   // The title is invisible to keyboards and screen readers: say the reason in text too.
   const reasonId = useId();
   const [hovered, setHovered] = useState(false);
+  const [projectActionHover, setProjectActionHover] = useState(false);
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -202,24 +224,9 @@ function ProjectRow({
     ? tree.slice(0, MAX_PROJECT_SESSIONS)
     : tree;
 
-  return (
-    <section className="sidebar-project" data-active={isActive ? "true" : "false"} style={{ marginBottom: 12, opacity: node?.unavailableReason ? 0.55 : 1 }}>
-      {node?.unavailableReason && <span id={reasonId} className="sr-only">{node.unavailableReason}</span>}
-      <ConfirmDialog
-        open={confirmRemove}
-        onOpenChange={setConfirmRemove}
-        title={<span style={{ overflowWrap: "anywhere" }}>{t("projects.remove", { name: label })}</span>}
-        description={<span style={{ overflowWrap: "anywhere" }}>{t("projects.removeTitle", { name: label })}</span>}
-        confirmLabel={t("projects.removeConfirmLabel")}
-        cancelLabel={t("sessionSidebar.cancel")}
-        danger
-        busy={removeBusy}
-        onConfirm={() => {
-          if (removeBusy) return;
-          setConfirmRemove(false);
-          onRemoveProject(project);
-        }}
-      />
+  const projectDisplayPath = abbreviateHomePath(project.poolId ? (project.origin ?? project.path) : project.path, homePath);
+  const projectCopyPath = project.poolId ? (project.origin ?? project.path) : project.path;
+  const projectHeaderRow = (
       <div
         className="sidebar-project-header"
         draggable={!aliasEditing && canReorder}
@@ -239,10 +246,10 @@ function ProjectRow({
           display: "flex",
           alignItems: "center",
           gap: 2,
-          minHeight: 30,
+          minHeight: 34,
           margin: 0,
-          padding: "0 6px 0 0",
-          borderRadius: "var(--radius-control)",
+          padding: depth > 0 ? `0 6px 0 ${depth * 16}px` : "0 6px 0 0",
+          borderRadius: 8,
           background: isActive
             ? (hovered ? "var(--bg-hover)" : "var(--bg-subtle)")
             : (hovered ? "var(--bg-hover)" : "transparent"),
@@ -294,23 +301,11 @@ function ProjectRow({
               />
             </div>
           ) : (
-            <Tooltip
-              content={(
-                <span style={{ display: "grid", gap: 3, maxWidth: 360, whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-                  <strong style={{ fontFamily: "inherit", fontSize: 11 }}>{t("sessionSidebar.launchConfigDirectory")}</strong>
-                  <span>{project.poolId ? project.origin : project.path}</span>
-                  {project.launchConfig?.profile && <span>profile: {project.launchConfig.profile}</span>}
-                  {project.launchConfig?.advisor && <span>--advisor</span>}
-                  {project.launchConfig?.extraArgs?.map((arg, index) => <span key={`${arg}-${index}`}>{arg}</span>)}
-                </span>
-              )}
-              side="right"
-            >
             <button
               className="sidebar-project-identity"
               onClick={() => onActivate(project)}
               aria-current={isActive ? "true" : undefined}
-              title={node?.unavailableReason ? `${project.poolId ? project.origin : project.path}\n${node.unavailableReason}` : project.poolId ? project.origin : project.path}
+              title={node?.unavailableReason ? `${projectCopyPath}\n${node.unavailableReason}` : projectCopyPath}
               aria-describedby={node?.unavailableReason ? reasonId : undefined}
               style={{
                 flex: "0 1 auto",
@@ -326,12 +321,18 @@ function ProjectRow({
                 textAlign: "left",
               }}
             >
-              <Folder
-                size={15}
-                strokeWidth={1.8}
-                style={{ flexShrink: 0, color: isActive ? "var(--accent)" : hovered ? "var(--text-muted)" : "var(--text-dim)", transition: "color var(--dur-fast) var(--ease-out-warm)" }}
+              <span
+                className="sidebar-project-icon-slot"
+                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 15, height: 15, flexShrink: 0, color: isActive ? "var(--accent)" : hovered ? "var(--text-muted)" : "var(--text-dim)", transition: "color var(--dur-fast) var(--ease-out-warm)" }}
                 aria-hidden="true"
-              />
+              >
+                <span className="sidebar-project-folder">
+                  {isExpanded ? <FolderOpen size={15} strokeWidth={1.8} /> : <Folder size={15} strokeWidth={1.8} />}
+                </span>
+                <span className="sidebar-project-hover-chevron">
+                  <ChevronRight size={13} strokeWidth={2} style={{ transform: isExpanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} />
+                </span>
+              </span>
               <span
                 style={{
                   minWidth: 0,
@@ -360,7 +361,6 @@ function ProjectRow({
                 </>
               )}
             </button>
-            </Tooltip>
           )}
             {hasActivity && (
               <span
@@ -386,8 +386,12 @@ function ProjectRow({
         </div>
         <div
           className="sidebar-project-actions"
+          onPointerEnter={() => setProjectActionHover(true)}
+          onPointerLeave={() => setProjectActionHover(false)}
           style={{
             flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
           }}
         >
           {pinnable && (
@@ -417,6 +421,21 @@ function ProjectRow({
           >
             <MoreHorizontal size={13} strokeWidth={2} aria-hidden="true" />
           </button>
+          {onNewSessionForProject && (
+            <button
+              type="button"
+              className="sidebar-project-action"
+              onClick={(event) => {
+                event.stopPropagation();
+                onNewSessionForProject(project);
+              }}
+              aria-label={t("sessionSidebar.newSessionIn", { cwd: projectCopyPath })}
+              title={t("sessionSidebar.newSessionIn", { cwd: projectCopyPath })}
+              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text-dim)", cursor: "pointer", lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
+            >
+              <Plus size={13} strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
           <SidebarPortalMenu
             anchor={actionButtonRef}
             open={actionMenuOpen}
@@ -451,6 +470,8 @@ function ProjectRow({
           aria-label={isExpanded ? t("projects.collapseProject", { name: label }) : t("projects.expandProject", { name: label })}
           aria-expanded={isExpanded}
           title={isExpanded ? t("projects.collapseProjectTitle", { path: project.poolId ? label : project.path }) : t("projects.expandProjectTitle", { path: project.poolId ? label : project.path })}
+          onPointerEnter={() => setProjectActionHover(true)}
+          onPointerLeave={() => setProjectActionHover(false)}
           style={{
             display: "flex", alignItems: "center", justifyContent: "center",
             width: 22, height: 26, padding: 0, flexShrink: 0,
@@ -468,14 +489,50 @@ function ProjectRow({
           />
         </button>
       </div>
+  );
+
+  return (
+    <section className="sidebar-project" data-active={isActive ? "true" : "false"} style={{ marginBottom: 12, opacity: node?.unavailableReason ? 0.55 : 1 }}>
+      {node?.unavailableReason && <span id={reasonId} className="sr-only">{node.unavailableReason}</span>}
+      <ConfirmDialog
+        open={confirmRemove}
+        onOpenChange={setConfirmRemove}
+        title={<span style={{ overflowWrap: "anywhere" }}>{t("projects.remove", { name: label })}</span>}
+        description={<span style={{ overflowWrap: "anywhere" }}>{t("projects.removeTitle", { name: label })}</span>}
+        confirmLabel={t("projects.removeConfirmLabel")}
+        cancelLabel={t("sessionSidebar.cancel")}
+        danger
+        busy={removeBusy}
+        onConfirm={() => {
+          if (removeBusy) return;
+          setConfirmRemove(false);
+          onRemoveProject(project);
+        }}
+      />
+      <SessionHoverCard
+        anchor={projectHeaderRow}
+        openDelayMs={800}
+        disabled={actionMenuOpen || confirmRemove || aliasEditing || projectActionHover || Boolean(node?.unavailableReason)}
+        copyText={projectCopyPath}
+        copyLabel={t("sessionSidebar.copy")}
+        copiedLabel={t("sessionSidebar.copied")}
+        content={
+          <WorkspaceHoverContent
+            title={label}
+            path={projectDisplayPath}
+            hostLabel={node?.label}
+          />
+        }
+      />
 
       {isExpanded && (
         <div className="sidebar-project-sessions" style={{ margin: "2px 0 0" }}>
-          {visibleRoots.length === 0 ? (
+          {nestedProjects}
+          {visibleRoots.length === 0 ? (!nestedProjects && (
             <div style={{ padding: "6px 12px 8px 34px", color: "var(--text-dim)", fontSize: 11 }}>
               {t("projects.emptyProject")}
             </div>
-          ) : (
+          )) : (
             <>
               {visibleRoots.map((node) => (
                 <SessionTreeItem
@@ -490,6 +547,8 @@ function ProjectRow({
                   onSelectSession={onSelectSession}
                   onRenamed={onRenamed}
                   onSessionDeleted={onSessionDeleted}
+                  onSessionArchived={onSessionArchived}
+                  homePath={homePath}
                   searchQuery={searchQuery}
                   onOpenSearchMatch={onOpenSearchMatch}
                   depth={0}
@@ -497,8 +556,11 @@ function ProjectRow({
               ))}
               {hiddenCount > 0 && (
                 <button
-                  onClick={() => setShowAllSessions((v) => !v)}
-                  aria-expanded={showAllSessions}
+                  onClick={() => {
+                    if (onExpandMore) onExpandMore();
+                    else setShowAllSessions((v) => !v);
+                  }}
+                  aria-expanded={onExpandMore ? undefined : showAllSessions}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -519,10 +581,38 @@ function ProjectRow({
                   onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
                   onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
                 >
-                  <ChevronDown size={11} strokeWidth={1.8} style={{ flexShrink: 0, transform: showAllSessions ? "rotate(180deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} aria-hidden="true" />
-                  {showAllSessions
+                  <ChevronDown size={11} strokeWidth={1.8} style={{ flexShrink: 0, transform: !onExpandMore && showAllSessions ? "rotate(180deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} aria-hidden="true" />
+                  {!onExpandMore && showAllSessions
                     ? t("projects.showLess")
                     : t("projects.showMoreSessions", { count: hiddenCount })}
+                </button>
+              )}
+              {canCollapseSessions && onCollapseSessions && (
+                <button
+                  type="button"
+                  onClick={onCollapseSessions}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 5,
+                    width: "100%",
+                    margin: "1px 0 0",
+                    padding: "4px 8px 4px 34px",
+                    background: "none",
+                    border: "none",
+                    color: "var(--text-dim)",
+                    cursor: "pointer",
+                    textAlign: "left",
+                    fontSize: 11,
+                    fontWeight: 500,
+                    borderRadius: "var(--radius-control)",
+                    transition: SIDEBAR_BUTTON_TRANSITION,
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <ChevronDown size={11} strokeWidth={1.8} style={{ flexShrink: 0, transform: "rotate(180deg)" }} aria-hidden="true" />
+                  {t("projects.showLess")}
                 </button>
               )}
             </>
@@ -543,6 +633,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
   onSelectSession,
   onRenamed,
   onSessionDeleted,
+  onSessionArchived,
+  homePath,
   searchQuery,
   onOpenSearchMatch,
   depth,
@@ -557,6 +649,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
   onSelectSession: (s: SessionInfo) => void;
   onRenamed?: () => void;
   onSessionDeleted?: (id: string) => void;
+  onSessionArchived?: (session: SessionInfo, options: { wasActive: boolean }) => void;
+  homePath?: string;
   searchQuery?: string;
   onOpenSearchMatch?: (session: SessionInfo, target: SearchMatchTarget) => void;
   depth: number;
@@ -583,6 +677,10 @@ const SessionTreeItem = memo(function SessionTreeItem({
   const handleDeleted = useCallback((id: string) => {
     onSessionDeleted?.(id);
   }, [onSessionDeleted]);
+  const handleArchived = useCallback((archived: SessionInfo, options: { wasActive: boolean }) => {
+    if (onSessionArchived) onSessionArchived(archived, options);
+    else onSessionDeleted?.(archived.id);
+  }, [onSessionArchived, onSessionDeleted]);
   const handleToggleCollapse = useCallback(() => {
     setCollapsed((v) => !v);
   }, []);
@@ -618,6 +716,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
           onClick={handleClick}
           onRenamed={onRenamed}
           onDeleted={handleDeleted}
+          onArchived={handleArchived}
+          homePath={homePath}
           depth={depth}
           hasChildren={hasChildren}
           collapsed={collapsed}
@@ -644,6 +744,8 @@ const SessionTreeItem = memo(function SessionTreeItem({
               onSelectSession={onSelectSession}
               onRenamed={onRenamed}
               onSessionDeleted={onSessionDeleted}
+              onSessionArchived={onSessionArchived}
+              homePath={homePath}
               searchQuery={searchQuery}
               onOpenSearchMatch={onOpenSearchMatch}
               depth={depth + 1}
@@ -681,10 +783,22 @@ const SessionTreeItem = memo(function SessionTreeItem({
   if (prev.onSelectSession !== next.onSelectSession
     || prev.onRenamed !== next.onRenamed
     || prev.onSessionDeleted !== next.onSessionDeleted
+    || prev.onSessionArchived !== next.onSessionArchived
+    || prev.homePath !== next.homePath
     || prev.searchQuery !== next.searchQuery
     || prev.onOpenSearchMatch !== next.onOpenSearchMatch) return false;
   return true;
 });
+export interface SessionManualReorderProps {
+  draggable: boolean;
+  dragActive: boolean;
+  marker: "before" | "after" | null;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  onDragOver: (half: "before" | "after") => void;
+  onDrop: (half: "before" | "after") => void;
+}
+
 const SessionItem = memo(function SessionItem({
   session,
   isSelected,
@@ -695,6 +809,10 @@ const SessionItem = memo(function SessionItem({
   onClick,
   onRenamed,
   onDeleted,
+  onArchived,
+  homePath,
+  flat = false,
+  manualReorder,
   depth = 0,
   hasChildren = false,
   collapsed = false,
@@ -712,6 +830,10 @@ const SessionItem = memo(function SessionItem({
   onClick: () => void;
   onRenamed?: () => void;
   onDeleted?: (id: string) => void;
+  onArchived?: (session: SessionInfo, options: { wasActive: boolean }) => void;
+  homePath?: string;
+  flat?: boolean;
+  manualReorder?: SessionManualReorderProps;
   depth?: number;
   hasChildren?: boolean;
   relativeTimeNow: number;
@@ -724,6 +846,7 @@ const SessionItem = memo(function SessionItem({
   const { t, locale } = useI18n();
   const exitTitle = exited ? formatExitedSessionNotice(exited) : "";
   const [hovered, setHovered] = useState(false);
+  const [actionHover, setActionHover] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const renameCancelRef = useRef(false);
@@ -734,10 +857,39 @@ const SessionItem = memo(function SessionItem({
   const inputRef = useRef<HTMLInputElement>(null);
   const contentButtonRef = useRef<HTMLButtonElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const titleWrapRef = useRef<HTMLDivElement>(null);
+  const titleTextRef = useRef<HTMLSpanElement>(null);
+  const [titleScroll, setTitleScroll] = useState<{ x: string; dur: string } | null>(null);
   const title = session.name || session.firstMessage.slice(0, 50) || session.id.slice(0, 12);
   // A session's composer draft is keyed by its id (ChatWindow's `draftKey`).
   const hasUnsentDraft = useSyncExternalStore(subscribeDrafts, () => hasDraft(session.id), () => false);
   const relativeTime = formatRelativeTime(session.modified, locale, relativeTimeNow);
+  const status = resolveSessionStatus({ awaitingInput: isAwaitingInput, isRunning, exited: Boolean(exited), isUnread });
+  const statusTitle = status === "warning"
+    ? t("sessionSidebar.awaitingInput")
+    : status === "ongoing"
+      ? t("sessionSidebar.agentRunningAria")
+      : status === "error"
+        ? exitTitle
+        : status === "done"
+          ? t("sessionSidebar.completedUnread")
+          : undefined;
+  const hoverStatuses: HoverCardStatusItem[] = [];
+  if (isAwaitingInput) hoverStatuses.push({ state: "warning", label: t("sessionSidebar.awaitingInput") });
+  if (isRunning) hoverStatuses.push({ state: "ongoing", label: t("sessionSidebar.agentRunningAria") });
+  if (exited) hoverStatuses.push({ state: "error", label: exitTitle || t("sessionSidebar.agentExited", { reason: t("sessionSidebar.exitUnknown") }) });
+  if (isUnread) hoverStatuses.push({ state: "done", label: t("sessionSidebar.completedUnread") });
+  const updateTitleScroll = useCallback(() => {
+    const wrap = titleWrapRef.current;
+    const text = titleTextRef.current;
+    if (!wrap || !text) { setTitleScroll(null); return; }
+    const overflow = Math.ceil(text.scrollWidth - wrap.clientWidth);
+    if (overflow > 4) {
+      setTitleScroll({ x: `-${overflow}px`, dur: `${Math.max(600, Math.round(overflow * 18))}ms` });
+    } else {
+      setTitleScroll(null);
+    }
+  }, []);
   const rowBackground = isSelected
     ? "color-mix(in srgb, var(--bg-selected) 70%, transparent)"
     : hovered ? "var(--bg-hover)" : "transparent";
@@ -770,17 +922,27 @@ const SessionItem = memo(function SessionItem({
     }
   }, [renameValue, session.id, session.name, onRenamed]);
 
- const handleArchive = useCallback(async () => {
+ const handleArchive = useCallback(async (wasActive: boolean = false) => {
  setDeleting(true);
  try {
  const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}/archive`, { method: "POST" });
  if (!response.ok) throw new Error("Session archive failed");
- onDeleted?.(session.id);
+ if (onArchived) onArchived(session, { wasActive });
+ else onDeleted?.(session.id);
  } catch {
  setDeleting(false);
  toast.error(t("sessionSidebar.archiveFailed"));
  }
- }, [session.id, onDeleted, t]);
+ }, [session, onArchived, onDeleted, t]);
+  const [stopArchiveConfirmOpen, setStopArchiveConfirmOpen] = useState(false);
+  const requiresStopBeforeArchive = Boolean(isRunning || isAwaitingInput);
+  const requestArchive = useCallback(() => {
+    if (requiresStopBeforeArchive) {
+      setStopArchiveConfirmOpen(true);
+      return;
+    }
+    void handleArchive(false);
+  }, [requiresStopBeforeArchive, handleArchive]);
   const archiveBlocked = hasChildren;
   const archiveTitle = hasChildren ? t("sessionSidebar.archiveLeafOnly") : t("sessionSidebar.archive");
 
@@ -821,41 +983,71 @@ const SessionItem = memo(function SessionItem({
  requestAnimationFrame(() => contentButtonRef.current?.focus());
  }, []);
 
-  return (
-    <>
+  const rowPaddingLeft = (flat ? 10 : 12) + depth * 14;
+  const rowHalf = (event: React.DragEvent<HTMLDivElement>): "before" | "after" => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+  };
+
+  const rowElement = (
     <div
-      className="session-item-row"
+      className={`session-item-row${flat && status === null ? " flat-session-row-no-status" : ""}${manualReorder?.marker === "before" ? " session-drop-before" : ""}${manualReorder?.marker === "after" ? " session-drop-after" : ""}`}
+      draggable={Boolean(manualReorder?.draggable && !renaming && !confirmDelete && !stopArchiveConfirmOpen)}
+      onDragStart={manualReorder?.draggable ? (event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", session.id);
+        manualReorder.onDragStart();
+      } : undefined}
+      onDragEnd={manualReorder?.onDragEnd}
+      onDragOver={manualReorder ? (event) => {
+        if (!manualReorder.dragActive) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        manualReorder.onDragOver(rowHalf(event));
+      } : undefined}
+      onDrop={manualReorder ? (event) => {
+        if (!manualReorder.dragActive) return;
+        event.preventDefault();
+        manualReorder.onDrop(rowHalf(event));
+      } : undefined}
       onContextMenu={(event) => {
-        if (renaming || confirmDelete || deleting) return;
+        if (renaming || confirmDelete || stopArchiveConfirmOpen || deleting) return;
         event.preventDefault();
         event.stopPropagation();
         setMenuPoint({ x: event.clientX, y: event.clientY });
         setActionMenuOpen(true);
       }}
- onClick={confirmDelete || renaming ? undefined : onClick}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onClick={confirmDelete || stopArchiveConfirmOpen || renaming ? undefined : onClick}
+      onPointerEnter={(event) => {
+        setHovered(true);
+        if (event.pointerType !== "touch") updateTitleScroll();
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        setTitleScroll(null);
+      }}
       onKeyDown={(event) => {
-        if (!renaming && !confirmDelete && !deleting
+        if (!renaming && !confirmDelete && !stopArchiveConfirmOpen && !deleting
           && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
           event.preventDefault();
           event.stopPropagation();
           setMenuPoint(null);
           setActionMenuOpen(true);
         }
-        if ((confirmDelete || actionMenuOpen) && event.key === "Escape") {
+        if ((confirmDelete || stopArchiveConfirmOpen || actionMenuOpen) && event.key === "Escape") {
           event.stopPropagation();
+          setStopArchiveConfirmOpen(false);
           closeConfirmation();
         }
       }}
       style={{
-        height: 30,
         display: "flex",
         alignItems: "center",
         gap: 6,
         width: "100%",
         margin: "1px 0",
-        padding: `0 8px 0 ${30 + depth * 14}px`,
+        padding: `0 8px 0 ${rowPaddingLeft}px`,
+        borderRadius: 8,
         position: "relative",
         overflow: "hidden",
         background: rowBackground,
@@ -869,9 +1061,9 @@ const SessionItem = memo(function SessionItem({
           aria-hidden="true"
           style={{
             position: "absolute",
-            left: 20 + depth * 14,
-            top: 0,
-            bottom: 0,
+            left: (flat ? 4 : 6) + depth * 14,
+            top: 4,
+            bottom: 4,
             width: 2,
             borderRadius: 1,
             background: "var(--accent)",
@@ -887,7 +1079,7 @@ const SessionItem = memo(function SessionItem({
           title={matchesExpanded ? t("sessionSidebar.hideMatches") : t("sessionSidebar.showMatches")}
           aria-label={matchesExpanded ? t("sessionSidebar.hideMatches") : t("sessionSidebar.showMatches")}
           aria-expanded={matchesExpanded}
-          style={{ position: "absolute", left: depth * 14, top: 3, display: "flex", alignItems: "center", justifyContent: "center", width: 20, height: 24, padding: 0, border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer" }}
+          style={{ position: "absolute", left: depth * 14, top: 4, display: "flex", alignItems: "center", justifyContent: "center", width: 20, height: 24, padding: 0, border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer" }}
         >
           <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: matchesExpanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} />
         </button>
@@ -896,16 +1088,37 @@ const SessionItem = memo(function SessionItem({
         <input ref={inputRef} autoFocus aria-label={t("sessionSidebar.rename")} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onBlur={commitRename} onKeyDown={(event) => { if (event.key === "Enter" && !isImeConfirmEnter(event)) void commitRename(); if (event.key === "Escape") { event.preventDefault(); renameCancelRef.current = true; setRenaming(false); } }} style={{ flex: 1, height: 25, padding: "3px 7px", border: "1px solid var(--accent)", borderRadius: "var(--radius-control)", outline: "none", background: "var(--bg)", color: "var(--text)", fontSize: 12 }} />
       ) : (
         <>
+          {(!flat || status !== null) && (
+            <span className="session-item-status-slot" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 16, height: 16, flexShrink: 0 }}>
+              {status !== null && (
+                <StateDot
+                  state={status}
+                  size={10}
+                  title={statusTitle}
+                  doneCheckLabel={status === "done" ? t("sessionSidebar.completedUnread") : undefined}
+                />
+              )}
+            </span>
+          )}
           {depth > 0 && <GitBranch size={11} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />}
           <button ref={contentButtonRef} type="button" className="session-item-button" aria-current={isSelected ? "true" : undefined} onKeyDown={(event) => { if (event.key === "Delete" && !deleting) { event.preventDefault(); setConfirmDelete(true); } }} style={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0 }}>
-            <span title={title} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text)", fontSize: 12.5, fontWeight: isSelected ? 600 : 500, lineHeight: 1.35, letterSpacing: "-0.005em" }}>
-              {title}
-            </span>
-            {isAwaitingInput && (
-              <span role="img" title={t("sessionSidebar.awaitingInput")} aria-label={t("sessionSidebar.awaitingInput")} style={{ display: "inline-flex", flexShrink: 0, marginLeft: 5, color: "var(--accent)" }}>
-                <MessageCircleQuestion size={11} strokeWidth={2.2} aria-hidden="true" />
+            <div ref={titleWrapRef} className="session-row-title-wrap">
+              <span
+                ref={titleTextRef}
+                title={title}
+                className={`session-row-title-text${titleScroll ? " is-scrolling" : ""}`}
+                style={{
+                  color: "var(--text)",
+                  fontSize: 12.5,
+                  fontWeight: isSelected ? 600 : 500,
+                  lineHeight: 1.35,
+                  letterSpacing: "-0.005em",
+                  ...(titleScroll ? ({ "--title-scroll-x": titleScroll.x, "--title-scroll-dur": titleScroll.dur } as React.CSSProperties) : {}),
+                }}
+              >
+                {title}
               </span>
-            )}
+            </div>
             {hasUnsentDraft && (
               <span role="img" title={t("sessionSidebar.unsentDraft")} aria-label={t("sessionSidebar.unsentDraft")} style={{ display: "inline-flex", flexShrink: 0, marginLeft: 5, color: "var(--accent)" }}>
                 <Pencil size={11} strokeWidth={2.2} aria-hidden="true" />
@@ -915,25 +1128,36 @@ const SessionItem = memo(function SessionItem({
           {session.worktreeBranch && <span title={t("sessionSidebar.worktreeTitle", { path: session.cwd })} style={{ display: "flex", alignItems: "center", gap: 3, maxWidth: 56, minWidth: 0, overflow: "hidden", color: "var(--text-dim)", fontSize: 10, flexShrink: 1 }}><GitBranch size={10} strokeWidth={2.4} aria-hidden="true" /><span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{session.worktreeBranch}</span></span>}
           {hasChildren && <button className="session-item-icon-button" onClick={(event) => { event.stopPropagation(); onToggleCollapse?.(); }} title={collapsed ? t("sessionSidebar.expandForks") : t("sessionSidebar.collapseForks")} aria-label={collapsed ? t("sessionSidebar.expandForks") : t("sessionSidebar.collapseForks")} aria-expanded={!collapsed} style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, flexShrink: 0, border: "none", background: "none", color: "var(--text-dim)", cursor: "pointer", transform: collapsed ? "rotate(-90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }}><ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" /></button>}
           <div style={{ display: "flex", alignItems: "center", gap: SIDEBAR_STATUS_GAP, flexShrink: 0 }}>
-            {(isRunning || exited || isUnread) && (
-              <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: SIDEBAR_STATUS_SLOT, height: SIDEBAR_STATUS_SLOT, flexShrink: 0 }}>
-                {isRunning
-                  ? <RunningSessionIndicator size={12} />
-                  : exited
-                    ? <ExitedSessionIndicator title={exitTitle} size={12} />
-                    : <CompletedUnreadIndicator size={12} />}
-              </span>
-            )}
             <div className="session-item-trailing" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", flexShrink: 0 }}>
               <div className="session-item-metadata" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
-                {relativeTime && <span className="session-item-time" title={new Date(session.modified).toLocaleString(locale)} style={{ flexShrink: 0, whiteSpace: "nowrap", textAlign: "right", color: isSelected ? "var(--accent)" : "var(--text-dim)", fontSize: 10, fontVariantNumeric: "tabular-nums" }}>{relativeTime}</span>}
+                {isAwaitingInput ? (
+                  <span
+                    className="session-item-awaiting-badge"
+                    role="img"
+                    title={t("sessionSidebar.awaitingInput")}
+                    aria-label={t("sessionSidebar.awaitingInput")}
+                  >
+                    {t("sessionSidebar.awaitingInputShort")}
+                  </span>
+                ) : (
+                  relativeTime && (
+                    <span className="session-item-time" title={new Date(session.modified).toLocaleString(locale)} style={{ flexShrink: 0, whiteSpace: "nowrap", textAlign: "right", color: isSelected ? "var(--accent)" : "var(--text-dim)", fontSize: 10, fontVariantNumeric: "tabular-nums" }}>
+                      {relativeTime}
+                    </span>
+                  )
+                )}
               </div>
-              <div className="session-item-actions" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 2 }}>
+              <div
+                className="session-item-actions"
+                onPointerEnter={() => setActionHover(true)}
+                onPointerLeave={() => setActionHover(false)}
+                style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 2 }}
+              >
                 <button type="button" ref={menuButtonRef} className="session-item-icon-button session-item-menu-button" onClick={(event) => { event.stopPropagation(); setMenuPoint(null); setActionMenuOpen((open) => !open); }} title={t("projects.actions")} aria-label={t("projects.actions")} aria-expanded={actionMenuOpen} style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: 0, lineHeight: 0, border: "none", borderRadius: "var(--radius-control)", background: actionMenuOpen ? "var(--bg-selected)" : "transparent", color: actionMenuOpen ? "var(--text)" : "var(--text-dim)", cursor: "pointer" }}>
                   <MoreHorizontal size={14} strokeWidth={2} aria-hidden="true" />
                 </button>
                 <SidebarPortalMenu anchor={menuButtonRef} open={actionMenuOpen} onClose={() => setActionMenuOpen(false)} placement="below" point={menuPoint} minWidth={150}>
- <button type="button" role="menuitem" data-menu-shortcut="a" aria-keyshortcuts="A" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleArchive(); }} disabled={archiveBlocked} title={archiveTitle} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: archiveBlocked ? "var(--text-dim)" : "var(--text-muted)", cursor: archiveBlocked ? "not-allowed" : "pointer", textAlign: "left", fontSize: 11, opacity: archiveBlocked ? 0.55 : 1 }}><span>{t("sessionSidebar.archive")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>A</kbd></button>
+                  <button type="button" role="menuitem" data-menu-shortcut="a" aria-keyshortcuts="A" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); requestArchive(); }} disabled={archiveBlocked} title={archiveTitle} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: archiveBlocked ? "var(--text-dim)" : "var(--text-muted)", cursor: archiveBlocked ? "not-allowed" : "pointer", textAlign: "left", fontSize: 11, opacity: archiveBlocked ? 0.55 : 1 }}><span>{t("sessionSidebar.archive")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>A</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="r" aria-keyshortcuts="R" className="sidebar-menu-item" onClick={(event) => { startRename(event); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{t("sessionSidebar.rename")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>R</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="c" aria-keyshortcuts="C" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); void handleCopyTranscript(); }} disabled={copyingTranscript} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text-muted)", cursor: copyingTranscript ? "default" : "pointer", textAlign: "left", fontSize: 11, opacity: copyingTranscript ? 0.55 : 1 }}><span>{t("sessionSidebar.copyTranscript")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>C</kbd></button>
                   <button type="button" role="menuitem" data-menu-shortcut="d" aria-keyshortcuts="D" className="sidebar-menu-item" disabled={deleting} onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); setConfirmDelete(true); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--status-error)", cursor: "pointer", textAlign: "left", fontSize: 11 }}><span>{t("sessionSidebar.delete")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>D</kbd></button>
@@ -944,6 +1168,40 @@ const SessionItem = memo(function SessionItem({
         </>
       )}
     </div>
+  );
+
+  return (
+    <>
+      <SessionHoverCard
+        anchor={rowElement}
+        openDelayMs={800}
+        disabled={actionMenuOpen || renaming || actionHover || stopArchiveConfirmOpen || confirmDelete || Boolean(manualReorder?.dragActive)}
+        copyText={session.path ? title : undefined}
+        copyLabel={t("sessionSidebar.copy")}
+        copiedLabel={t("sessionSidebar.copied")}
+        content={
+          <SessionHoverContent
+            title={title}
+            path={session.cwd ? abbreviateHomePath(session.cwd, homePath) : undefined}
+            relativeTime={relativeTime ? `${relativeTime} (${new Date(session.modified).toLocaleString(locale)})` : undefined}
+            statuses={hoverStatuses}
+          />
+        }
+      />
+      <ConfirmDialog
+        open={stopArchiveConfirmOpen}
+        onOpenChange={setStopArchiveConfirmOpen}
+        title={t("sessionSidebar.stopAndArchiveTitle")}
+        description={t("sessionSidebar.stopAndArchiveDesc", { title })}
+        confirmLabel={t("sessionSidebar.stopAndArchiveConfirm")}
+        cancelLabel={t("sessionSidebar.cancel")}
+        danger
+        busy={deleting}
+        onConfirm={() => {
+          setStopArchiveConfirmOpen(false);
+          void handleArchive(true);
+        }}
+      />
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={(open) => { if (open) setConfirmDelete(true); else closeConfirmation(); }}

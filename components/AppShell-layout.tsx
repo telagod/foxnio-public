@@ -10,16 +10,39 @@ export function projectLabel(projectPath: string): string {
   return index >= 0 ? trimmed.slice(index + 1) : trimmed;
 }
 
+import {
+  RIGHT_PANEL_MAX_WIDTH,
+  RIGHT_PANEL_MIN_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_WIDTH,
+  clampRightPanelWidth,
+  clampRightPanelWidthForViewport,
+  clampSidebarWidth,
+  computeShellColumns,
+  type RightPanelMode,
+  type ShellColumnsLayout,
+  type ShellLayoutInput,
+} from "@/lib/shell-layout";
+
+export {
+  RIGHT_PANEL_MAX_WIDTH,
+  RIGHT_PANEL_MIN_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  SIDEBAR_RAIL_WIDTH,
+  clampRightPanelWidth,
+  clampRightPanelWidthForViewport,
+  clampSidebarWidth,
+  computeShellColumns,
+};
+export type { RightPanelMode, ShellColumnsLayout, ShellLayoutInput };
+
 // Resizable desktop sidebar: the width is stored on the container as the
 // --sidebar-width CSS variable (globals.css) and persisted between sessions.
 export const SIDEBAR_WIDTH_STORAGE_KEY = "omp-web:sidebar-width";
-export const SIDEBAR_MIN_WIDTH = 200;
-export const SIDEBAR_MAX_WIDTH = 520;
-export const SIDEBAR_DEFAULT_WIDTH = 260;
-
-export function clampSidebarWidth(width: number): number {
-  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
-}
 
 export function loadSidebarWidth(): number {
   if (typeof window === "undefined") return SIDEBAR_DEFAULT_WIDTH;
@@ -32,16 +55,10 @@ export function loadSidebarWidth(): number {
   }
 }
 
-// Resizable right (file) panel: null means the fluid 42% default; a number is
+// Resizable right (file) panel: null means the fluid 45% default; a number is
 // a user-chosen pixel width persisted between sessions (same drag pattern as
 // the left sidebar, mirrored — the handle sits on the panel's left edge).
 export const RIGHT_PANEL_WIDTH_STORAGE_KEY = "omp-web:right-panel-width";
-export const RIGHT_PANEL_MIN_WIDTH = 300;
-export const RIGHT_PANEL_MAX_WIDTH = 900;
-
-export function clampRightPanelWidth(width: number): number {
-  return Math.min(RIGHT_PANEL_MAX_WIDTH, Math.max(RIGHT_PANEL_MIN_WIDTH, Math.round(width)));
-}
 
 export function loadRightPanelWidth(): number | null {
   if (typeof window === "undefined") return null;
