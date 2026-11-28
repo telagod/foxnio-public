@@ -5815,3 +5815,226 @@ html[data-touch-targets="accessible"] :is(.extension-choice, .extension-field) {
     transition: none !important;
   }
 }
+
+/* ---- Phase 2: Resident Hero Composer, Ephemeral Blank Row & Miller DirectoryPicker ---- */
+.chat-window-layout {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.chat-composer-dock {
+  flex-shrink: 0;
+  min-height: 0;
+}
+.chat-composer-dock.is-hero {
+  width: 100%;
+}
+.chat-hero-extension-slot:empty {
+  display: none;
+}
+.new-session-empty-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-warm), border-color var(--dur-fast) var(--ease-out-warm);
+}
+.new-session-empty-picker:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+.zero-workspace-composer-anchor {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 60px;
+  padding: 14px 18px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out-warm), border-color var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm);
+}
+.zero-workspace-composer-anchor:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* Ephemeral active blank-session entry in sidebar workspace header */
+.session-item-ephemeral {
+  width: 100%;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-selected);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  font-size: 12.5px;
+  transition: background var(--dur-fast) var(--ease-out-warm);
+}
+.session-item-ephemeral:hover {
+  background: var(--bg-hover);
+}
+.session-ephemeral-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+.session-ephemeral-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: italic;
+  font-weight: 500;
+}
+
+/* DirectoryPicker Miller Two-Column Browser & Safe New Folder Subdialog */
+.directory-picker-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 0 14px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.directory-picker-crumb {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm);
+}
+.directory-picker-crumb:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.directory-picker-crumb.is-current {
+  color: var(--text);
+  font-weight: 600;
+}
+.directory-picker-miller {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  overflow: hidden;
+}
+.directory-picker-miller-col {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.directory-picker-miller-preview {
+  border-left: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.directory-picker-miller-col .directory-picker-entry {
+  width: 100%;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  transition: background-color var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm);
+}
+.directory-picker-miller-col .directory-picker-entry:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.directory-picker-miller-col .directory-picker-entry.is-selected {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 600;
+}
+.directory-picker-disclosure {
+  padding: 2px 0;
+}
+.directory-picker-disclosure + .directory-picker-disclosure {
+  margin-top: 4px;
+}
+.directory-picker-disclosure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out-warm);
+}
+.directory-picker-disclosure-toggle:hover {
+  color: var(--text);
+}
+.directory-picker-subdialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1005;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.36);
+}
+.directory-picker-subdialog {
+  width: min(420px, calc(100vw / var(--ui-scale, 1) - 16px));
+  max-height: calc(100dvh / var(--ui-scale, 1) - 16px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-modal);
+  box-shadow: var(--shadow-modal);
+  outline: none;
+}

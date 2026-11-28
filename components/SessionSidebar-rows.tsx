@@ -137,6 +137,9 @@ interface ProjectRowProps {
   /** The active search query; each session row can then list its hits. */
   searchQuery?: string;
   onOpenSearchMatch?: (session: SessionInfo, target: SearchMatchTarget) => void;
+  /** Temporary blank draft row anchored at the top of the active workspace until message 1 sends. */
+  showBlankSessionRow?: boolean;
+  onFocusBlankSession?: () => void;
   /** A pinned project of a cluster member: its node's name, status text and, while its link is down, why it cannot be used. */
   node?: { label: string; statusText?: string | null; unavailableReason?: string | null };
 }
@@ -182,6 +185,8 @@ function ProjectRow({
   onSessionDeleted,
   searchQuery,
   onOpenSearchMatch,
+  showBlankSessionRow = false,
+  onFocusBlankSession,
   node,
 }: ProjectRowProps) {
   const { t } = useI18n();
@@ -528,7 +533,23 @@ function ProjectRow({
       {isExpanded && (
         <div className="sidebar-project-sessions" style={{ margin: "2px 0 0" }}>
           {nestedProjects}
-          {visibleRoots.length === 0 ? (!nestedProjects && (
+          {showBlankSessionRow && (
+            <button
+              type="button"
+              className="session-item-row session-item-ephemeral ui-focus-ring"
+              data-ephemeral="true"
+              aria-current="page"
+              aria-label={t("sessionSidebar.newSessionDraft")}
+              onClick={() => {
+                onActivate(project);
+                onFocusBlankSession?.();
+              }}
+            >
+              <span className="session-ephemeral-dot" aria-hidden="true" />
+              <span className="session-ephemeral-title">{t("sessionSidebar.new")}</span>
+            </button>
+          )}
+          {visibleRoots.length === 0 ? (!nestedProjects && !showBlankSessionRow && (
             <div style={{ padding: "6px 12px 8px 34px", color: "var(--text-dim)", fontSize: 11 }}>
               {t("projects.emptyProject")}
             </div>

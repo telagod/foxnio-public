@@ -57,6 +57,7 @@ export interface WorkspaceOps {
   addWorktree(cwd: string, branch: string): Promise<OpResult<{ path: string; branch: string }>>;
   removeWorktree(cwd: string, path: string, force: boolean): Promise<OpResult<null>>;
   browseDirectories(path: string | null): Promise<OpResult<WorkspaceDirectoryBrowse>>;
+  createDirectory(parentPath: string, name: string): Promise<OpResult<{ path: string; name: string }>>;
   defaultCwd(): Promise<OpResult<{ cwd: string }>>;
   startClone(id: string, parent: string, url: string): Promise<OpResult<{ id: string }>>;
   readClone(id: string, cursor: number): Promise<OpResult<CloneProgress>>;
@@ -82,6 +83,7 @@ export const WORKSPACE_OP_PARAMS: { readonly [K in keyof WorkspaceOps]: readonly
   listFilesInRoot: ["input", "root"],
   resolveLocalFile: ["id", "uri", "sessionFile"],
   gitOrigins: ["paths"],
+  createDirectory: ["parentPath", "name"],
 };
 
 export function isWorkspaceOp(value: string): value is keyof WorkspaceOps {

@@ -63,6 +63,7 @@ interface Props {
   hostStatus?: HostStatus;
   hostLabel?: string;
   newSessionWorkspace?: ReactNode;
+  onOpenWorkspacePicker?: () => void;
   toolCallsDefaultCollapsed?: boolean;
   /** UI `hideToolActivity`: fold a running turn's tool calls into one row. */
   hideToolActivity?: boolean;
@@ -399,7 +400,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
   );
 });
 
-export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -626,9 +627,11 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
   // True while the viewport is at/near the conversation bottom. Drives the
   // anchored render window in CommittedTranscript.
   const [nearBottom, setNearBottom] = useState(true);
-  // The empty new-session screen has its own scroller, so the conversation's
-  // scroller mounts after the first send without a remount or a load.
-  const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
+  // The empty new-session screen (Hero) and active conversation share ONE
+  // persistent composer dock in the flex column so transitioning Hero -> Active
+  // on first send never unmounts/remounts ChatInput or its textarea DOM node.
+  const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy && heldMessages.length === 0;
+  const chatLayoutPhase: "hero" | "settling" | "active" = loading ? "settling" : isEmptyNew ? "hero" : "active";
   // Widen the lazy render window until it includes the message's transcript row.
   const revealMessage = useCallback((messageIndex: number) => {
     const rows = planTranscriptRows(messages, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded, neverFold: neverFoldActivity });
@@ -1126,7 +1129,8 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
     <AgentLinkContext.Provider value={openAgentLink}>
     <WorkspaceFileContext.Provider value={fileSource}>
     <div
-      className="relative flex h-full flex-col overflow-hidden"
+      className={`chat-window-layout chat-window-phase-${chatLayoutPhase} relative flex h-full flex-col overflow-hidden`}
+      data-chat-phase={chatLayoutPhase}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -1190,9 +1194,8 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       )}
 
       {isEmptyNew ? (
-        <div className="relative flex flex-1 flex-col overflow-hidden">
-          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto py-8" style={{ minHeight: 0, paddingInline: CHAT_COLUMN_PADDING }}>
-          <div className="w-full" style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH }}>
+        <div key="chat-stage-hero" className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "flex-end", overflowY: "auto", paddingInline: CHAT_COLUMN_PADDING, paddingTop: 24, paddingBottom: 12 }}>
+          <div className="w-full" style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
             <div
                className="mb-3 empty-chat-brand"
               style={{
@@ -1221,17 +1224,25 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
               <p>{t("appShell.newSessionDescription")}</p>
             </div>
             {newSessionWorkspace}
+            {!newSessionWorkspace && onOpenWorkspacePicker && (
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}>
+                <button
+                  type="button"
+                  onClick={onOpenWorkspacePicker}
+                  className="new-session-empty-picker ui-focus-ring"
+                >
+                  {t("appShell.pickWorkspaceToStart")}
+                </button>
+              </div>
+            )}
             {hostBanner}
             <NoticeShelf notices={notices} onDismiss={dismissNotice} align="right" />
             <ComposerPanels todoPhases={[]} subagents={[]} onSelectSubagent={setSelectedSubagent} btw={btwPanel} />
-            {/* ChatInput insets itself by CHAT_COLUMN_PADDING; cancel this column's
-                padding so the composer matches its in-session width. */}
-            <div style={{ margin: `0 -${CHAT_COLUMN_PADDING}px` }}>{chatInputElement}</div>
+            <div className="chat-hero-extension-slot" data-slot="chat.hero-extension" />
           </div>
         </div>
-        </div>
       ) : (
-      <>
+      <div key="chat-stage-active" className="chat-active-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
       {hostBanner}
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
@@ -1373,10 +1384,13 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
           </div>
         )}
       </div>
+      </div>
+      )}
 
-      {/* Minimized pill bar - shown when composer is collapsed */}
-      {composerMinimized && (
+      {/* Minimized pill bar - shown only when active conversation composer is collapsed */}
+      {!isEmptyNew && composerMinimized && (
         <MinimizedComposerBar
+          key="minimized-composer"
           draftKey={draftKey}
           isStreaming={sessionBusy}
           isCompacting={isCompacting}
@@ -1388,70 +1402,80 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
         />
       )}
 
-      {/* Full composer - always mounted; hidden when minimized to preserve ref + state.
-          A flex column that may shrink: when the panels + widgets + input are
-          taller than the viewport (soft keyboard up, Tasks expanded), the
-          panels block below scrolls and the input stays reachable instead of
-          being clipped off the bottom. */}
-      <div className="relative" style={{ display: composerMinimized ? "none" : "flex", flexDirection: "column", minHeight: 0 }}>
-        {/* Minimize chevron above the composer area */}
-        <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
-          <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
-            <button
-              type="button"
-              onClick={handleMinimize}
-              title={t("chatWindow.minimizeComposer")}
-              aria-label={t("chatWindow.minimizeComposer")}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 44, height: 24,
-                background: "none", border: "none",
-                color: "var(--text-dim)",
-                cursor: "pointer", padding: 0,
-                borderRadius: 4,
-                transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-            >
-              <ChevronDown size={14} strokeWidth={1.8} />
-            </button>
-          </div>
-        </div>
-        <div
-          style={{
-            padding: `0 ${CHAT_COLUMN_PADDING}px`,
-            minHeight: 0,
-            overflowY: "auto",
-          }}
-        >
-          <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
-            {extensionDialog && (
-              <div style={{ marginBottom: 8 }}>
-                <ExtensionDialog
-                  key={extensionDialog.id}
-                  request={extensionDialog}
-                  onRespond={respondToExtensionUi}
-                  attached
-                />
+      {/* Resident Composer Dock — NEVER changes React tree slot between Hero and Active */}
+      <div
+        key="resident-composer"
+        className={`chat-composer-dock${isEmptyNew ? " is-hero" : ""} relative`}
+        style={{
+          display: !isEmptyNew && composerMinimized ? "none" : "flex",
+          flexDirection: "column",
+          minHeight: 0,
+        }}
+      >
+        {!isEmptyNew && (
+          <div key="resident-composer-chrome">
+            {/* Minimize chevron above the composer area */}
+            <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
+              <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  onClick={handleMinimize}
+                  title={t("chatWindow.minimizeComposer")}
+                  aria-label={t("chatWindow.minimizeComposer")}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    width: 44, height: 24,
+                    background: "none", border: "none",
+                    color: "var(--text-dim)",
+                    cursor: "pointer", padding: 0,
+                    borderRadius: 4,
+                    transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <ChevronDown size={14} strokeWidth={1.8} />
+                </button>
               </div>
-            )}
-            <ComposerPanels
-              todoPhases={todoPhases}
-              subagents={subagents}
-              onSelectSubagent={setSelectedSubagent}
-              btw={btwPanel}
-              liveStatus={composerStatusText}
-            />
-            <ExtensionWidgets widgets={belowEditorWidgets} />
+            </div>
+            <div
+              style={{
+                padding: `0 ${CHAT_COLUMN_PADDING}px`,
+                minHeight: 0,
+                overflowY: "auto",
+              }}
+            >
+              <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto" }}>
+                {extensionDialog && (
+                  <div style={{ marginBottom: 8 }}>
+                    <ExtensionDialog
+                      key={extensionDialog.id}
+                      request={extensionDialog}
+                      onRespond={respondToExtensionUi}
+                      attached
+                    />
+                  </div>
+                )}
+                <ComposerPanels
+                  todoPhases={todoPhases}
+                  subagents={subagents}
+                  onSelectSubagent={setSelectedSubagent}
+                  btw={btwPanel}
+                  liveStatus={composerStatusText}
+                />
+                <ExtensionWidgets widgets={belowEditorWidgets} />
+              </div>
+            </div>
           </div>
-        </div>
+        )}
         {/* An open ask is answered (or cancelled) in its panel; hiding the
             composer leaves no doubt where to type. Kept mounted so the
             draft, attachments and a recording survive. */}
-        <div ref={hiddenComposerRef} style={{ display: askOpen ? "none" : "contents" }}>{chatInputElement}</div>
+        <div key="resident-composer-input" ref={hiddenComposerRef} style={{ display: !isEmptyNew && askOpen ? "none" : "contents" }}>{chatInputElement}</div>
       </div>
-      </>
+
+      {isEmptyNew && (
+        <div key="hero-bottom-spacer" className="chat-hero-bottom-spacer" aria-hidden="true" style={{ flex: "1 1 0%", minHeight: 16 }} />
       )}
       </div>
     </WorkspaceFileContext.Provider>

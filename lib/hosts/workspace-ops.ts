@@ -28,7 +28,7 @@ import { addWorktree, findCurrentWorktreePath, listWorktrees, removeWorktree, re
 import { projectIdentityKey } from "../paths";
 import { invalidateSessionListCache } from "../session-reader";
 import { grantWorkspaceRoot, invalidateWorkspaceRoots } from "./workspace-roots";
-import { getBrowseStartDirectory, getParentDirectory, listDirectories, listWindowsDrives, resolveDirectory, shouldShowWindowsDrivePicker } from "../directory-browser";
+import { createSubdirectory, DirectoryBrowserError, getBrowseStartDirectory, getParentDirectory, listDirectories, listWindowsDrives, resolveDirectory, shouldShowWindowsDrivePicker } from "../directory-browser";
 import { WorkspaceClones } from "./workspace-clone";
 import { parseLocalUri } from "../local-uri";
 import { resolveSessionLocalFile } from "../session-local-files";
@@ -183,6 +183,17 @@ export function createWorkspaceService(uploads: StagedUploads, emit: (id: string
       catch { throw new HostOpError(404, "directory_not_found", "Directory does not exist"); }
       if (!fs.statSync(directory).isDirectory()) throw new HostOpError(400, "not_a_directory", "Path is not a directory");
       return { path: directory, parentPath: getParentDirectory(directory), directories: await listDirectories(directory) };
+    }),
+    createDirectory: (parentPath, name) => result(async () => {
+      if (typeof parentPath !== "string" || typeof name !== "string") throw invalid();
+      try {
+        return await createSubdirectory(parentPath, name);
+      } catch (error) {
+        if (error instanceof DirectoryBrowserError) {
+          throw new HostOpError(error.status, error.code, error.message);
+        }
+        throw error;
+      }
     }),
     defaultCwd: () => result(async () => {
       const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");

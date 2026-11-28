@@ -1,6 +1,19 @@
 import * as fsPromises from "fs/promises";
 import { homedir } from "os";
 import path from "path";
+import {
+  parseBreadcrumbs,
+  validateSubdirectoryName,
+  type DirectoryValidationError,
+  type PathBreadcrumb,
+} from "./directory-paths";
+
+export {
+  parseBreadcrumbs,
+  validateSubdirectoryName,
+  type DirectoryValidationError,
+  type PathBreadcrumb,
+};
 
 export interface BrowsableDirectory {
   name: string;
@@ -79,4 +92,90 @@ export async function listDirectories(directory: string): Promise<BrowsableDirec
   return candidates
     .filter((entry): entry is BrowsableDirectory => entry !== null)
     .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export class DirectoryBrowserError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function errnoCode(error: unknown): string | undefined {
+  return error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+/**
+ * Atomically creates a single direct child directory under an existing resolved
+ * parent directory. Never overwrites existing entries, initializes git, or
+ * creates extra files.
+ */
+export async function createSubdirectory(
+  parentPath: string,
+  rawName: string,
+): Promise<{ path: string; name: string }> {
+  const validated = validateSubdirectoryName(rawName);
+  if (!validated.ok) {
+    throw new DirectoryBrowserError(validated.status, validated.code, validated.error);
+  }
+
+  let resolvedParent: string;
+  try {
+    resolvedParent = await resolveDirectory(parentPath);
+  } catch (error) {
+    const err = errnoCode(error);
+    if (err === "EACCES" || err === "EPERM") {
+      throw new DirectoryBrowserError(403, "permission_denied", "Permission denied");
+    }
+    throw new DirectoryBrowserError(404, "directory_not_found", "Parent directory does not exist");
+  }
+
+  let parentStat: Awaited<ReturnType<typeof fsPromises.stat>>;
+  try {
+    parentStat = await fsPromises.stat(resolvedParent);
+  } catch (error) {
+    const err = errnoCode(error);
+    if (err === "EACCES" || err === "EPERM") {
+      throw new DirectoryBrowserError(403, "permission_denied", "Permission denied");
+    }
+    throw new DirectoryBrowserError(404, "directory_not_found", "Parent directory does not exist");
+  }
+  if (!parentStat.isDirectory()) {
+    throw new DirectoryBrowserError(400, "not_a_directory", "Parent path is not a directory");
+  }
+
+  const target = path.join(resolvedParent, validated.name);
+  if (path.dirname(target) !== resolvedParent) {
+    throw new DirectoryBrowserError(400, "invalid_directory_name", "Invalid folder name");
+  }
+
+  try {
+    await fsPromises.mkdir(target, { recursive: false });
+  } catch (error) {
+    const err = errnoCode(error);
+    if (err === "EEXIST") {
+      throw new DirectoryBrowserError(409, "directory_exists", "A folder or file with that name already exists");
+    }
+    if (err === "EACCES" || err === "EPERM" || err === "EROFS") {
+      throw new DirectoryBrowserError(403, "permission_denied", "Permission denied");
+    }
+    if (err === "ENAMETOOLONG" || err === "EINVAL") {
+      throw new DirectoryBrowserError(400, "invalid_directory_name", "Invalid folder name");
+    }
+    if (err === "ENOTDIR") {
+      throw new DirectoryBrowserError(400, "not_a_directory", "Parent path is not a directory");
+    }
+    if (err === "ENOENT") {
+      throw new DirectoryBrowserError(404, "directory_not_found", "Parent directory does not exist");
+    }
+    throw error;
+  }
+
+  const realTarget = await fsPromises.realpath(target);
+  return { path: realTarget, name: validated.name };
 }

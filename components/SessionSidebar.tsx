@@ -150,6 +150,9 @@ interface Props {
   pendingSearchFocus?: number;
   /** Desktop rail helper: expand sidebar and open inline search cleanly. */
   onExpandAndSearch?: () => void;
+  /** Active unsent blank session's workspace key for showing a temporary sidebar entry. */
+  activeBlankProjectKey?: string | null;
+  onFocusBlankSession?: () => void;
 }
 
 
@@ -174,7 +177,7 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch }: Props) {
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch, activeBlankProjectKey = null, onFocusBlankSession }: Props) {
 
 
   const { t, locale } = useI18n();
@@ -2452,7 +2455,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   const remainingCount = filtersActive ? 0 : Math.max(0, fullTree.length - slicedTree.length);
                   const canCollapse = !filtersActive && watermark > SIDEBAR_DEFAULT_VISIBLE_SESSIONS && slicedTree.length > SIDEBAR_DEFAULT_VISIBLE_SESSIONS;
                   const isActive = selectedProject !== null && (project.poolId ? selectedProject === projectKey : !selectedPoolKey && selectedHostId === hostOf(project) && comparableProjectPath(selectedProject) === comparableProjectPath(project.path));
+                  const showBlankSessionRow = Boolean(activeBlankProjectKey && (foldedKey === activeBlankProjectKey || projectKey === activeBlankProjectKey));
                   const isRowExpanded = archiveFilter === "only"
+                    || showBlankSessionRow
                     || (groupMode === "tree" && trimmedSearchQuery.length > 0)
                     || expandedProjectKeys.has(foldedKey);
 
@@ -2494,6 +2499,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                         onSelectSession={handleSelectSessionFromList}
                         searchQuery={trimmedSearchQuery || undefined}
                         onOpenSearchMatch={onOpenSearchMatch ? handleOpenSearchMatch : undefined}
+                        showBlankSessionRow={showBlankSessionRow}
+                        onFocusBlankSession={onFocusBlankSession}
                         onRenamed={loadSessions}
                         onSessionDeleted={handleSessionDeleted}
                       />

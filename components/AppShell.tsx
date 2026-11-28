@@ -42,6 +42,16 @@ import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText }
 import { findSessionTarget, getInitialNavigation, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
 import { comparableProjectPath } from "@/lib/comparable-path";
 import { foldedHostProjectKey, hostProjectKey, LOCAL_HOST_ID, remoteHostId, projectIdentity, projectTargetId } from "@/lib/project-ordering";
+import {
+  blankProjectKeyForTarget,
+  blankSessionTargetKey,
+  clearBlankSession,
+  disambiguateWorkspaceLabels,
+  resolveNewSessionTarget,
+  reuseOrCreateBlankSession,
+  transferBlankSessionDraft,
+  type BlankSessionEntry,
+} from "@/lib/new-session-flow";
 import { isClusterTarget } from "@/lib/hosts/cluster";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
@@ -182,9 +192,8 @@ export function AppShell({ appName }: { appName: string }) {
   const [newSessionHostId, setNewSessionHostId] = useState<string | undefined>(undefined);
   const [newSessionCreation, setNewSessionCreation] = useState<{ id?: string; initialization?: string }>({});
   const newSessionCreationId = newSessionCreation.id;
-  const handleNewSessionInitialization = useCallback((initialization: string) => {
-    setNewSessionCreation((current) => current.id === newSessionCreationId && current.initialization === undefined ? { ...current, initialization } : current);
-  }, [newSessionCreationId]);
+  const blankSessionsRef = useRef<Map<string, BlankSessionEntry>>(new Map());
+  const workspaceSwitchVersionRef = useRef(0);
   const [newSessionPoolProject, setNewSessionPoolProject] = useState<ManagedProject | null>(null);
   const [workspaceOptions, setWorkspaceOptions] = useState<{ projects: ManagedProject[]; selectedProject: string | null; cwd: string | null; hostId: string }>({ projects: [], selectedProject: null, cwd: null, hostId: LOCAL_HOST_ID });
   const [addProjectOpen, setAddProjectOpen] = useState(false);
@@ -1461,12 +1470,58 @@ export function AppShell({ appName }: { appName: string }) {
 
   const handleNewSession = useCallback((creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) => {
     setSettingsTab(null);
+    const hasExplicitTarget = cwd !== null || Boolean(project);
+    const resolved = resolveNewSessionTarget({
+      explicit: hasExplicitTarget ? { cwd, hostId, project: project ?? null } : null,
+      selectedSession,
+      activePoolProject,
+      activeCwd,
+      activeHostId,
+      projects: workspaceOptions.projects,
+    });
+    const resolvedProject = resolved.project ?? (resolved.cwd === activeCwd && remoteHostId(resolved.hostId) === activeHostId ? activePoolProject : null);
+    const nextCwd = resolvedProject?.poolId ? null : resolved.cwd;
+    const nextHostId = resolvedProject?.poolId ? undefined : remoteHostId(resolved.hostId);
+    const nextKey = blankSessionTargetKey({
+      cwd: nextCwd,
+      hostId: nextHostId,
+      poolId: resolvedProject?.poolId,
+      projectId: resolvedProject?.projectId,
+    });
+
+    const currentPoolForBlank = selectedSession ? null : newSessionPoolProject ?? activePoolProject;
+    const currentCwdForBlank = currentPoolForBlank ? null : newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
+    const currentHostForBlank = currentPoolForBlank ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId;
+    const currentBlankKey = selectedSession === null
+      ? blankSessionTargetKey({
+          cwd: currentCwdForBlank,
+          hostId: currentHostForBlank,
+          poolId: currentPoolForBlank?.poolId,
+          projectId: currentPoolForBlank?.projectId,
+        })
+      : null;
+
+    if (
+      selectedSession === null
+      && nextKey !== null
+      && currentBlankKey === nextKey
+      && newSessionCreation.initialization === initialization
+    ) {
+      if (isMobile) setSidebarOpen(false);
+      requestAnimationFrame(() => chatInputRef.current?.focus());
+      return;
+    }
+
+    const blankEntry = reuseOrCreateBlankSession(blankSessionsRef.current, nextKey, {
+      initialization,
+      preferredId: creationId || undefined,
+    });
+
     setSelectedSession(null);
-    const target = project ?? (cwd === activeCwd ? activePoolProject : null);
-    setNewSessionCreation({ id: creationId || randomUUID(), initialization });
-    setNewSessionPoolProject(target?.poolId ? target : null);
-    setNewSessionCwd(target?.poolId ? null : cwd);
-    setNewSessionHostId(target?.poolId ? undefined : remoteHostId(hostId));
+    setNewSessionCreation(blankEntry.initialization !== undefined ? { id: blankEntry.creationId, initialization: blankEntry.initialization } : { id: blankEntry.creationId });
+    setNewSessionPoolProject(resolvedProject?.poolId ? resolvedProject : null);
+    setNewSessionCwd(nextCwd);
+    setNewSessionHostId(nextHostId);
     setSessionKey((k) => k + 1);
     setBranchTree([]);
     setBranchActiveLeafId(null);
@@ -1478,7 +1533,7 @@ export function AppShell({ appName }: { appName: string }) {
       requestAnimationFrame(() => chatInputRef.current?.focus());
     }
     router.replace("/");
-  }, [router, isMobile, activeCwd, activePoolProject]);
+  }, [router, isMobile, activeCwd, activeHostId, activePoolProject, selectedSession, newSessionCwd, newSessionHostId, newSessionPoolProject, newSessionCreation.initialization, workspaceOptions.projects]);
 
   // ---- In-app Navigate back / forward over visited chat views ----
   // Own stack, not the browser History API (that one belongs to the mobile
@@ -1605,13 +1660,26 @@ export function AppShell({ appName }: { appName: string }) {
 
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo) => {
+    clearBlankSession(blankSessionsRef.current, blankSessionTargetKey({
+      cwd: session.cwd || null,
+      hostId: session.hostId,
+      poolId: session.poolId,
+      projectId: session.projectId,
+    }));
+    const currentPool = newSessionPoolProject ?? activePoolProject;
+    clearBlankSession(blankSessionsRef.current, blankSessionTargetKey({
+      cwd: currentPool?.poolId ? null : newSessionCwd ?? activeCwd,
+      hostId: currentPool?.poolId ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId,
+      poolId: currentPool?.poolId,
+      projectId: currentPool?.projectId,
+    }));
     setNewSessionCwd(null);
     setNewSessionPoolProject(null);
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id, session.hostId);
     router.replace(sessionNavigationUrl(session));
-  }, [router, hydrateSelectedSession]);
+  }, [router, hydrateSelectedSession, newSessionPoolProject, activePoolProject, newSessionCwd, activeCwd, newSessionHostId, activeHostId]);
 
   const handleSessionMoved = useCallback((oldId: string, newId: string) => {
     if (activeSessionIdRef.current !== oldId) return;
@@ -2024,6 +2092,57 @@ export function AppShell({ appName }: { appName: string }) {
   const settingsTarget = activeCwd ? { hostId: activeHostId } : selectedSession ?? (newSessionCwd !== null ? { hostId: newSessionHostId } : effectivePoolProject);
   const clusterSettings = isClusterTarget(settingsTarget, settingsHostId, pools);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null || effectivePoolProject !== null;
+  const currentBlankTargetKey = selectedSession === null
+    ? blankSessionTargetKey({
+        cwd: effectiveNewSessionCwd,
+        hostId: newSessionHost,
+        poolId: effectivePoolProject?.poolId,
+        projectId: effectivePoolProject?.projectId,
+      })
+    : null;
+  const handleNewSessionInitialization = useCallback((initialization: string) => {
+    setNewSessionCreation((current) => current.id === newSessionCreationId && current.initialization === undefined ? { ...current, initialization } : current);
+    if (currentBlankTargetKey && newSessionCreationId) {
+      const existing = blankSessionsRef.current.get(currentBlankTargetKey);
+      if (!existing || existing.creationId === newSessionCreationId) {
+        blankSessionsRef.current.set(currentBlankTargetKey, { creationId: newSessionCreationId, initialization });
+      }
+    }
+  }, [currentBlankTargetKey, newSessionCreationId]);
+  const handleSwitchNewSessionWorkspace = useCallback((project: ManagedProject) => {
+    const switchVersion = ++workspaceSwitchVersionRef.current;
+    const toKey = blankSessionTargetKey({
+      cwd: project.poolId ? null : project.path,
+      hostId: project.poolId ? undefined : project.hostId,
+      poolId: project.poolId,
+      projectId: project.projectId,
+    });
+    const sameHost = !project.poolId
+      && !effectivePoolProject
+      && (newSessionHost ?? LOCAL_HOST_ID) === (remoteHostId(project.hostId) ?? LOCAL_HOST_ID);
+    const { moved, droppedUploads } = transferBlankSessionDraft(currentBlankTargetKey, toKey, {
+      sameHost,
+      targetHostId: project.hostId ?? LOCAL_HOST_ID,
+    });
+    if (workspaceSwitchVersionRef.current !== switchVersion) return;
+    if (moved && droppedUploads > 0) {
+      toast.info(t("appShell.crossHostUploadsDropped", { count: droppedUploads }));
+    }
+    suppressCwdRef.current = project.path;
+    setActivePoolProject(project.poolId ? project : null);
+    setActiveCwd(project.poolId ? null : project.path);
+    setActiveHostId(project.poolId ? undefined : remoteHostId(project.hostId));
+    handleNewSession(randomUUID(), project.poolId ? null : project.path, project.hostId, project);
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }, [currentBlankTargetKey, effectivePoolProject, newSessionHost, handleNewSession, t]);
+  const activeBlankProjectKey = selectedSession === null && (effectiveNewSessionCwd || effectivePoolProject)
+    ? blankProjectKeyForTarget(effectivePoolProject, effectiveNewSessionCwd, newSessionHost, newSessionProject)
+    : null;
+  const disambiguatedWorkspaceNames = useMemo(() => disambiguateWorkspaceLabels(
+    hostProjects,
+    (project) => project.alias ?? project.name ?? projectLabel(project.path),
+    (project) => project.origin ?? project.path,
+  ), [hostProjects]);
   const currentRate = generationSpeed?.current;
   const rate = currentRate ?? generationSpeed?.average;
   const speed = showChat ? formatGenerationSpeed(rate) : null;
@@ -2170,6 +2289,8 @@ export function AppShell({ appName }: { appName: string }) {
       onToggleSidebar={handleSidebarToggle}
       pendingSearchFocus={pendingSidebarSearchFocus}
       onExpandAndSearch={handleExpandAndSearch}
+      activeBlankProjectKey={activeBlankProjectKey}
+      onFocusBlankSession={() => chatInputRef.current?.focus()}
       onSearchQueryChange={handleSearchQueryChange}
       onOpenSearchMatch={setSearchMatchTarget}
     />
@@ -2759,6 +2880,7 @@ export function AppShell({ appName }: { appName: string }) {
               newSessionProjectId={effectivePoolProject?.projectId}
               newSessionInitialization={effectivePoolProject ? newSessionCreation.initialization : undefined}
               onNewSessionInitialization={handleNewSessionInitialization}
+              onOpenWorkspacePicker={workspaceOptions.projects.length === 0 ? () => openAddProject(true, newSessionGroupKey) : undefined}
               hostStatus={chatHost?.status}
               hostLabel={chatHost ? hostName(t, chatHost) : undefined}
               newSessionWorkspace={(effectiveNewSessionCwd || effectivePoolProject) && (
@@ -2780,11 +2902,7 @@ export function AppShell({ appName }: { appName: string }) {
                             const matches = workspaceOptions.projects.filter((project) => projectTargetId(project, pools) === key);
                             const first = matches.find((project) => project.poolId) ?? matches[0];
                             if (!first || key === newSessionGroupKey) return;
-                            suppressCwdRef.current = first.path;
-                            setActivePoolProject(first.poolId ? first : null);
-                            setActiveCwd(first.poolId ? null : first.path);
-                            setActiveHostId(first.poolId ? undefined : remoteHostId(first.hostId));
-                            handleNewSession(randomUUID(), first.poolId ? null : first.path, first.hostId, first);
+                            handleSwitchNewSessionWorkspace(first);
                           }}
                           options={creationTargets.map((target) => ({
                             value: target.id,
@@ -2799,6 +2917,20 @@ export function AppShell({ appName }: { appName: string }) {
                   <label id="new-session-workspace-label" htmlFor="new-session-workspace" className="new-session-workspace-label">
                     {t("settingsConfig.chipWorkspace")}
                   </label>
+                  {workspaceOptions.projects.length === 0 ? (
+                    <button
+                      type="button"
+                      id="new-session-workspace"
+                      onClick={() => openAddProject(true, newSessionGroupKey)}
+                      className="new-session-workspace-control workspace-select-trigger ui-focus-ring"
+                      style={{ cursor: "pointer" }}
+                    >
+                      <span className="new-session-workspace-icon" aria-hidden="true">
+                        <Folder size={17} strokeWidth={1.8} />
+                      </span>
+                      <span>{t("projects.add")}</span>
+                    </button>
+                  ) : (
                   <div className="new-session-workspace-control">
                     <span className="new-session-workspace-icon" aria-hidden="true">
                       <Folder size={17} strokeWidth={1.8} />
@@ -2812,17 +2944,13 @@ export function AppShell({ appName }: { appName: string }) {
                         if (!key) { openAddProject(true, newSessionGroupKey); return; }
                         const project = hostProjects.find((candidate) => projectIdentity(candidate) === key || (!candidate.poolId && hostProjectKey(candidate.hostId, candidate.path) === key));
                         if (!project) return;
-                        suppressCwdRef.current = project.path;
-                        setActivePoolProject(project.poolId ? project : null);
-                        setActiveCwd(project.poolId ? null : project.path);
-                        setActiveHostId(project.poolId ? undefined : remoteHostId(project.hostId));
-                        handleNewSession(randomUUID(), project.poolId ? null : project.path, project.hostId, project);
+                        handleSwitchNewSessionWorkspace(project);
                       }}
                       options={[
                         ...(!effectivePoolProject && effectiveNewSessionCwd && !hostProjects.some((project) => foldedHostProjectKey(project.hostId, project.path) === foldedHostProjectKey(newSessionHost, newSessionProject))
                           ? [{ value: newSessionWorkspaceValue, label: projectLabel(effectiveNewSessionCwd) }] : []),
                         ...hostProjects.map((project) => {
-                          const name = project.alias ?? project.name ?? projectLabel(project.path);
+                          const name = disambiguatedWorkspaceNames.get(project) ?? project.alias ?? project.name ?? projectLabel(project.path);
                           // A member's pinned project: its option names the node.
                           const node = !project.poolId && projectTargetId(project, pools) !== (project.hostId ?? LOCAL_HOST_ID) ? hosts?.find((host) => host.id === (project.hostId ?? LOCAL_HOST_ID)) : undefined;
                           return {
@@ -2835,6 +2963,7 @@ export function AppShell({ appName }: { appName: string }) {
                     />
                     <ChevronDown className="new-session-workspace-chevron" size={16} strokeWidth={1.8} aria-hidden="true" />
                   </div>
+                  )}
                   {/* The workspace's worktrees: picking one sets where the new
                       session starts (same switch as the file panel's Worktrees tab). */}
                   {worktreeCtx && !worktreeCtx.error && worktreeCtx.hostId === newSessionHostKey && worktreeCtx.worktrees.length > 1
@@ -2908,39 +3037,28 @@ export function AppShell({ appName }: { appName: string }) {
           ) : activeCwd ? (
             <WorkspaceState kind="empty" title={t("appShell.selectSessionHint")} />
           ) : (
-              <div style={{ position: "absolute", top: 12, left: 12, display: "flex", alignItems: "flex-start", gap: 8, userSelect: "none" }}>
-                <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.7, flexShrink: 0 }}>
-                  <line x1="20" y1="12" x2="4" y2="12" /><polyline points="10 6 4 12 10 18" />
-                </svg>
-                <div>
-                  <div className="display-serif" style={{ fontSize: 20, color: "var(--text)", marginBottom: 8 }}>{t("appShell.getStarted")}</div>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.8 }}>
-                    <span style={{ color: "var(--text-dim)", marginRight: 6 }}>1.</span>{t("appShell.getStartedStep1")}<br />
-                    <span style={{ color: "var(--text-dim)", marginRight: 6 }}>2.</span>
-                    {(() => {
-                      // One translatable sentence; the {models} slot is rendered
-                      // as the emphasized button name so word order stays free.
-                      const [before, after] = t("appShell.getStartedStep2").split("{models}");
-                      return (
-                        <>
-                          {before}
-                          <strong style={{ color: "var(--text)" }}>{t("appShell.models")}</strong>
-                          {after}
-                        </>
-                      );
-                    })()}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSidebarOpen(true);
-                      openAddProject(true);
-                    }}
-                    style={{ display: "flex", alignItems: "center", gap: 6, width: "fit-content", minHeight: 36, marginTop: 12, padding: "7px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 12, fontWeight: 600, boxShadow: "var(--shadow-card)" }}
-                    className="ui-focus-ring"
-                  >
-                    <Folder size={14} strokeWidth={1.8} aria-hidden="true" />
-                    {t("appShell.openWorkspaces")}
-                  </button>
+              <div className="chat-window-layout chat-window-phase-hero relative flex h-full flex-col overflow-hidden" data-chat-phase="hero">
+                <div className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", padding: "24px 16px" }}>
+                  <div style={{ width: "100%", maxWidth: 640, display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
+                    <div className="empty-session-intro" style={{ textAlign: "center" }}>
+                      <h1 className="display-serif">{t("appShell.newSessionTitle")}</h1>
+                      <p>{t("appShell.getStartedStep1")}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openAddProject(true, newSessionGroupKey)}
+                      className="new-session-empty-picker ui-focus-ring"
+                    >
+                      <Folder size={15} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{t("projects.add")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAddProject(true, newSessionGroupKey)}
+                      className="zero-workspace-composer-anchor ui-focus-ring"
+                    >
+                      <span>{t("appShell.pickWorkspaceToStart")}</span>
+                    </button>
                   </div>
                 </div>
               </div>
