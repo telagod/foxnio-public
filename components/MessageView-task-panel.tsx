@@ -1,11 +1,18 @@
 "use client";
 
+import { PanelRightOpen } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { SubagentStatusIcon } from "./SubagentStatusIcon";
 import { formatCost, formatDuration, formatTokens, shortModel } from "@/lib/subagent-format";
 import { isRecord } from "@/lib/type-guards";
 
 type TaskResultRowLike = Record<string, unknown>;
+
+export interface TaskSubagentPanelTarget {
+  id: string;
+  agent?: string;
+  task?: string;
+}
 
 function taskRowStatus(row: TaskResultRowLike): "started" | "completed" | "failed" | "aborted" {
   if (row.aborted === true) return "aborted";
@@ -24,11 +31,14 @@ function TaskResultStatusIcon({ status }: { status: "started" | "completed" | "f
 
 /**
  * Compact per-subagent summary rendered inside an expanded `task` tool call.
- * Feeds off the size-bounded task details allowlisted by the session reader
- * (lib/session-reader.ts stripToolResultDetails): settled results when
- * present, otherwise the mid-run progress snapshot.
  */
-export function TaskResultPanel({ details }: { details: unknown }) {
+export function TaskResultPanel({
+  details,
+  onOpenSubagentInPanel,
+}: {
+  details: unknown;
+  onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void;
+}) {
   const { t, tn } = useI18n();
   if (!isRecord(details)) return null;
   const results = (Array.isArray(details.results) ? details.results : []).filter(isRecord);
@@ -36,8 +46,6 @@ export function TaskResultPanel({ details }: { details: unknown }) {
   const asyncInfo = isRecord(details.async) ? details.async : null;
   if (results.length === 0 && progress.length === 0 && !asyncInfo) return null;
 
-  // Settled results win; otherwise the mid-run progress snapshot; a bare
-  // async marker (spawn recorded, no rows yet) still names the job.
   const rows = results.length > 0
     ? results
     : progress.length > 0
@@ -76,9 +84,11 @@ export function TaskResultPanel({ details }: { details: unknown }) {
         )}
       </div>
       {rows.map((row, index) => {
-        const id = typeof row.id === "string" ? row.id : `row-${index}`;
+        const rawId = typeof row.id === "string" && row.id ? row.id : null;
+        const id = rawId ?? `row-${index}`;
         const status = taskRowStatus(row);
         const task = typeof row.task === "string" && row.task ? row.task : (typeof row.assignment === "string" ? row.assignment : null);
+        const agent = typeof row.agent === "string" ? row.agent : "subagent";
         const rowTokens = formatTokens(typeof row.tokens === "number" ? row.tokens : undefined);
         const rowParts = [
           rowTokens ? t("chatWindow.tokensUnit", { count: rowTokens }) : null,
@@ -89,17 +99,17 @@ export function TaskResultPanel({ details }: { details: unknown }) {
         return (
           <div
             key={id}
-            aria-label={`${typeof row.id === "string" ? `${row.id} ` : ""}(${typeof row.agent === "string" ? row.agent : "subagent"}): ${t(`chatWindow.subagentState.${status}`)}${task ? ` — ${task}` : ""}`}
+            aria-label={`${rawId ? `${rawId} ` : ""}(${agent}): ${t(`chatWindow.subagentState.${status}`)}${task ? ` — ${task}` : ""}`}
             style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: 11.5 }}
           >
             <TaskResultStatusIcon status={status} />
-            {typeof row.id === "string" && (
-              <span title={row.id} style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 10.5, color: "var(--accent)", minWidth: 0, maxWidth: "min(200px, 40%)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {row.id}
+            {rawId && (
+              <span title={rawId} style={{ fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 10.5, color: "var(--accent)", minWidth: 0, maxWidth: "min(200px, 40%)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {rawId}
               </span>
             )}
             <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)", flexShrink: 0 }}>
-              {typeof row.agent === "string" ? row.agent : "subagent"}
+              {agent}
             </span>
             <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, color: "var(--text)" }}>
               {task ?? ""}
@@ -108,6 +118,34 @@ export function TaskResultPanel({ details }: { details: unknown }) {
               <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)" }}>
                 {rowParts.join(" · ")}
               </span>
+            )}
+            {rawId && onOpenSubagentInPanel && (
+              <button
+                type="button"
+                className="ui-focus-ring"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSubagentInPanel({ id: rawId, agent, task: task ?? undefined });
+                }}
+                aria-label={t("subagentTranscript.openInRightPanel")}
+                title={t("subagentTranscript.openInRightPanel")}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: 22,
+                  height: 22,
+                  padding: 0,
+                  border: "1px solid var(--border)",
+                  borderRadius: "var(--radius-control)",
+                  background: "var(--bg)",
+                  color: "var(--text-dim)",
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <PanelRightOpen size={11} strokeWidth={1.9} aria-hidden="true" />
+              </button>
             )}
           </div>
         );

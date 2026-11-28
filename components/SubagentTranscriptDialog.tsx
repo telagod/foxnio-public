@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { PanelRightOpen } from "lucide-react";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { useI18n } from "@/lib/i18n";
 import { formatCost, formatDuration, formatTokens, fullModel, modelEffort } from "@/lib/subagent-format";
@@ -203,12 +204,13 @@ export function CompletionBlock({ completion, truncated, sourceSessionId }: { co
   );
 }
 
-export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersion, events, onClose }: {
+export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersion, events, onClose, onOpenInRightPanel }: {
   subagent: SubagentInfo | null;
   sessionId: string | null;
   transcriptVersion: number;
   events?: SubagentActivityEvent[];
   onClose: () => void;
+  onOpenInRightPanel?: (subagent: SubagentInfo) => void;
 }) {
   const { t } = useI18n();
   const [detail, setDetail] = useState<SubagentSnapshotLike | null>(null);
@@ -420,6 +422,35 @@ export function SubagentTranscriptDialog({ subagent, sessionId, transcriptVersio
                   </div>
                 )}
               </div>
+              {onOpenInRightPanel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenInRightPanel(subagent);
+                    onClose();
+                  }}
+                  title={t("subagentTranscript.openInRightPanel")}
+                  aria-label={t("subagentTranscript.openInRightPanel")}
+                  className="ui-focus-ring"
+                  style={{
+                    flexShrink: 0,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    background: "var(--bg-subtle)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "var(--radius-control)",
+                    color: "var(--text-muted)",
+                    cursor: "pointer",
+                    fontSize: 11.5,
+                    fontWeight: 500,
+                    padding: "4px 8px",
+                  }}
+                >
+                  <PanelRightOpen size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{t("subagentTranscript.openInRightPanel")}</span>
+                </button>
+              )}
               <DialogClose
                 style={{ flexShrink: 0, background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", fontSize: 18, lineHeight: 1, padding: "2px 6px" }}
                 aria-label={t("subagentTranscript.close")}

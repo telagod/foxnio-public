@@ -493,6 +493,7 @@ function resetWorld() {
   world.agents.clear();
   world.subagentSnapshots.clear();
   sessionStorage.clear();
+  localStorage.removeItem("omp-web:right-panel-sessions:v1");
   world.streams.clear();
   world.live.clear();
   world.views.clear();
@@ -6842,6 +6843,8 @@ test("a selected remote session can browse its owner files without reading a sam
   await settle();
   await until(() => view.queryByRole("button", { name: translate("appShell.showFilePanel") }), "the restored remote session's panel control appears");
   await act(async () => { fireEvent.click(view.getByRole("button", { name: translate("appShell.showFilePanel") })); await sleep(60); });
+  await until(() => view.queryByRole("button", { name: new RegExp(translate("rightPanel.quickExplorer")) }), "the empty quick-action landing page renders");
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: new RegExp(translate("rightPanel.quickExplorer")) })); await sleep(60); });
   await until(() => view.queryByText("owner-only.txt"), "the remote owner's directory renders");
   assert.equal(view.queryByText("central-decoy.txt"), null);
   await act(async () => { fireEvent.click(view.getByText("owner-only.txt")); await sleep(60); });
@@ -6850,7 +6853,7 @@ test("a selected remote session can browse its owner files without reading a sam
   view.unmount();
 });
 
-test("equal-path file tabs retain their originating session when the selected owner changes", async (t) => {
+test("equal-path file tabs isolate per session and retain their originating owner across confirmed cross-session opens", async (t) => {
   resetWorld();
   servePooledWorkspace();
   window.history.replaceState(null, "", "?session=worker-one");
@@ -6865,18 +6868,32 @@ test("equal-path file tabs retain their originating session when the selected ow
     await sleep(60);
   });
   await until(() => view.queryByText("FIRST OWNER CONTENT"), "the first owner file opens");
+
+  // Switching to worker-two isolates its right panel from worker-one's open tabs
   await act(async () => { fireEvent.click(within(view.container.querySelector("#workspace-sidebar")).getByText("Worker two conversation")); await sleep(60); });
+  assert.equal(view.queryAllByRole("tab", { name: /report\.txt/ }).length, 0);
+
   await act(async () => {
     stream.emit({ type: "host_tool_call", id: "second-open", sessionId: "worker-two", hostId: "h2", cwd: "/shared", toolName: "open_file", arguments: { path: "/shared/report.txt" } });
     await sleep(60);
   });
   await until(() => view.queryByText("SECOND OWNER CONTENT"), "the equal path opens on the second owner");
+
+  // Confirmed cross-session open from worker-one while viewing worker-two retains originating owner separately
+  await act(async () => {
+    stream.emit({ type: "host_tool_call", id: "cross-open", sessionId: "worker-one", hostId: "h1", cwd: "/shared", toolName: "open_file", arguments: { path: "/shared/report.txt" } });
+    await sleep(60);
+  });
+  await until(() => view.queryByRole("button", { name: translate("appShell.openUrlConfirm") }), "cross-session confirmation renders");
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: translate("appShell.openUrlConfirm") })); await sleep(60); });
+
   const tabs = view.getAllByRole("tab", { name: /report\.txt/ });
   assert.equal(tabs.length, 2, "equal physical paths on different owners are different tabs");
-  await act(async () => { fireEvent.click(tabs[0]); await sleep(30); });
   const visibleFirst = view.queryAllByText("FIRST OWNER CONTENT").some((element) => !element.closest('[style*="display: none"]'));
-  assert.equal(visibleFirst, true, "returning to the first tab still displays its original owner");
+  assert.equal(visibleFirst, true, "the retained foreign tab displays its original owner");
   assert.equal(view.queryByText("CENTRAL DECOY CONTENT"), null);
+  await act(async () => { fireEvent.click(tabs[0]); await sleep(30); });
+  assert.equal(view.queryAllByText("SECOND OWNER CONTENT").some((element) => !element.closest('[style*="display: none"]')), true);
   view.unmount();
 });
 
@@ -6896,6 +6913,7 @@ test("a retained foreign-source tab cannot mention its path into the selected wo
     await sleep(60);
   });
   await until(() => view.queryByText("FIRST OWNER CONTENT"), "the first owner's file opens");
+
   await act(async () => { fireEvent.click(within(view.container.querySelector("#workspace-sidebar")).getByText("Worker two conversation")); await sleep(60); });
   await act(async () => {
     fireEvent.change(view.getByRole("textbox"), { target: { value: "Worker two draft" } });
@@ -6903,14 +6921,24 @@ test("a retained foreign-source tab cannot mention its path into the selected wo
     await sleep(60);
   });
   await until(() => view.queryByText("SECOND OWNER CONTENT"), "the selected worker's equal-path file opens separately");
+
+  // Accept a cross-session file open from worker-one while viewing worker-two
+  await act(async () => {
+    stream.emit({ type: "host_tool_call", id: "mention-cross-open", sessionId: "worker-one", hostId: "h1", cwd: "/shared", toolName: "open_file", arguments: { path: "/shared/report.txt" } });
+    await sleep(60);
+  });
+  await until(() => view.queryByRole("button", { name: translate("appShell.openUrlConfirm") }), "cross-session confirmation renders");
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: translate("appShell.openUrlConfirm") })); await sleep(60); });
+
   const tabs = view.getAllByRole("tab", { name: /report\.txt/ });
   assert.equal(tabs.length, 2);
-  await act(async () => { fireEvent.click(tabs[0]); await sleep(30); });
   assert.equal(view.queryAllByText("FIRST OWNER CONTENT").some((element) => !element.closest('[style*="display: none"]')), true);
   const foreignMention = view.queryByRole("button", { name: translate("appShell.mentionFileInChat") });
   if (foreignMention) await act(async () => { fireEvent.click(foreignMention); });
   assert.equal(view.getByRole("textbox").value, "Worker two draft", "a source-relative path must not be inserted into another worker's composer");
   assert.equal(foreignMention === null || foreignMention.disabled, true, "the foreign-source action is unavailable");
+
+  // Returning to worker-one restores worker-one's own right panel tab with active mention enabled
   await act(async () => { fireEvent.click(within(view.container.querySelector("#workspace-sidebar")).getByText("Worker one conversation")); await sleep(60); });
   const sourceMention = view.getByRole("button", { name: translate("appShell.mentionFileInChat") });
   assert.equal(sourceMention.disabled, false, "returning to the source session restores the action");

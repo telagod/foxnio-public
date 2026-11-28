@@ -1,6 +1,12 @@
 import type { Link, Nodes, Root } from "mdast";
 import { normalizeFilePathSlashes } from "./file-paths";
 
+export interface LocalFileTarget {
+  filePath: string;
+  startLine?: number;
+  endLine?: number;
+}
+
 function safeDecode(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -9,8 +15,32 @@ function safeDecode(value: string): string {
   }
 }
 
-function stripLineSuffix(filePath: string): string {
-  return filePath.replace(/:\d+(?::\d+)?$/, "");
+/** Extract trailing `:line`, `:line:col`, or `:start-end` without mangling a Windows drive letter (`C:\...`). */
+export function extractLineRangeSuffix(filePath: string): { path: string; startLine?: number; endLine?: number } {
+  const hashMatch = filePath.match(/#L(\d+)(?:-L?(\d+))?$/i);
+  if (hashMatch) {
+    const startLine = Number(hashMatch[1]);
+    const endLine = hashMatch[2] ? Number(hashMatch[2]) : undefined;
+    return {
+      path: filePath.slice(0, hashMatch.index),
+      startLine: Number.isFinite(startLine) && startLine > 0 ? startLine : undefined,
+      endLine: endLine && Number.isFinite(endLine) && endLine >= startLine ? endLine : undefined,
+    };
+  }
+
+  const colonMatch = filePath.match(/:(\d+)(?:-(\d+)|:(\d+))?$/);
+  if (colonMatch && colonMatch.index !== undefined && colonMatch.index > 0) {
+    const prefix = filePath.slice(0, colonMatch.index);
+    const startLine = Number(colonMatch[1]);
+    const endLine = colonMatch[2] ? Number(colonMatch[2]) : undefined;
+    return {
+      path: prefix,
+      startLine: Number.isFinite(startLine) && startLine > 0 ? startLine : undefined,
+      endLine: endLine && Number.isFinite(endLine) && endLine >= startLine ? endLine : undefined,
+    };
+  }
+
+  return { path: filePath };
 }
 
 export function normalizeLocalPath(filePath: string): string {
@@ -52,7 +82,7 @@ function looksLikeRelativeFileHref(href: string): boolean {
   if (href.startsWith("#") || href.startsWith("?")) return false;
   if (href.startsWith("./") || href.startsWith("../")) return true;
   if (href.includes("/")) return true;
-  return /(^|\/)\.?[^/]+\.[^/.]+$/.test(href);
+  return /(^|\/)\.?[^/]+\.[^/.]+(?::\d+(?:-\d+|:\d+)?)?$/.test(href);
 }
 
 function fileUrlToPath(href: string): string | null {
@@ -70,21 +100,26 @@ function fileUrlToPath(href: string): string | null {
   }
 }
 
-export function resolveLocalFileHref(
+export function resolveLocalFileTarget(
   href: string | undefined,
   baseDir?: string,
   relativeRoot = baseDir,
-): string | null {
+): LocalFileTarget | null {
   if (!href) return null;
 
-  const cleanHref = href.split("#", 1)[0].split("?", 1)[0].trim();
+  const rawTrimmed = href.trim();
+  const fragmentExtracted = extractLineRangeSuffix(rawTrimmed);
+  const withoutHash = fragmentExtracted.path.split("#", 1)[0];
+  const cleanHref = withoutHash.split("?", 1)[0].trim();
   if (!cleanHref) return null;
 
-  let candidate: string | null = null;
-  let candidateKind: "absolute" | "relative" | null = null;
   const decodedHref = safeDecode(cleanHref);
-  const isBackslashUncPath = decodedHref.startsWith("\\\\");
-  const normalizedHref = normalizeFilePathSlashes(decodedHref);
+  const colonExtracted = extractLineRangeSuffix(decodedHref);
+  const startLine = fragmentExtracted.startLine ?? colonExtracted.startLine;
+  const endLine = fragmentExtracted.endLine ?? colonExtracted.endLine;
+
+  const isBackslashUncPath = colonExtracted.path.startsWith("\\\\");
+  const normalizedHref = normalizeFilePathSlashes(colonExtracted.path);
   const lowerHref = normalizedHref.toLowerCase();
 
   if (lowerHref.startsWith("/api/")) return null;
@@ -92,6 +127,9 @@ export function resolveLocalFileHref(
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(normalizedHref) && !lowerHref.startsWith("file:") && !/^[a-zA-Z]:\//.test(normalizedHref)) {
     return null;
   }
+
+  let candidate: string | null = null;
+  let candidateKind: "absolute" | "relative" | null = null;
 
   if (lowerHref.startsWith("file:")) {
     candidate = fileUrlToPath(normalizedHref);
@@ -113,23 +151,35 @@ export function resolveLocalFileHref(
 
   if (!candidate) return null;
 
-  const filePath = stripLineSuffix(normalizeLocalPath(candidate));
+  const filePath = extractLineRangeSuffix(normalizeLocalPath(candidate)).path;
   if (candidateKind === "relative" && relativeRoot && !isPathInside(filePath, relativeRoot)) return null;
   // `~/../x` normalizes out of the home dir; it no longer names a home path.
   if (normalizedHref.startsWith("~/") && !filePath.startsWith("~/")) return null;
-  return filePath;
+
+  return {
+    filePath,
+    ...(startLine !== undefined ? { startLine } : {}),
+    ...(endLine !== undefined ? { endLine } : {}),
+  };
+}
+
+export function resolveLocalFileHref(
+  href: string | undefined,
+  baseDir?: string,
+  relativeRoot = baseDir,
+): string | null {
+  return resolveLocalFileTarget(href, baseDir, relativeRoot)?.filePath ?? null;
 }
 
 const PATH_SEGMENT = String.raw`[\w.@+~\[\]-]+`;
 /**
- * Inline code that is exactly one local path, with an optional `:line[:col]`.
+ * Inline code that is exactly one local path, with an optional `:line[:col]` or `:start-end`.
  * Conservative on purpose — anything with spaces, quotes, parens, `?`, `#` or
  * a scheme stays code:
  * - POSIX absolute with 2+ segments (`/var/tmp/x.png`; `/compact` stays a command)
  * - `~/` home paths and `C:\` / `C:/` drive paths
  * - relative paths with a directory AND a letter-led extension (`src/a.ts`,
  *   `./b.md`; `a/b`, `foo.bar`, `x/2.5` stay code)
- * ponytail: `a/b.length` still reads as a path; clicking it shows "not found".
  */
 const INLINE_CODE_PATH_RE = new RegExp(
   "^(?:"
@@ -137,13 +187,13 @@ const INLINE_CODE_PATH_RE = new RegExp(
     + `|~/${PATH_SEGMENT}(?:/${PATH_SEGMENT})*`
     + String.raw`|[A-Za-z]:[\\/]${PATH_SEGMENT}(?:[\\/]${PATH_SEGMENT})*`
     + `|(?:${PATH_SEGMENT}/)+[\\w.@+~\\[\\]-]*\\.[A-Za-z][A-Za-z0-9]*`
-    + String.raw`)(?::\d+(?::\d+)?)?$`,
+    + String.raw`)(?::\d+(?:-\d+|:\d+)?)?$`,
 );
 
 /**
  * Remark plugin: inline code holding exactly one local file path becomes a
  * link, which MarkdownBody's `a` renderer opens in the file panel through the
- * same `resolveLocalFileHref` call. Code already inside a link stays as is.
+ * same `resolveLocalFileTarget` call. Code already inside a link stays as is.
  */
 export function remarkInlineCodeFileLinks({ cwd }: { cwd?: string } = {}) {
   const linkInlineCode = (node: Nodes): void => {

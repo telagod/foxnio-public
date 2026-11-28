@@ -1,6 +1,18 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import {
   createSyntaxElement as renderSyntaxNode,
@@ -12,8 +24,14 @@ import {
   vscDarkPlus,
 } from "@/lib/syntax-highlight";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
-import { AtSign, Download, WrapText } from "lucide-react";
+import { AtSign, Download, FolderTree, Maximize, Minus, Plus, WrapText } from "lucide-react";
 import { useTheme } from "@/hooks/useTheme";
+import { parseDelimitedTable } from "@/lib/csv-preview";
+import {
+  COMPANION_TREE_DEFAULT_WIDTH,
+  resolveCompanionTreeTier,
+} from "@/lib/companion-tree";
+import { CompanionFileTree } from "./CompanionFileTree";
 import {
   DOCX_PREVIEW_MAX_BYTES,
   getFileExt,
@@ -24,24 +42,40 @@ import {
 import { getFileApiUrl, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { openEventStream } from "@/lib/event-stream";
 import { translate, useI18n } from "@/lib/i18n";
-import { resolveLocalFileHref } from "@/lib/file-links";
+import { resolveLocalFileTarget } from "@/lib/file-links";
 import { normalizeDisplayMath, useMarkdownPlugins } from "@/lib/markdown";
 import { markdownCodeRenderer } from "./MarkdownCode";
 import { ThemedSelect, Tooltip } from "./ui/primitives";
 import { parseUnifiedPatch } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
+import type { FileRendererMode, LineRangeTarget } from "@/lib/right-panel-state";
 import { parseFrontmatter } from "@/lib/frontmatter";
 import { FrontmatterCard } from "./FrontmatterCard";
 
-interface Props {
+export interface FileOpenOptions {
+  startLine?: number;
+  endLine?: number;
+}
+
+export interface FileViewerProps {
   filePath: string;
   hostId: string;
   cwd?: string;
   sourceSessionId?: string | null;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
   gitRefreshKey?: number;
   active?: boolean;
+  lineTarget?: LineRangeTarget | null;
+  initialRendererMode?: FileRendererMode;
+  initialWrapLines?: boolean;
+  initialScrollTop?: number;
+  onViewerPrefsChange?: (patch: { rendererMode?: FileRendererMode; wrapLines?: boolean; scrollTop?: number }) => void;
+  companionTreeOpen?: boolean;
+  companionTreeWidth?: number;
+  onCompanionTreeOpenChange?: (open: boolean) => void;
+  onCompanionTreeWidthChange?: (width: number) => void;
+  isMobile?: boolean;
 }
 
 interface FileData {
@@ -50,14 +84,17 @@ interface FileData {
   size: number;
 }
 
-type DisplayMode = "source" | "preview" | "diff";
+type DisplayMode = FileRendererMode;
 
 /** A web or other scheme URL (`https:`, `mailto:`, protocol-relative `//host`), as opposed to a local path. */
 const EXTERNAL_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
-const DISPLAY_MODE_LABEL_KEYS: Record<DisplayMode, string> = {
+const RENDERER_MODE_LABEL_KEYS: Record<DisplayMode, string> = {
   source: "fileViewer.modeSource",
   preview: "fileViewer.modePreview",
+  "preview-safe": "fileViewer.modeSafePreview",
+  "preview-sandbox": "fileViewer.modeSandboxPreview",
+  table: "fileViewer.modeTable",
   diff: "fileViewer.modeDiff",
 };
 
@@ -85,8 +122,15 @@ const FILE_LINE_NUMBER_STYLE: CSSProperties = {
   verticalAlign: "top",
 };
 
+interface HighlightedLinesState {
+  startLine: number;
+  endLine: number;
+  phase: "hold" | "fade";
+}
+
 type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0] & {
   wrapLines: boolean;
+  highlightedLines?: HighlightedLinesState | null;
 };
 
 interface SelectedLineRange {
@@ -96,7 +140,7 @@ interface SelectedLineRange {
 
 function closestSourceLine(node: Node): HTMLElement | null {
   const element = node.nodeType === Node.ELEMENT_NODE
-    ? node as Element
+    ? (node as Element)
     : node.parentElement;
   return element?.closest<HTMLElement>(".file-source-line[data-line-number]") ?? null;
 }
@@ -116,9 +160,6 @@ function getSelectedSourceLineRange(root: HTMLElement, selection: Selection | nu
   if (!Number.isInteger(startLine) || !Number.isInteger(endLine)) return null;
 
   if (startLine < endLine) {
-    // Browser ranges can start at the end of the preceding line or end at the
-    // start of the following line. Exclude either boundary line when none of
-    // its source text is actually selected.
     const startContent = startElement.querySelector<HTMLElement>(".file-source-line-content");
     if (startContent?.contains(range.startContainer)) {
       const selectedSuffix = document.createRange();
@@ -152,19 +193,31 @@ function getSelectedSourceLineRange(root: HTMLElement, selection: Selection | nu
   return { startLine, endLine };
 }
 
-function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: SourceCodeRendererProps) {
+function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines, highlightedLines }: SourceCodeRendererProps) {
   return rows.map((row, lineIndex) => {
+    const lineNumber = lineIndex + 1;
     const children = row.children ?? [];
     const firstChildClasses = children[0]?.properties?.className;
     const hasLineNumber = Array.isArray(firstChildClasses)
       && firstChildClasses.includes("react-syntax-highlighter-line-number");
     const lineNumberNode = hasLineNumber ? children[0] : null;
     const contentNodes = hasLineNumber ? children.slice(1) : children;
+    const isHighlighted =
+      highlightedLines !== null &&
+      highlightedLines !== undefined &&
+      lineNumber >= highlightedLines.startLine &&
+      lineNumber <= highlightedLines.endLine;
+    const highlightClass = isHighlighted
+      ? highlightedLines.phase === "hold"
+        ? " is-line-jump-hold"
+        : " is-line-jump-fade"
+      : "";
 
     return (
       <span
-        className="file-source-line"
-        data-line-number={lineIndex + 1}
+        className={`file-source-line${highlightClass}`}
+        data-line-number={lineNumber}
+        data-line-highlighted={isHighlighted ? highlightedLines.phase : undefined}
         key={`source-line-${lineIndex}`}
         style={{ display: "flex", minWidth: "100%" }}
       >
@@ -194,7 +247,6 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
     );
   });
 }
-
 
 interface FileWatchHandlers {
   onConnected(): void;
@@ -303,7 +355,6 @@ export function DiffView({ patch }: { patch: string }) {
     );
   }
 
-  // Render with context: show 3 lines around each change, collapse the rest
   const CONTEXT = 3;
   const changed = new Set(diff.flatMap((l, i) => (l.type !== "unchanged" ? [i] : [])));
   const visible = new Set<number>();
@@ -344,7 +395,7 @@ export function DiffView({ patch }: { patch: string }) {
     >
       {segments.map((seg, si) => {
         if (seg.hidden) {
-          const result = (
+          return (
             <div
               key={si}
               style={{
@@ -359,7 +410,6 @@ export function DiffView({ patch }: { patch: string }) {
               {tn("fileViewer.unchangedLines", seg.count)}
             </div>
           );
-          return result;
         }
         const lines = seg.lines.map((line, li) => {
           const bg =
@@ -388,9 +438,7 @@ export function DiffView({ patch }: { patch: string }) {
                   : "3px solid transparent",
               }}
             >
-              <span
-                style={FILE_LINE_NUMBER_STYLE}
-              >
+              <span style={FILE_LINE_NUMBER_STYLE}>
                 {line.type === "removed" ? line.oldLineNo : line.newLineNo}
               </span>
               <span
@@ -425,13 +473,233 @@ export function DiffView({ patch }: { patch: string }) {
   );
 }
 
-function ImageViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: Props) {
+/** Shared shell measuring container width for the 3-tier companion file tree + Mod+P shortcut. */
+function useCompanionTreeShell({
+  cwd,
+  active,
+  companionTreeOpen,
+  onCompanionTreeOpenChange,
+  onOpenFile,
+  isMobile,
+}: {
+  cwd?: string;
+  active: boolean;
+  companionTreeOpen?: boolean;
+  onCompanionTreeOpenChange?: (open: boolean) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
+  isMobile?: boolean;
+}) {
+  const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null);
+  const treeToggleRef = useRef<HTMLButtonElement>(null);
+  const [shellWidth, setShellWidth] = useState(640);
+  const [focusSearchNonce, setFocusSearchNonce] = useState(0);
+  const prevWidthRef = useRef(640);
+
+  const canUseCompanionTree = Boolean(cwd && onOpenFile && onCompanionTreeOpenChange);
+  const tier = resolveCompanionTreeTier(shellWidth, Boolean(isMobile));
+
+  useLayoutEffect(() => {
+    if (!shellEl) return;
+    const measure = () => {
+      const rectWidth = Math.round(shellEl.getBoundingClientRect().width || shellEl.clientWidth || 0);
+      if (rectWidth > 0) {
+        prevWidthRef.current = rectWidth;
+        setShellWidth(rectWidth);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect?.width ?? 0);
+      if (width > 0) {
+        prevWidthRef.current = width;
+        setShellWidth(width);
+      }
+    });
+    observer.observe(shellEl);
+    return () => observer.disconnect();
+  }, [shellEl]);
+
+  useEffect(() => {
+    if (!active || !canUseCompanionTree) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        event.stopPropagation();
+        onCompanionTreeOpenChange?.(true);
+        setFocusSearchNonce((n) => n + 1);
+      } else if (event.key === "Escape" && companionTreeOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        onCompanionTreeOpenChange?.(false);
+        requestAnimationFrame(() => treeToggleRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, canUseCompanionTree, companionTreeOpen, onCompanionTreeOpenChange]);
+
+  const closeCompanionTree = useCallback(
+    (restoreFocus = false) => {
+      onCompanionTreeOpenChange?.(false);
+      if (restoreFocus) {
+        requestAnimationFrame(() => treeToggleRef.current?.focus());
+      }
+    },
+    [onCompanionTreeOpenChange],
+  );
+
+  return {
+    shellRef: setShellEl,
+    treeToggleRef,
+    shellWidth,
+    tier,
+    canUseCompanionTree,
+    focusSearchNonce,
+    closeCompanionTree,
+  };
+}
+
+function CompanionTreeToggleButton({
+  buttonRef,
+  open,
+  onToggle,
+}: {
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  const label = t("fileViewer.toggleCompanionTree");
+  return (
+    <Tooltip content={label}>
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={onToggle}
+        aria-pressed={open}
+        aria-label={label}
+        className="file-viewer-icon-button ui-focus-ring"
+        style={{
+          background: open ? "var(--bg-selected)" : "transparent",
+          color: open ? "var(--text)" : "var(--text-muted)",
+          borderRadius: "var(--radius-control)",
+          transition: `background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm)`,
+        }}
+      >
+        <FolderTree size={14} strokeWidth={2} aria-hidden="true" />
+      </button>
+    </Tooltip>
+  );
+}
+
+function CompanionBodyRow({
+  children,
+  canShowTree,
+  treeOpen,
+  cwd,
+  hostId,
+  sourceSessionId,
+  filePath,
+  tier,
+  treeWidth,
+  panelWidth,
+  onWidthChange,
+  onSelectFile,
+  onCloseTree,
+  focusSearchNonce,
+  refreshKey,
+}: {
+  children: ReactNode;
+  canShowTree: boolean;
+  treeOpen: boolean;
+  cwd?: string;
+  hostId: string;
+  sourceSessionId?: string | null;
+  filePath: string;
+  tier: "split" | "overlay" | "full";
+  treeWidth?: number;
+  panelWidth: number;
+  onWidthChange?: (width: number) => void;
+  onSelectFile?: (filePath: string) => void;
+  onCloseTree: (restoreFocus?: boolean) => void;
+  focusSearchNonce: number;
+  refreshKey?: number;
+}) {
+  const hideMainForFullTree = canShowTree && treeOpen && tier === "full";
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: "flex", position: "relative", overflow: "hidden" }}>
+      <div
+        aria-hidden={hideMainForFullTree || undefined}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          display: hideMainForFullTree ? "none" : "flex",
+          flexDirection: "column",
+        }}
+      >
+        {children}
+      </div>
+      {canShowTree && treeOpen && cwd && onSelectFile && (
+        <CompanionFileTree
+          cwd={cwd}
+          hostId={hostId}
+          sourceSessionId={sourceSessionId}
+          activeFilePath={filePath}
+          tier={tier}
+          width={treeWidth ?? COMPANION_TREE_DEFAULT_WIDTH}
+          panelWidth={panelWidth}
+          onWidthChange={onWidthChange}
+          onSelectFile={(selectedPath) => onSelectFile(selectedPath)}
+          onClose={onCloseTree}
+          focusSearchNonce={focusSearchNonce}
+          refreshKey={refreshKey}
+        />
+      )}
+    </div>
+  );
+}
+
+function clampZoom(next: number): number {
+  return Math.min(4, Math.max(0.25, Math.round(next * 100) / 100));
+}
+
+function ImageViewer({
+  filePath,
+  hostId,
+  cwd,
+  sourceSessionId,
+  onOpenFile,
+  active = true,
+  companionTreeOpen = false,
+  companionTreeWidth,
+  onCompanionTreeOpenChange,
+  onCompanionTreeWidthChange,
+  gitRefreshKey,
+  isMobile,
+}: FileViewerProps) {
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");
+  const [zoom, setZoom] = useState(1);
+  const [panDragging, setPanDragging] = useState(false);
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const dragOriginRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null);
+
+  const treeShell = useCompanionTreeShell({
+    cwd,
+    active,
+    companionTreeOpen,
+    onCompanionTreeOpenChange,
+    onOpenFile,
+    isMobile,
+  });
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
   const retry = useCallback(() => {
@@ -449,6 +717,8 @@ function ImageViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: 
     setNaturalSize(null);
     setError(null);
     setWatching(false);
+    setZoomMode("fit");
+    setZoom(1);
 
     return watchFile(filePath, hostId, sourceSessionId, {
       onConnected: () => setWatching(true),
@@ -460,12 +730,89 @@ function ImageViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: 
     });
   }, [active, filePath, hostId, sourceSessionId]);
 
-  const src = getFileApiUrl(filePath, "read", hostId, sourceSessionId, bust ? { v: bust } : undefined);
+  const stepZoom = useCallback((delta: number) => {
+    setZoomMode("manual");
+    setZoom((prev) => clampZoom(prev + delta));
+  }, []);
 
+  const resetZoom100 = useCallback(() => {
+    setZoomMode("manual");
+    setZoom(1);
+  }, []);
+
+  const setFitZoom = useCallback(() => {
+    setZoomMode("fit");
+    setZoom(1);
+  }, []);
+
+  const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    setZoomMode("manual");
+    setZoom((prev) => clampZoom(event.deltaY < 0 ? prev * 1.15 : prev / 1.15));
+  }, []);
+
+  const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (zoomMode !== "manual" || event.button !== 0) return;
+    if ((event.target as Element)?.closest(".file-viewer-image-controls")) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    dragOriginRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      scrollLeft: vp.scrollLeft,
+      scrollTop: vp.scrollTop,
+    };
+    setPanDragging(true);
+  }, [zoomMode]);
+
+  const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    const vp = viewportRef.current;
+    if (!origin || !vp) return;
+    vp.scrollLeft = origin.scrollLeft - (event.clientX - origin.x);
+    vp.scrollTop = origin.scrollTop - (event.clientY - origin.y);
+  }, []);
+
+  const stopPanDrag = useCallback(() => {
+    dragOriginRef.current = null;
+    setPanDragging(false);
+  }, []);
+
+  const src = getFileApiUrl(filePath, "read", hostId, sourceSessionId, bust ? { v: bust } : undefined);
   const formatSizeStr = size != null ? formatSize(size) : null;
+  const zoomPercent = Math.round(zoom * 100);
+
+  const imageStyle: CSSProperties =
+    zoomMode === "fit"
+      ? {
+          maxWidth: "100%",
+          maxHeight: "100%",
+          objectFit: "contain",
+          boxShadow: "var(--shadow-pop)",
+          userSelect: "none",
+        }
+      : naturalSize && naturalSize.w > 0 && naturalSize.h > 0
+        ? {
+            width: Math.round(naturalSize.w * zoom),
+            height: Math.round(naturalSize.h * zoom),
+            maxWidth: "none",
+            maxHeight: "none",
+            objectFit: "contain",
+            boxShadow: "var(--shadow-pop)",
+            userSelect: "none",
+          }
+        : {
+            maxWidth: "none",
+            maxHeight: "none",
+            transform: `scale(${zoom})`,
+            transformOrigin: "center center",
+            boxShadow: "var(--shadow-pop)",
+            userSelect: "none",
+          };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div ref={treeShell.shellRef} className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
         style={{
           display: "flex",
@@ -479,7 +826,7 @@ function ImageViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: 
           flexShrink: 0,
         }}
       >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
+        <span style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
           {getRelativeFilePath(filePath, cwd)}
         </span>
         <span style={{ marginLeft: "auto" }}>{ext || t("fileViewer.imageType")}</span>
@@ -502,45 +849,124 @@ function ImageViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: 
           {watching ? t("fileViewer.live") : t("fileViewer.static")}
         </span>
         <DownloadLink hostId={hostId} filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
-      <div
-        style={{
-          flex: 1,
-          overflow: "auto",
-          background: "var(--bg-panel)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-          backgroundImage:
-            "linear-gradient(45deg, var(--bg) 25%, transparent 25%), linear-gradient(-45deg, var(--bg) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--bg) 75%), linear-gradient(-45deg, transparent 75%, var(--bg) 75%)",
-          backgroundSize: "16px 16px",
-          backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
-        }}
-      >
-        {error ? (
-          <div role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, color: "var(--status-error)", fontSize: 13, textAlign: "center" }}>
-            <div>{error}</div>
-            <button type="button" className="load-retry-button" onClick={retry} style={{ minHeight: 32, padding: "5px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{t("chatWindow.retry")}</button>
-          </div>
-        ) : (
-          <img
-            src={src}
-            alt={filePath}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-            }}
-            onError={() => setError(t("fileViewer.imageLoadFailed"))}
-            style={{
-              maxWidth: "100%",
-              maxHeight: "100%",
-              objectFit: "contain",
-              boxShadow: "var(--shadow-pop)",
-            }}
+        {treeShell.canUseCompanionTree && (
+          <CompanionTreeToggleButton
+            buttonRef={treeShell.treeToggleRef}
+            open={Boolean(companionTreeOpen)}
+            onToggle={() => onCompanionTreeOpenChange?.(!companionTreeOpen)}
           />
         )}
       </div>
+      <CompanionBodyRow
+        canShowTree={treeShell.canUseCompanionTree}
+        treeOpen={Boolean(companionTreeOpen)}
+        cwd={cwd}
+        hostId={hostId}
+        sourceSessionId={sourceSessionId}
+        filePath={filePath}
+        tier={treeShell.tier}
+        treeWidth={companionTreeWidth}
+        panelWidth={treeShell.shellWidth}
+        onWidthChange={onCompanionTreeWidthChange}
+        onSelectFile={onOpenFile ? (nextPath) => onOpenFile(nextPath) : undefined}
+        onCloseTree={treeShell.closeCompanionTree}
+        focusSearchNonce={treeShell.focusSearchNonce}
+        refreshKey={gitRefreshKey}
+      >
+        <div className="file-viewer-image-stage" style={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <div
+            ref={viewportRef}
+            onWheel={handleWheel}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={stopPanDrag}
+            onPointerCancel={stopPanDrag}
+            onPointerLeave={stopPanDrag}
+            style={{
+              flex: 1,
+              overflow: "auto",
+              background: "var(--bg-panel)",
+              display: "flex",
+              alignItems: zoomMode === "manual" ? "flex-start" : "center",
+              justifyContent: zoomMode === "manual" ? "flex-start" : "center",
+              padding: 16,
+              cursor: zoomMode === "manual" ? (panDragging ? "grabbing" : "grab") : "default",
+              backgroundImage:
+                "linear-gradient(45deg, var(--bg) 25%, transparent 25%), linear-gradient(-45deg, var(--bg) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--bg) 75%), linear-gradient(-45deg, transparent 75%, var(--bg) 75%)",
+              backgroundSize: "16px 16px",
+              backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+            }}
+          >
+            {error ? (
+              <div role="alert" style={{ margin: "auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, color: "var(--status-error)", fontSize: 13, textAlign: "center" }}>
+                <div>{error}</div>
+                <button type="button" className="load-retry-button" onClick={retry} style={{ minHeight: 32, padding: "5px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{t("chatWindow.retry")}</button>
+              </div>
+            ) : (
+              <img
+                src={src}
+                alt={filePath}
+                draggable={false}
+                data-zoom-mode={zoomMode}
+                data-zoom-level={String(zoom)}
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                }}
+                onError={() => setError(t("fileViewer.imageLoadFailed"))}
+                style={imageStyle}
+              />
+            )}
+          </div>
+          {!error && (
+            <div
+              role="group"
+              aria-label={t("fileViewer.imageZoomControls")}
+              className="file-viewer-image-controls"
+            >
+              <button
+                type="button"
+                onClick={() => stepZoom(-0.25)}
+                disabled={zoomMode === "manual" && zoom <= 0.25}
+                aria-label={t("fileViewer.zoomOut")}
+                title={t("fileViewer.zoomOut")}
+                className="file-viewer-image-ctrl-btn ui-focus-ring"
+              >
+                <Minus size={12} strokeWidth={2.2} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={resetZoom100}
+                aria-label={t("fileViewer.zoomReset")}
+                title={t("fileViewer.zoomReset")}
+                className="file-viewer-image-ctrl-readout ui-focus-ring"
+              >
+                {zoomMode === "fit" ? t("fileViewer.zoomFit") : `${zoomPercent}%`}
+              </button>
+              <button
+                type="button"
+                onClick={() => stepZoom(0.25)}
+                disabled={zoomMode === "manual" && zoom >= 4}
+                aria-label={t("fileViewer.zoomIn")}
+                title={t("fileViewer.zoomIn")}
+                className="file-viewer-image-ctrl-btn ui-focus-ring"
+              >
+                <Plus size={12} strokeWidth={2.2} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={setFitZoom}
+                aria-pressed={zoomMode === "fit"}
+                aria-label={t("fileViewer.zoomFit")}
+                title={t("fileViewer.zoomFit")}
+                className="file-viewer-image-ctrl-btn ui-focus-ring"
+              >
+                <Maximize size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      </CompanionBodyRow>
     </div>
   );
 }
@@ -553,13 +979,35 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function AudioViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: Props) {
+function AudioViewer({
+  filePath,
+  hostId,
+  cwd,
+  sourceSessionId,
+  onOpenFile,
+  active = true,
+  companionTreeOpen = false,
+  companionTreeWidth,
+  onCompanionTreeOpenChange,
+  onCompanionTreeWidthChange,
+  gitRefreshKey,
+  isMobile,
+}: FileViewerProps) {
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
   const [duration, setDuration] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const treeShell = useCompanionTreeShell({
+    cwd,
+    active,
+    companionTreeOpen,
+    onCompanionTreeOpenChange,
+    onOpenFile,
+    isMobile,
+  });
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
   const retry = useCallback(() => {
@@ -593,7 +1041,7 @@ function AudioViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: 
   const src = getFileApiUrl(filePath, "read", hostId, sourceSessionId, bust ? { v: bust } : undefined);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div ref={treeShell.shellRef} className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
         style={{
           display: "flex",
@@ -630,45 +1078,91 @@ function AudioViewer({ filePath, hostId, cwd, sourceSessionId, active = true }: 
           {watching ? t("fileViewer.live") : t("fileViewer.static")}
         </span>
         <DownloadLink hostId={hostId} filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
-      <div
-        style={{
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 24,
-          background: "var(--bg-panel)",
-        }}
-      >
-        <div style={{ width: "min(680px, 100%)" }}>
-          {error && (
-            <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--status-error)", fontSize: 13, marginBottom: 12, textAlign: "center" }}>
-              <span>{error}</span>
-              <button type="button" className="load-retry-button" onClick={retry} style={{ minHeight: 32, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{t("chatWindow.retry")}</button>
-            </div>
-          )}
-          <audio
-            key={src}
-            controls
-            preload="metadata"
-            src={src}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-            onError={() => setError(t("fileViewer.audioLoadFailed"))}
-            style={{ width: "100%" }}
+        {treeShell.canUseCompanionTree && (
+          <CompanionTreeToggleButton
+            buttonRef={treeShell.treeToggleRef}
+            open={Boolean(companionTreeOpen)}
+            onToggle={() => onCompanionTreeOpenChange?.(!companionTreeOpen)}
           />
-        </div>
+        )}
       </div>
+      <CompanionBodyRow
+        canShowTree={treeShell.canUseCompanionTree}
+        treeOpen={Boolean(companionTreeOpen)}
+        cwd={cwd}
+        hostId={hostId}
+        sourceSessionId={sourceSessionId}
+        filePath={filePath}
+        tier={treeShell.tier}
+        treeWidth={companionTreeWidth}
+        panelWidth={treeShell.shellWidth}
+        onWidthChange={onCompanionTreeWidthChange}
+        onSelectFile={onOpenFile ? (nextPath) => onOpenFile(nextPath) : undefined}
+        onCloseTree={treeShell.closeCompanionTree}
+        focusSearchNonce={treeShell.focusSearchNonce}
+        refreshKey={gitRefreshKey}
+      >
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 24,
+            background: "var(--bg-panel)",
+          }}
+        >
+          <div style={{ width: "min(680px, 100%)" }}>
+            {error && (
+              <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--status-error)", fontSize: 13, marginBottom: 12, textAlign: "center" }}>
+                <span>{error}</span>
+                <button type="button" className="load-retry-button" onClick={retry} style={{ minHeight: 32, padding: "4px 8px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{t("chatWindow.retry")}</button>
+              </div>
+            )}
+            <audio
+              key={src}
+              controls
+              preload="metadata"
+              src={src}
+              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+              onError={() => setError(t("fileViewer.audioLoadFailed"))}
+              style={{ width: "100%" }}
+            />
+          </div>
+        </div>
+      </CompanionBodyRow>
     </div>
   );
 }
 
-function DocumentViewer({ filePath, hostId, sourceSessionId, active = true }: Props) {
+function DocumentViewer({
+  filePath,
+  hostId,
+  cwd,
+  sourceSessionId,
+  onOpenFile,
+  active = true,
+  companionTreeOpen = false,
+  companionTreeWidth,
+  onCompanionTreeOpenChange,
+  onCompanionTreeWidthChange,
+  gitRefreshKey,
+  isMobile,
+}: FileViewerProps) {
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const treeShell = useCompanionTreeShell({
+    cwd,
+    active,
+    companionTreeOpen,
+    onCompanionTreeOpenChange,
+    onOpenFile,
+    isMobile,
+  });
 
   const ext = getFileExt(filePath);
   const retry = useCallback(() => {
@@ -690,8 +1184,6 @@ function DocumentViewer({ filePath, hostId, sourceSessionId, active = true }: Pr
     setError(null);
     setWatching(false);
 
-    // Guard against stale metadata responses: a fetch started for a previous
-    // filePath must not overwrite the current file's size/error.
     let cancelled = false;
     fetch(getFileApiUrl(filePath, "meta", hostId, sourceSessionId))
       .then((r) => r.json())
@@ -732,7 +1224,7 @@ function DocumentViewer({ filePath, hostId, sourceSessionId, active = true }: Pr
   }, [active, filePath, hostId, isPdf, sourceSessionId]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div ref={treeShell.shellRef} className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
         style={{
           display: "flex",
@@ -747,6 +1239,7 @@ function DocumentViewer({ filePath, hostId, sourceSessionId, active = true }: Pr
         }}
       >
         <span style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
+          {getRelativeFilePath(filePath, cwd)}
         </span>
         <span style={{ marginLeft: "auto" }}>{ext === "docx" ? t("fileViewer.docxPreview") : t("fileViewer.pdfType")}</span>
         {size != null && <span>{formatSize(size)}</span>}
@@ -767,41 +1260,84 @@ function DocumentViewer({ filePath, hostId, sourceSessionId, active = true }: Pr
           />
           {watching ? t("fileViewer.live") : t("fileViewer.static")}
         </span>
-      </div>
-      <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
-        {error ? (
-          <div role="alert" style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 24, color: "var(--status-error)", fontSize: 13, textAlign: "center" }}>
-            <div>{error}</div>
-            <button type="button" className="load-retry-button" onClick={retry} style={{ minHeight: 32, padding: "5px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{t("chatWindow.retry")}</button>
-          </div>
-        ) : (
-          <iframe
-            key={previewUrl}
-            src={previewUrl}
-            sandbox={isPdf ? undefined : "allow-same-origin"}
-            title={t("fileViewer.previewTitle", { name: getFileName(filePath) })}
-            style={{ width: "100%", height: "100%", border: "none", background: isPdf ? "var(--bg)" : "var(--bg-subtle)" }}
+        {treeShell.canUseCompanionTree && (
+          <CompanionTreeToggleButton
+            buttonRef={treeShell.treeToggleRef}
+            open={Boolean(companionTreeOpen)}
+            onToggle={() => onCompanionTreeOpenChange?.(!companionTreeOpen)}
           />
         )}
       </div>
+      <CompanionBodyRow
+        canShowTree={treeShell.canUseCompanionTree}
+        treeOpen={Boolean(companionTreeOpen)}
+        cwd={cwd}
+        hostId={hostId}
+        sourceSessionId={sourceSessionId}
+        filePath={filePath}
+        tier={treeShell.tier}
+        treeWidth={companionTreeWidth}
+        panelWidth={treeShell.shellWidth}
+        onWidthChange={onCompanionTreeWidthChange}
+        onSelectFile={onOpenFile ? (nextPath) => onOpenFile(nextPath) : undefined}
+        onCloseTree={treeShell.closeCompanionTree}
+        focusSearchNonce={treeShell.focusSearchNonce}
+        refreshKey={gitRefreshKey}
+      >
+        <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
+          {error ? (
+            <div role="alert" style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 24, color: "var(--status-error)", fontSize: 13, textAlign: "center" }}>
+              <div>{error}</div>
+              <button type="button" className="load-retry-button" onClick={retry} style={{ minHeight: 32, padding: "5px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{t("chatWindow.retry")}</button>
+            </div>
+          ) : (
+            <iframe
+              key={previewUrl}
+              src={previewUrl}
+              sandbox={isPdf ? undefined : "allow-same-origin"}
+              title={t("fileViewer.previewTitle", { name: getFileName(filePath) })}
+              style={{ width: "100%", height: "100%", border: "none", background: isPdf ? "var(--bg)" : "var(--bg-subtle)" }}
+            />
+          )}
+        </div>
+      </CompanionBodyRow>
     </div>
   );
 }
 
-export function FileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, active = true }: Props) {
-  if (isImagePath(filePath)) {
-    return <ImageViewer hostId={hostId} filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} active={active} />;
+export function FileViewer(props: FileViewerProps) {
+  if (isImagePath(props.filePath)) {
+    return <ImageViewer {...props} />;
   }
-  if (isAudioPath(filePath)) {
-    return <AudioViewer hostId={hostId} filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} active={active} />;
+  if (isAudioPath(props.filePath)) {
+    return <AudioViewer {...props} />;
   }
-  if (isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer hostId={hostId} filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} active={active} />;
+  if (isDocumentPreviewPath(props.filePath)) {
+    return <DocumentViewer {...props} />;
   }
-  return <TextFileViewer hostId={hostId} filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} gitRefreshKey={gitRefreshKey} active={active} />;
+  return <TextFileViewer {...props} />;
 }
 
-function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, active = true }: Props) {
+function TextFileViewer({
+  filePath,
+  hostId,
+  cwd,
+  sourceSessionId,
+  onOpenFile,
+  onMentionLines,
+  gitRefreshKey,
+  active = true,
+  lineTarget,
+  initialRendererMode,
+  initialWrapLines,
+  initialScrollTop = 0,
+  onViewerPrefsChange,
+  companionTreeOpen = false,
+  companionTreeWidth,
+  onCompanionTreeOpenChange,
+  onCompanionTreeWidthChange,
+  isMobile,
+}: FileViewerProps) {
   const { t } = useI18n();
   const { isDark } = useTheme();
   const [data, setData] = useState<FileData | null>(null);
@@ -809,9 +1345,67 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [highlightReady, setHighlightReady] = useState(true);
+  const [displayMode, setDisplayMode] = useState<DisplayMode>(() => initialRendererMode ?? "source");
+  const [lastNonDiffMode, setLastNonDiffMode] = useState<DisplayMode>(() =>
+    initialRendererMode && initialRendererMode !== "diff" ? initialRendererMode : "source",
+  );
+  const [wrapLines, setWrapLines] = useState(() => initialWrapLines ?? false);
+  const [languageOverride, setLanguageOverride] = useState<string | null>(null);
+  const [watching, setWatching] = useState(false);
+  const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
+  const [highlightedLines, setHighlightedLines] = useState<HighlightedLinesState | null>(null);
 
-  // Load the PrismLight grammar for this file's language on demand instead of
-  // paying for every grammar at cold start (see lib/syntax-highlight.ts).
+  const gitDiffRequestRef = useRef(0);
+  const contentRequestRef = useRef(0);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const loadedIdentityRef = useRef<string | null>(null);
+  const desiredScrollTopRef = useRef<number>(Math.max(0, initialScrollTop));
+  const lastScrollHeightRef = useRef<number>(0);
+  const lastHandledLineNonceRef = useRef<number>(0);
+  const highlightTimersRef = useRef<{ hold?: ReturnType<typeof setTimeout>; clear?: ReturnType<typeof setTimeout> }>({});
+  const prevWidthForHighlightRef = useRef<number | null>(null);
+  const initialPrefsRef = useRef({
+    rendererMode: initialRendererMode,
+    wrapLines: initialWrapLines ?? false,
+    scrollTop: Math.max(0, initialScrollTop),
+  });
+  initialPrefsRef.current = {
+    rendererMode: initialRendererMode,
+    wrapLines: initialWrapLines ?? false,
+    scrollTop: Math.max(0, initialScrollTop),
+  };
+  const lineTargetRef = useRef(lineTarget);
+  lineTargetRef.current = lineTarget;
+  const onViewerPrefsChangeRef = useRef(onViewerPrefsChange);
+  onViewerPrefsChangeRef.current = onViewerPrefsChange;
+
+  const treeShell = useCompanionTreeShell({
+    cwd,
+    active,
+    companionTreeOpen,
+    onCompanionTreeOpenChange,
+    onOpenFile,
+    isMobile,
+  });
+
+  const clearLineHighlight = useCallback(() => {
+    if (highlightTimersRef.current.hold) clearTimeout(highlightTimersRef.current.hold);
+    if (highlightTimersRef.current.clear) clearTimeout(highlightTimersRef.current.clear);
+    highlightTimersRef.current = {};
+    setHighlightedLines(null);
+  }, []);
+
+  useEffect(() => clearLineHighlight, [clearLineHighlight]);
+
+  // Clear temporary line-jump highlight whenever width resizes.
+  useEffect(() => {
+    if (prevWidthForHighlightRef.current !== null && prevWidthForHighlightRef.current !== treeShell.shellWidth) {
+      clearLineHighlight();
+    }
+    prevWidthForHighlightRef.current = treeShell.shellWidth;
+  }, [clearLineHighlight, treeShell.shellWidth]);
+
+  // Load the PrismLight grammar for this file's language on demand.
   useEffect(() => {
     if (!data) return;
     let cancelled = false;
@@ -822,22 +1416,10 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
     }
     return () => { cancelled = true; };
   }, [data]);
-  const [displayMode, setDisplayMode] = useState<DisplayMode>("source");
-  const [wrapLines, setWrapLines] = useState(false);
-  // Picked by the user when the extension maps to the wrong grammar or none; null = detected.
-  const [languageOverride, setLanguageOverride] = useState<string | null>(null);
-  const [watching, setWatching] = useState(false);
-  const gitDiffRequestRef = useRef(0);
-  const contentRequestRef = useRef(0);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
 
-  const fetchContent = useCallback((filePath: string) => {
-    // Guard against stale responses: bump the request id and ignore any
-    // resolve that is no longer the latest fetch for this component, so a
-    // slower older request cannot overwrite newer content/error state.
+  const fetchContent = useCallback((targetPath: string) => {
     const requestId = ++contentRequestRef.current;
-    return fetch(getFileApiUrl(filePath, "read", hostId, sourceSessionId))
+    return fetch(getFileApiUrl(targetPath, "read", hostId, sourceSessionId))
       .then((r) => r.json())
       .then((d: FileData & { error?: string }) => {
         if (requestId !== contentRequestRef.current) return null;
@@ -855,6 +1437,7 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
         return null;
       });
   }, [hostId, sourceSessionId]);
+
   const retryContent = useCallback(() => {
     setLoading(true);
     setError(null);
@@ -872,7 +1455,7 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
       const params = new URLSearchParams({ cwd, path: targetPath, hostId });
       if (sourceSessionId) params.set("sessionId", sourceSessionId);
       const response = await fetch(`/api/git/diff?${params.toString()}`);
-      const next = await response.json() as GitFileDiffResponse & { error?: string };
+      const next = (await response.json()) as GitFileDiffResponse & { error?: string };
       if (requestId !== gitDiffRequestRef.current) return;
       setGitDiff(response.ok && next.supported && typeof next.patch === "string" ? next : null);
     } catch {
@@ -880,39 +1463,91 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
     }
   }, [cwd, hostId, sourceSessionId]);
 
-  // Reset per file, not per activation: switching tabs back keeps the user's pick.
-  useEffect(() => {
-    setLanguageOverride(null);
-  }, [filePath]);
+  const ext = getFileExt(filePath);
+  const delimitedTable = useMemo(() => {
+    if (!data || (ext !== "csv" && ext !== "tsv")) return null;
+    return parseDelimitedTable(data.content, ext === "tsv" ? "\t" : ",");
+  }, [data, ext]);
 
-  // Reset per file, not per activation: switching tabs back keeps the user's pick.
-  useEffect(() => {
-    setLanguageOverride(null);
-  }, [filePath]);
+  const formattedJson = useMemo(() => {
+    if (!data || (ext !== "json" && data.language !== "json")) return null;
+    try {
+      return JSON.stringify(JSON.parse(data.content), null, 2);
+    } catch {
+      return null;
+    }
+  }, [data, ext]);
 
-  // Initial load + SSE watch setup
+  const nonDiffModes = useMemo<DisplayMode[]>(() => {
+    if (!data) return ["source"];
+    if (data.language === "markdown") return ["preview", "source"];
+    if (data.language === "html") return ["preview-safe", "preview-sandbox", "source"];
+    if (delimitedTable) return ["table", "source"];
+    if (formattedJson !== null) return ["preview", "source"];
+    return ["source"];
+  }, [data, delimitedTable, formattedJson]);
+
+  const defaultRendererForData = useCallback(
+    (d: FileData | null): DisplayMode => {
+      if (!d) return "source";
+      if (d.language === "markdown") return "preview";
+      if ((ext === "csv" || ext === "tsv") && parseDelimitedTable(d.content, ext === "tsv" ? "\t" : ",")) {
+        return "table";
+      }
+      return "source";
+    },
+    [ext],
+  );
+
+  const identity = `${hostId}|${sourceSessionId ?? ""}|${filePath}`;
+
+  // Fetch on identity change (resetting state) and quietly refresh on re-activation without wiping scroll/renderer prefs.
   useEffect(() => {
+    const isNewIdentity = loadedIdentityRef.current !== identity;
+
     if (!active) {
       setWatching(false);
+      if (loadedIdentityRef.current === identity && desiredScrollTopRef.current > 0) {
+        onViewerPrefsChangeRef.current?.({ scrollTop: Math.round(desiredScrollTopRef.current) });
+      }
       return;
     }
-    setLoading(true);
-    setError(null);
-    setData(null);
-    setGitDiff(null);
-    setDisplayMode("source");
-    setWrapLines(false);
-    setWatching(false);
 
-    // Cancel effect-local work on filePath change so a stale in-flight load
-    // cannot revert display mode or flip loading off for the new file.
     let cancelled = false;
-    void fetchContent(filePath).then((d) => {
-      if (cancelled) return;
-      if (d?.language === "markdown") setDisplayMode("preview");
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
+    if (isNewIdentity) {
+      loadedIdentityRef.current = identity;
+      setLanguageOverride(null);
+      setLoading(true);
+      setError(null);
+      setData(null);
+      setGitDiff(null);
+      clearLineHighlight();
+      lastHandledLineNonceRef.current = 0;
+      const seeded = initialPrefsRef.current;
+      desiredScrollTopRef.current = seeded.scrollTop;
+      lastScrollHeightRef.current = 0;
+      const seededMode = seeded.rendererMode ?? "source";
+      setDisplayMode(seededMode);
+      setLastNonDiffMode(seededMode === "diff" ? "source" : seededMode);
+      setWrapLines(seeded.wrapLines);
+      setWatching(false);
+
+      void fetchContent(filePath)
+        .then((d) => {
+          if (cancelled || !d) return;
+          if (!initialPrefsRef.current.rendererMode && !lineTargetRef.current) {
+            const fallbackMode = defaultRendererForData(d);
+            setDisplayMode(fallbackMode);
+            setLastNonDiffMode(fallbackMode);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    } else {
+      // Same identity reactivated: background refresh preserves scroll/renderer/language override.
+      void fetchContent(filePath);
+    }
 
     const stopWatching = watchFile(filePath, hostId, sourceSessionId, {
       onConnected: () => setWatching(true),
@@ -929,7 +1564,17 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
       gitDiffRequestRef.current += 1;
       stopWatching();
     };
-  }, [active, filePath, hostId, fetchContent, fetchGitDiff, sourceSessionId]);
+  }, [
+    active,
+    clearLineHighlight,
+    defaultRendererForData,
+    fetchContent,
+    fetchGitDiff,
+    filePath,
+    hostId,
+    identity,
+    sourceSessionId,
+  ]);
 
   useEffect(() => {
     if (!active) return;
@@ -939,8 +1584,73 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
   const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
 
   useEffect(() => {
-    if (!hasGitDiff && displayMode === "diff") setDisplayMode("source");
-  }, [displayMode, hasGitDiff]);
+    if (!hasGitDiff && displayMode === "diff") {
+      setDisplayMode(lastNonDiffMode);
+    }
+  }, [displayMode, hasGitDiff, lastNonDiffMode]);
+
+  // Restore pixel scroll offset after activation or content reload unless a fresh lineTarget is pending.
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!active || !data || !el) return;
+    if (lineTarget && lineTarget.nonce !== lastHandledLineNonceRef.current) return;
+    const target = desiredScrollTopRef.current;
+    if (target > 0) {
+      el.scrollTop = target;
+    }
+    lastScrollHeightRef.current = el.scrollHeight;
+  }, [active, data, displayMode, lineTarget, wrapLines]);
+
+  // One-shot line-range jump + 0.6s hold -> 1.4s smooth fade highlight.
+  useEffect(() => {
+    if (!active || !data || !lineTarget || lineTarget.nonce === lastHandledLineNonceRef.current) return;
+
+    if (displayMode !== "source") {
+      setDisplayMode("source");
+      setLastNonDiffMode("source");
+      return;
+    }
+
+    lastHandledLineNonceRef.current = lineTarget.nonce;
+
+    const frame = requestAnimationFrame(() => {
+      const container = contentRef.current;
+      const startEl = container?.querySelector<HTMLElement>(
+        `.file-source-line[data-line-number="${lineTarget.startLine}"]`,
+      );
+      if (startEl) {
+        if (typeof startEl.scrollIntoView === "function") {
+          startEl.scrollIntoView({ block: "center" });
+        } else if (container) {
+          const estimatedTop = Math.max(0, (lineTarget.startLine - 4) * 21);
+          container.scrollTop = estimatedTop;
+        }
+        if (container) {
+          desiredScrollTopRef.current = container.scrollTop;
+          onViewerPrefsChangeRef.current?.({ scrollTop: Math.round(container.scrollTop) });
+        }
+      }
+
+      clearLineHighlight();
+      setHighlightedLines({
+        startLine: lineTarget.startLine,
+        endLine: lineTarget.endLine ?? lineTarget.startLine,
+        phase: "hold",
+      });
+
+      const holdTimer = setTimeout(() => {
+        setHighlightedLines((current) => (current ? { ...current, phase: "fade" } : null));
+        const clearTimer = setTimeout(() => {
+          setHighlightedLines(null);
+          highlightTimersRef.current = {};
+        }, 1400);
+        highlightTimersRef.current.clear = clearTimer;
+      }, 600);
+      highlightTimersRef.current.hold = holdTimer;
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [active, clearLineHighlight, data, displayMode, lineTarget]);
 
   const parsedFrontmatter = useMemo(
     () => (data?.language === "markdown" ? parseFrontmatter(data.content) : null),
@@ -966,9 +1676,6 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
     updateSelectedLineRange();
     if (!onMentionLines || displayMode !== "source") return;
 
-    // selectionchange fires on every caret/selection movement; coalesce into
-    // one update per animation frame so dragging a selection does not trigger
-    // a re-render of the syntax highlighter on every event.
     let frame: number | null = null;
     const schedule = () => {
       if (frame !== null) return;
@@ -1018,6 +1725,44 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [displayMode, mentionLineRange, onMentionLines]);
 
+  const selectRendererMode = useCallback(
+    (nextMode: DisplayMode) => {
+      setDisplayMode(nextMode);
+      if (nextMode !== "diff") {
+        setLastNonDiffMode(nextMode);
+      }
+      onViewerPrefsChange?.({ rendererMode: nextMode });
+    },
+    [onViewerPrefsChange],
+  );
+
+  const toggleWrapLines = useCallback(() => {
+    clearLineHighlight();
+    setWrapLines((prev) => {
+      const next = !prev;
+      onViewerPrefsChange?.({ wrapLines: next });
+      return next;
+    });
+  }, [clearLineHighlight, onViewerPrefsChange]);
+
+  const handleContentScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    const prevHeight = lastScrollHeightRef.current;
+    const currentHeight = el.scrollHeight;
+    lastScrollHeightRef.current = currentHeight;
+
+    // Protect deep scroll memory if a hot-reload temporarily shortened content and clamped scrollTop.
+    const clampedAtTemporaryBottom =
+      prevHeight > currentHeight &&
+      currentHeight > 0 &&
+      el.scrollTop + el.clientHeight >= currentHeight - 2 &&
+      desiredScrollTopRef.current > el.scrollTop;
+
+    if (clampedAtTemporaryBottom) return;
+    desiredScrollTopRef.current = el.scrollTop;
+    onViewerPrefsChange?.({ scrollTop: Math.round(el.scrollTop) });
+  }, [onViewerPrefsChange]);
+
   if (loading) {
     return (
       <div role="status" aria-busy="true" aria-label={t("fileViewer.loading")} style={{ height: "100%", display: "flex", flexDirection: "column", gap: 12, padding: 24, boxSizing: "border-box", overflow: "hidden" }}>
@@ -1049,22 +1794,21 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
 
   const isHtml = data.language === "html";
   const isMarkdown = data.language === "markdown";
-  const hasPreview = isHtml || isMarkdown;
   const markdownDirectory = getFileDirectory(filePath);
   const lines = data.content.split("\n");
-  const displayModes: DisplayMode[] = [
-    "source",
-    ...(hasPreview ? ["preview" as const] : []),
-    ...(hasGitDiff ? ["diff" as const] : []),
-  ];
   const metadata = t("fileViewer.metadata", { language: data.language, lines: lines.length, size: formatSize(data.size) });
   const fullRelativePath = getRelativeFilePath(filePath, cwd);
   const pathSepIndex = fullRelativePath.lastIndexOf("/");
   const breadcrumbDir = pathSepIndex >= 0 ? fullRelativePath.slice(0, pathSepIndex + 1) : "";
   const breadcrumbFile = pathSepIndex >= 0 ? fullRelativePath.slice(pathSepIndex + 1) : fullRelativePath;
 
+  const rendererLabelForMode = (mode: DisplayMode): string => {
+    if (mode === "preview" && formattedJson !== null) return t("fileViewer.modeFormatted");
+    return t(RENDERER_MODE_LABEL_KEYS[mode]);
+  };
+
   return (
-    <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div ref={treeShell.shellRef} className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <div
         className="file-viewer-toolbar"
         style={{
@@ -1098,38 +1842,39 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
         />
 
         <div className="file-viewer-controls">
-          {displayModes.length > 1 && (
-            <div
-              className="file-viewer-mode-switch"
-              aria-label={t("fileViewer.viewMode")}
+          {nonDiffModes.length > 1 && (
+            <Tooltip content={t("fileViewer.viewMode")}>
+              <ThemedSelect
+                value={displayMode === "diff" ? lastNonDiffMode : (nonDiffModes.includes(displayMode) ? displayMode : nonDiffModes[0])}
+                onChange={(nextValue) => selectRendererMode(nextValue as DisplayMode)}
+                aria-label={t("fileViewer.viewMode")}
+                className="file-viewer-language-select file-viewer-renderer-select"
+                options={nonDiffModes.map((mode) => ({
+                  value: mode,
+                  label: rendererLabelForMode(mode),
+                }))}
+              />
+            </Tooltip>
+          )}
+
+          {hasGitDiff && (
+            <button
+              type="button"
+              onClick={() => selectRendererMode(displayMode === "diff" ? lastNonDiffMode : "diff")}
+              aria-label={t("fileViewer.compareWithHead")}
+              title={t("fileViewer.compareWithHead")}
+              aria-pressed={displayMode === "diff"}
+              className="file-viewer-mode-button"
               style={{
+                border: "1px solid var(--border)",
                 borderRadius: "var(--radius-control)",
-                overflow: "hidden",
+                background: displayMode === "diff" ? "var(--bg-selected)" : "transparent",
+                color: displayMode === "diff" ? "var(--text)" : "var(--text-muted)",
+                transition: `background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm)`,
               }}
             >
-              {displayModes.map((mode) => {
-                const active = displayMode === mode;
-                const label = mode === "diff" ? t("fileViewer.compareWithHead") : t(DISPLAY_MODE_LABEL_KEYS[mode]);
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setDisplayMode(mode)}
-                    aria-label={label}
-                    title={label}
-                    aria-pressed={active}
-                    className="file-viewer-mode-button"
-                    style={{
-                      background: active ? "var(--bg-selected)" : "transparent",
-                      color: active ? "var(--text)" : "var(--text-muted)",
-                      transition: `background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm)`,
-                    }}
-                  >
-                    {t(DISPLAY_MODE_LABEL_KEYS[mode])}
-                  </button>
-                );
-              })}
-            </div>
+              {t("fileViewer.modeDiff")}
+            </button>
           )}
 
           <div className="file-viewer-actions">
@@ -1167,7 +1912,7 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
                 <Tooltip content={wrapLines ? t("fileViewer.disableWordWrap") : t("fileViewer.enableWordWrap")}>
                   <button
                     type="button"
-                    onClick={() => setWrapLines((value) => !value)}
+                    onClick={toggleWrapLines}
                     aria-label={wrapLines ? t("fileViewer.disableWordWrap") : t("fileViewer.enableWordWrap")}
                     aria-pressed={wrapLines}
                     className="file-viewer-icon-button"
@@ -1186,138 +1931,207 @@ function TextFileViewer({ filePath, hostId, cwd, sourceSessionId, onOpenFile, on
           </div>
 
           <DownloadLink hostId={hostId} filePath={filePath} sourceSessionId={sourceSessionId} />
+          {treeShell.canUseCompanionTree && (
+            <CompanionTreeToggleButton
+              buttonRef={treeShell.treeToggleRef}
+              open={Boolean(companionTreeOpen)}
+              onToggle={() => onCompanionTreeOpenChange?.(!companionTreeOpen)}
+            />
+          )}
         </div>
       </div>
 
-      {/* Content area */}
-      <div ref={contentRef} data-selection-scope="document" tabIndex={-1} className="file-viewer-content" style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}>
-        {displayMode === "diff" && hasGitDiff ? (
-          <DiffView patch={gitDiff.patch!} />
-        ) : isHtml && displayMode === "preview" ? (
-          <iframe
-            srcDoc={data.content}
-            sandbox="allow-scripts"
-            style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
-            title={t("fileViewer.htmlPreview")}
-          />
-        ) : isMarkdown && displayMode === "preview" ? (
-          <div
-            className="markdown-body markdown-file-preview"
-            style={{ padding: "24px 32px" }}
-          >
-            {frontmatter && <FrontmatterCard data={frontmatter} />}
-            <ReactMarkdown
-              remarkPlugins={markdownPlugins.remarkPlugins}
-              rehypePlugins={markdownPlugins.rehypePlugins}
-              // The shared sanitizer admits `agent:` for chat links; previews
-              // have no subagent to open, so drop such hrefs as before.
-              urlTransform={(url) => defaultUrlTransform(url) || undefined}
-              components={{
-                code: markdownCodeRenderer({ defaultPreview: true }),
-                pre({ children }) {
-                  // Render the code block directly — CodeBlock provides its own wrapping.
-                  // For non-mermaid blocks, pass through to default pre rendering.
-                  return <>{children}</>;
-                },
-                a({ href, children, ...props }) {
-                  delete props.node;
-                  const linkedFile = onOpenFile
-                    ? resolveLocalFileHref(href, markdownDirectory, cwd ?? markdownDirectory)
-                    : null;
-                  if (!linkedFile || !onOpenFile) {
-                    // Never let a preview link replace omp-web itself: in-page anchors stay,
-                    // web links open a new tab, and a path the panel cannot open (such as a
-                    // relative link in a Markdown file outside the workspace) is plain text.
-                    if (href?.startsWith("#")) return <a href={href} {...props}>{children}</a>;
-                    if (href && EXTERNAL_URL_RE.test(href)) {
-                      return <a href={href} {...props} target="_blank" rel="noopener noreferrer">{children}</a>;
+      {/* Content area + companion 3-tier tree */}
+      <CompanionBodyRow
+        canShowTree={treeShell.canUseCompanionTree}
+        treeOpen={Boolean(companionTreeOpen)}
+        cwd={cwd}
+        hostId={hostId}
+        sourceSessionId={sourceSessionId}
+        filePath={filePath}
+        tier={treeShell.tier}
+        treeWidth={companionTreeWidth}
+        panelWidth={treeShell.shellWidth}
+        onWidthChange={onCompanionTreeWidthChange}
+        onSelectFile={onOpenFile ? (nextPath) => onOpenFile(nextPath) : undefined}
+        onCloseTree={treeShell.closeCompanionTree}
+        focusSearchNonce={treeShell.focusSearchNonce}
+        refreshKey={gitRefreshKey}
+      >
+        <div
+          ref={contentRef}
+          data-selection-scope="document"
+          tabIndex={-1}
+          onScroll={handleContentScroll}
+          className="file-viewer-content"
+          style={{ flex: 1, minHeight: 0, overflow: "auto", background: "var(--bg)" }}
+        >
+          {displayMode === "diff" && hasGitDiff ? (
+            <DiffView patch={gitDiff.patch!} />
+          ) : isHtml && (displayMode === "preview-safe" || displayMode === "preview") ? (
+            <iframe
+              srcDoc={data.content}
+              sandbox=""
+              style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
+              title={t("fileViewer.htmlSafePreview")}
+            />
+          ) : isHtml && displayMode === "preview-sandbox" ? (
+            <iframe
+              srcDoc={data.content}
+              sandbox="allow-scripts"
+              style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
+              title={t("fileViewer.htmlSandboxPreview")}
+            />
+          ) : displayMode === "table" && delimitedTable ? (
+            <div className="file-viewer-table-wrap">
+              {delimitedTable.truncated && (
+                <div className="file-viewer-table-note">
+                  {t("fileViewer.csvTruncated", {
+                    shown: delimitedTable.rows.length,
+                    total: delimitedTable.totalRows,
+                  })}
+                </div>
+              )}
+              <table className="file-viewer-csv-table">
+                <thead>
+                  <tr>
+                    {delimitedTable.headers.map((header, idx) => (
+                      <th key={idx}>{header || `#${idx + 1}`}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {delimitedTable.rows.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx}>{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : isMarkdown && displayMode === "preview" ? (
+            <div
+              className="markdown-body markdown-file-preview"
+              style={{ padding: "24px 32px" }}
+            >
+              {frontmatter && <FrontmatterCard data={frontmatter} />}
+              <ReactMarkdown
+                remarkPlugins={markdownPlugins.remarkPlugins}
+                rehypePlugins={markdownPlugins.rehypePlugins}
+                urlTransform={(url) => defaultUrlTransform(url) || undefined}
+                components={{
+                  code: markdownCodeRenderer({ defaultPreview: true }),
+                  pre({ children }) {
+                    return <>{children}</>;
+                  },
+                  a({ href, children, ...props }) {
+                    delete props.node;
+                    const target = onOpenFile
+                      ? resolveLocalFileTarget(href, markdownDirectory, cwd ?? markdownDirectory)
+                      : null;
+                    if (!target || !onOpenFile) {
+                      if (href?.startsWith("#")) return <a href={href} {...props}>{children}</a>;
+                      if (href && EXTERNAL_URL_RE.test(href)) {
+                        return <a href={href} {...props} target="_blank" rel="noopener noreferrer">{children}</a>;
+                      }
+                      return <span title={href}>{children}</span>;
                     }
-                    return <span title={href}>{children}</span>;
-                  }
 
-                  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-                    if (event.defaultPrevented || event.button !== 0) return;
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    onOpenFile(linkedFile);
-                  };
+                    const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+                      if (event.defaultPrevented || event.button !== 0) return;
+                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      onOpenFile(target.filePath, target.startLine ? { startLine: target.startLine, endLine: target.endLine } : undefined);
+                    };
 
-                  return <a href={href} {...props} onClick={handleClick}>{children}</a>;
-                },
-                img({ src, alt, ...props }) {
-                  delete props.node;
-                  const imagePath = typeof src === "string"
-                    ? resolveLocalFileHref(src, markdownDirectory, cwd ?? markdownDirectory)
-                    : null;
-                  // A local path the file API cannot serve here would only request the app
-                  // origin and 404; show the alt text instead of a broken image.
-                  if (!imagePath && !(typeof src === "string" && EXTERNAL_URL_RE.test(src))) {
-                    return alt ? <span title={typeof src === "string" ? src : undefined}>{alt}</span> : null;
-                  }
-                  const imageSrc = imagePath
-                    ? getFileApiUrl(imagePath, "read", hostId, sourceSessionId)
-                    : src;
-                  // Dynamic local paths are served directly by the file API.
-                  return <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;
+                    return <a href={href} {...props} onClick={handleClick}>{children}</a>;
+                  },
+                  img({ src, alt, ...props }) {
+                    delete props.node;
+                    const imageTarget = typeof src === "string"
+                      ? resolveLocalFileTarget(src, markdownDirectory, cwd ?? markdownDirectory)
+                      : null;
+                    const imagePath = imageTarget?.filePath ?? null;
+                    if (!imagePath && !(typeof src === "string" && EXTERNAL_URL_RE.test(src))) {
+                      return alt ? <span title={typeof src === "string" ? src : undefined}>{alt}</span> : null;
+                    }
+                    const imageSrc = imagePath
+                      ? getFileApiUrl(imagePath, "read", hostId, sourceSessionId)
+                      : src;
+                    return <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;
+                  },
+                }}
+              >
+                {markdownPreview}
+              </ReactMarkdown>
+            </div>
+          ) : highlightReady ? (
+            <SyntaxHighlighter
+              className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
+              language={
+                languageOverride ??
+                (displayMode === "preview" && formattedJson !== null
+                  ? "json"
+                  : data.language === "text"
+                    ? "plaintext"
+                    : data.language)
+              }
+              style={isDark ? vscDarkPlus : vs}
+              showLineNumbers
+              lineNumberStyle={{
+                ...FILE_LINE_NUMBER_STYLE,
+              }}
+              customStyle={{
+                margin: 0,
+                padding: 0,
+                border: 0,
+                backgroundColor: "var(--bg)",
+                ...FILE_CODE_STYLE,
+                width: wrapLines ? "100%" : "max-content",
+                minWidth: "100%",
+                minHeight: "100%",
+                overflow: "visible",
+              }}
+              codeTagProps={{
+                style: {
+                  fontFamily: "var(--font-mono)",
+                  overflowWrap: wrapLines ? "anywhere" : "normal",
                 },
               }}
+              renderer={(rendererProps) => (
+                <SourceCodeRenderer
+                  {...rendererProps}
+                  wrapLines={wrapLines}
+                  highlightedLines={highlightedLines}
+                />
+              )}
+              wrapLongLines={wrapLines}
             >
-              {markdownPreview}
-            </ReactMarkdown>
-          </div>
-        ) : highlightReady ? (
-          <SyntaxHighlighter
-            className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
-            language={languageOverride ?? (data.language === "text" ? "plaintext" : data.language)}
-            style={isDark ? vscDarkPlus : vs}
-            showLineNumbers
-            lineNumberStyle={{
-              ...FILE_LINE_NUMBER_STYLE,
-            }}
-            customStyle={{
-              margin: 0,
-              padding: 0,
-              border: 0,
-              backgroundColor: "var(--bg)",
-              ...FILE_CODE_STYLE,
-              width: wrapLines ? "100%" : "max-content",
-              minWidth: "100%",
-              minHeight: "100%",
-              overflow: "visible",
-            }}
-            codeTagProps={{
-              style: {
+              {displayMode === "preview" && formattedJson !== null ? formattedJson : data.content}
+            </SyntaxHighlighter>
+          ) : (
+            <pre
+              style={{
+                margin: 0,
+                padding: "11px 13px",
+                fontSize: 12.5,
+                lineHeight: 1.62,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+                color: "var(--text)",
                 fontFamily: "var(--font-mono)",
-                overflowWrap: wrapLines ? "anywhere" : "normal",
-              },
-            }}
-            renderer={(rendererProps) => (
-              <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
-            )}
-            wrapLongLines={wrapLines}
-          >
-            {data.content}
-          </SyntaxHighlighter>
-        ) : (
-          <pre
-            style={{
-              margin: 0,
-              padding: "11px 13px",
-              fontSize: 12.5,
-              lineHeight: 1.62,
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-              color: "var(--text)",
-              fontFamily: "var(--font-mono)",
-              minWidth: "100%",
-              minHeight: "100%",
-              boxSizing: "border-box",
-            }}
-          >
-            {data.content}
-          </pre>
-        )}
-      </div>
+                minWidth: "100%",
+                minHeight: "100%",
+                boxSizing: "border-box",
+              }}
+            >
+              {displayMode === "preview" && formattedJson !== null ? formattedJson : data.content}
+            </pre>
+          )}
+        </div>
+      </CompanionBodyRow>
     </div>
   );
 }

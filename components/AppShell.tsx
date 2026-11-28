@@ -19,9 +19,28 @@ import { ConfirmDialog } from "./ui/field";
 import { ThemedSelect } from "./ui/primitives";
 import { ChatWindow } from "./ChatWindow";
 import { SessionTabs, type SessionTab } from "./SessionTabs";
-import { type Tab } from "./TabBar";
+import type { FileOpenOptions } from "./FileViewer";
+import type { RightPanelSubagentSnapshot, RightPanelView } from "./RightPanel";
 import { type FileExplorerHandle } from "./FileExplorer";
-import type { RightPanelView } from "./RightPanel";
+import type { TurnChangedFile } from "@/lib/turn-changed-files";
+import {
+  closeTabInState,
+  deleteSessionRightPanelState,
+  emptyRightPanelStore,
+  getSessionRightPanelState,
+  loadRightPanelStore,
+  migrateSessionRightPanelState,
+  openResourceInState,
+  rightPanelSessionKey,
+  saveRightPanelStore,
+  updateTabInState,
+  upsertSessionRightPanelState,
+  type OpenResourceInput,
+  type RightPanelTab,
+  type RightPanelStore,
+  type SessionRightPanelState,
+} from "@/lib/right-panel-state";
+import type { GitFileStatus } from "@/lib/git-types";
 import { useConnectionDiagnosticsEnabled } from "@/lib/connection-diagnostics-prefs";
 import { NotificationBell } from "./NotificationBell";
 import { BranchNavigator } from "./BranchNavigator";
@@ -35,8 +54,7 @@ import { formatGenerationSpeed } from "@/lib/generation-speed";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useIsCompactOverlay } from "@/hooks/useIsCompactOverlay";
 import { copyText } from "@/lib/clipboard";
-import { getFileApiUrl, getFileName, getRelativeFilePath, joinFilePath } from "@/lib/file-paths";
-import { normalizeLocalPath } from "@/lib/file-links";
+import { getFileApiUrl, getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { findSessionTarget, getInitialNavigation, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
@@ -195,7 +213,29 @@ export function AppShell({ appName }: { appName: string }) {
   const blankSessionsRef = useRef<Map<string, BlankSessionEntry>>(new Map());
   const workspaceSwitchVersionRef = useRef(0);
   const [newSessionPoolProject, setNewSessionPoolProject] = useState<ManagedProject | null>(null);
+  const [activeCwd, setActiveCwd] = useState<string | null>(null);
+  const [activeHostId, setActiveHostId] = useState<string | undefined>(undefined);
+  const [activePoolProject, setActivePoolProject] = useState<ManagedProject | null>(null);
   const [workspaceOptions, setWorkspaceOptions] = useState<{ projects: ManagedProject[]; selectedProject: string | null; cwd: string | null; hostId: string }>({ projects: [], selectedProject: null, cwd: null, hostId: LOCAL_HOST_ID });
+  const effectivePoolProject = selectedSession ? null : newSessionPoolProject ?? activePoolProject;
+  const effectiveNewSessionCwd = effectivePoolProject ? null : newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
+  const newSessionHost = effectivePoolProject ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId;
+  const currentHostId = selectedSession ? remoteHostId(selectedSession.hostId) : newSessionCwd !== null ? newSessionHostId : activeHostId;
+  const remoteHost = currentHostId !== undefined;
+  const workspaceHostId = currentHostId ?? LOCAL_HOST_ID;
+  const currentBlankTargetKey = selectedSession === null
+    ? blankSessionTargetKey({
+        cwd: effectiveNewSessionCwd,
+        hostId: newSessionHost,
+        poolId: effectivePoolProject?.poolId,
+        projectId: effectivePoolProject?.projectId,
+      })
+    : null;
+  const rightPanelKey = rightPanelSessionKey({
+    hostId: workspaceHostId,
+    sessionId: selectedSession?.id ?? null,
+    blankKey: currentBlankTargetKey,
+  });
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [addProjectHostId, setAddProjectHostId] = useState<string>(LOCAL_HOST_ID);
   const openAddProject = useCallback((open: boolean, hostId: string = LOCAL_HOST_ID) => {
@@ -244,7 +284,78 @@ export function AppShell({ appName }: { appName: string }) {
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarManualOverride, setSidebarManualOverride] = useState(false);
-  const [rightPanelMode, setRightPanelMode] = useState<RightPanelMode>("push");
+
+  // Per-(hostId, sessionId) persisted right-panel state.
+  const [rightPanelStore, setRightPanelStore] = useState<RightPanelStore>(() => emptyRightPanelStore());
+  const rightPanelStoreRef = useRef<RightPanelStore>(rightPanelStore);
+  rightPanelStoreRef.current = rightPanelStore;
+  const rightPanelKeyRef = useRef<string>(rightPanelKey);
+  rightPanelKeyRef.current = rightPanelKey;
+  useEffect(() => {
+    const loaded = loadRightPanelStore();
+    rightPanelStoreRef.current = loaded;
+    setRightPanelStore(loaded);
+  }, []);
+  const currentRightPanel = useMemo(
+    () => getSessionRightPanelState(rightPanelStore, rightPanelKey),
+    [rightPanelStore, rightPanelKey],
+  );
+  const fileTabs = currentRightPanel.tabs;
+  const activeFileTabId = currentRightPanel.activeTabId;
+  const rightView = currentRightPanel.rightView;
+  const rightPanelOpen = currentRightPanel.open;
+  const rightPanelMode = currentRightPanel.mode;
+  const companionTreeOpen = currentRightPanel.companionTreeOpen;
+  const companionTreeWidth = currentRightPanel.companionTreeWidth;
+
+  const updateCurrentRightPanel = useCallback(
+    (updater: (current: SessionRightPanelState) => SessionRightPanelState) => {
+      const targetKey = rightPanelKeyRef.current;
+      const baseStore = rightPanelStoreRef.current;
+      const current = getSessionRightPanelState(baseStore, targetKey);
+      const next = updater(current);
+      if (next === current) return;
+      const updatedStore = upsertSessionRightPanelState(baseStore, targetKey, next);
+      rightPanelStoreRef.current = updatedStore;
+      saveRightPanelStore(updatedStore);
+      setRightPanelStore(updatedStore);
+    },
+    [],
+  );
+
+  const setRightPanelOpen = useCallback(
+    (value: boolean | ((prev: boolean) => boolean)) => {
+      updateCurrentRightPanel((current) => {
+        const nextOpen = typeof value === "function" ? value(current.open) : value;
+        return nextOpen === current.open ? current : { ...current, open: nextOpen };
+      });
+    },
+    [updateCurrentRightPanel],
+  );
+
+  const setRightView = useCallback(
+    (value: RightPanelView | ((prev: RightPanelView) => RightPanelView)) => {
+      updateCurrentRightPanel((current) => {
+        const nextView = typeof value === "function" ? value(current.rightView) : value;
+        return nextView === current.rightView ? current : { ...current, rightView: nextView };
+      });
+    },
+    [updateCurrentRightPanel],
+  );
+
+  const setRightPanelMode = useCallback(
+    (value: RightPanelMode | ((prev: RightPanelMode) => RightPanelMode)) => {
+      updateCurrentRightPanel((current) => {
+        const nextMode = typeof value === "function" ? value(current.mode) : value;
+        return nextMode === current.mode ? current : { ...current, mode: nextMode };
+      });
+    },
+    [updateCurrentRightPanel],
+  );
+
+  const [revealFlash, setRevealFlash] = useState<{ tabId: string; nonce: number } | null>(null);
+  const resourceNonceRef = useRef(0);
+  const [liveSubagentSnapshot, setLiveSubagentSnapshot] = useState<RightPanelSubagentSnapshot | null>(null);
   const [pendingSidebarSearchFocus, setPendingSidebarSearchFocus] = useState(0);
   const desktopSidebarCollapsedRef = useRef(false);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
@@ -1162,29 +1273,31 @@ export function AppShell({ appName }: { appName: string }) {
     };
   }, [activeTopPanel]);
 
-  // Right panel tabs: Explorer | Git changes | open files (Tauri parity).
-  const [fileTabs, setFileTabs] = useState<Tab[]>([]);
-  const [activeFileTabId, setActiveFileTabId] = useState<string | null>(null);
-  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  // Right panel tabs: Empty | Explorer | Git changes | open resource tabs (per-session isolated).
   const closeRightPanel = useCallback(() => {
     setRightPanelOpen(false);
     if (!isCompactOverlay) {
-      topBarRef.current?.querySelector<HTMLButtonElement>(".shell-panel-opener")?.focus();
+      requestAnimationFrame(() => {
+        topBarRef.current?.querySelector<HTMLButtonElement>(".shell-panel-opener")?.focus();
+      });
     }
-  }, [isCompactOverlay]);
+  }, [isCompactOverlay, setRightPanelOpen]);
   const [rightPanelHasOpened, setRightPanelHasOpened] = useState(false);
-  const [rightView, setRightView] = useState<RightPanelView>("explorer");
   const connectionDiagnosticsOn = useConnectionDiagnosticsEnabled();
-  // The Connection tab exists only while its setting is on; a selected one falls back to Explorer.
+  // The Connection tab exists only while its setting is on; a selected one falls back to empty.
   useEffect(() => {
-    if (!connectionDiagnosticsOn) setRightView((view) => view === "connection" ? "explorer" : view);
-  }, [connectionDiagnosticsOn]);
+    if (!connectionDiagnosticsOn && rightView === "connection") {
+      setRightView("empty");
+    }
+  }, [connectionDiagnosticsOn, rightView, setRightView]);
   const unreadNotifications = useUnreadNotificationCount();
   // Desktop shows the history in the top-bar bell's popover; mobile in the right panel's tab.
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   useEffect(() => {
-    if (!isMobile) setRightView((view) => view === "notifications" ? "explorer" : view);
-  }, [isMobile]);
+    if (!isMobile && rightView === "notifications") {
+      setRightView("empty");
+    }
+  }, [isMobile, rightView, setRightView]);
   // Settings replaces the top bar; the popover must not reopen on the way back.
   useEffect(() => {
     if (isMobile || settingsTab) setNotificationsOpen(false);
@@ -1316,9 +1429,6 @@ export function AppShell({ appName }: { appName: string }) {
   }, []);
 
   const initialSessionId = initialNavigation.sessionId;
-  const [activeCwd, setActiveCwd] = useState<string | null>(null);
-  const [activeHostId, setActiveHostId] = useState<string | undefined>(undefined);
-  const [activePoolProject, setActivePoolProject] = useState<ManagedProject | null>(null);
   // Owned by the sidebar; rendered by the file panel's Worktrees tab.
   const [worktreeCtx, setWorktreeCtx] = useState<WorktreeContext | null>(null);
   // True once the initial ?session= URL param has been resolved (or confirmed absent)
@@ -1667,23 +1777,49 @@ export function AppShell({ appName }: { appName: string }) {
       projectId: session.projectId,
     }));
     const currentPool = newSessionPoolProject ?? activePoolProject;
-    clearBlankSession(blankSessionsRef.current, blankSessionTargetKey({
-      cwd: currentPool?.poolId ? null : newSessionCwd ?? activeCwd,
-      hostId: currentPool?.poolId ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId,
+    const prevBlankCwd = currentPool?.poolId ? null : newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
+    const prevBlankHost = currentPool?.poolId ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId;
+    const prevBlankTargetKey = blankSessionTargetKey({
+      cwd: prevBlankCwd,
+      hostId: prevBlankHost,
       poolId: currentPool?.poolId,
       projectId: currentPool?.projectId,
-    }));
+    });
+    clearBlankSession(blankSessionsRef.current, prevBlankTargetKey);
+    const fromRightKey = rightPanelSessionKey({
+      hostId: prevBlankHost ?? LOCAL_HOST_ID,
+      sessionId: null,
+      blankKey: prevBlankTargetKey ?? `${workspaceHostId}:default`,
+    });
+    const toRightKey = rightPanelSessionKey({
+      hostId: session.hostId ?? LOCAL_HOST_ID,
+      sessionId: session.id,
+    });
+    const migratedStore = migrateSessionRightPanelState(rightPanelStoreRef.current, fromRightKey, toRightKey);
+    if (migratedStore !== rightPanelStoreRef.current) {
+      rightPanelStoreRef.current = migratedStore;
+      saveRightPanelStore(migratedStore);
+      setRightPanelStore(migratedStore);
+    }
     setNewSessionCwd(null);
     setNewSessionPoolProject(null);
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id, session.hostId);
     router.replace(sessionNavigationUrl(session));
-  }, [router, hydrateSelectedSession, newSessionPoolProject, activePoolProject, newSessionCwd, activeCwd, newSessionHostId, activeHostId]);
+  }, [router, hydrateSelectedSession, newSessionPoolProject, activePoolProject, newSessionCwd, activeCwd, newSessionHostId, activeHostId, selectedSession, workspaceHostId]);
 
   const handleSessionMoved = useCallback((oldId: string, newId: string) => {
     if (activeSessionIdRef.current !== oldId) return;
     const hostId = activeSelectedSessionHostId;
+    const fromRightKey = rightPanelSessionKey({ hostId: hostId ?? LOCAL_HOST_ID, sessionId: oldId });
+    const toRightKey = rightPanelSessionKey({ hostId: hostId ?? LOCAL_HOST_ID, sessionId: newId });
+    const migratedStore = migrateSessionRightPanelState(rightPanelStoreRef.current, fromRightKey, toRightKey);
+    if (migratedStore !== rightPanelStoreRef.current) {
+      rightPanelStoreRef.current = migratedStore;
+      saveRightPanelStore(migratedStore);
+      setRightPanelStore(migratedStore);
+    }
     activeSessionIdRef.current = newId;
     activeSessionTargetRef.current = { id: newId, hostId };
     setSelectedSession((current) => current && sameSessionTarget(current, { id: oldId, hostId }) ? { ...current, id: newId, path: "" } : current);
@@ -1722,7 +1858,7 @@ export function AppShell({ appName }: { appName: string }) {
         });
       })
       .catch(() => window.location.assign(sessionUrl));
-  }, [handleSelectSession, isCompactOverlay]);
+  }, [handleSelectSession, isCompactOverlay, setRightPanelOpen]);
 
   // Full-page Settings hides the chat, so its session counts as not viewed.
   useNotifications({ sessionId: settingsTab ? null : selectedSession?.id ?? null, locale, onOpenSession: openSessionById });
@@ -1794,6 +1930,14 @@ export function AppShell({ appName }: { appName: string }) {
     // The composer for this session can never be reopened, so its draft would
     // otherwise keep the exit guard armed for unreachable content.
     clearDraft(sessionId);
+    const deletedHostId = (selectedSession?.id === sessionId ? selectedSession.hostId : undefined) ?? LOCAL_HOST_ID;
+    const deletedKey = rightPanelSessionKey({ hostId: deletedHostId, sessionId });
+    const prunedStore = deleteSessionRightPanelState(rightPanelStoreRef.current, deletedKey);
+    if (prunedStore !== rightPanelStoreRef.current) {
+      rightPanelStoreRef.current = prunedStore;
+      saveRightPanelStore(prunedStore);
+      setRightPanelStore(prunedStore);
+    }
     setOpenSessionTabs((prev) => prev.filter((tab) => tab.id !== sessionId));
     setRefreshKey((k) => k + 1);
     if (selectedSession?.id === sessionId) {
@@ -1853,35 +1997,119 @@ export function AppShell({ appName }: { appName: string }) {
   }, [handleSelectSession, router]);
 
   const handleCloseFileTab = useCallback((tabId: string) => {
-    // Compute everything from the current list outside the updaters: no side
-    // effect inside a state updater, and no stale-closure read (the callback
-    // is recreated whenever fileTabs changes, but a batched double-close
-    // would still have read the pre-close list from the closure).
-    const next = fileTabs.filter((t) => t.id !== tabId);
-    setFileTabs(next);
-    // The panel now hosts the Explorer tab, so it stays open: closing the
-    // last file falls back to the explorer instead of hiding the panel.
-    if (next.length === 0) setRightView("explorer");
-    setActiveFileTabId((cur) => {
-      if (cur !== tabId) return cur;
-      return next.length > 0 ? next[next.length - 1].id : null;
-    });
-  }, [fileTabs]);
+    updateCurrentRightPanel((current) => closeTabInState(current, tabId));
+  }, [updateCurrentRightPanel]);
 
-  const handleOpenFile = useCallback((filePath: string, fileName: string, source: WorkspaceFileSource) => {
-    const absolute = filePath.startsWith("/") || filePath.startsWith("~/") || filePath.startsWith("\\\\") || /^[a-zA-Z]:[\\/]/.test(filePath);
-    const rooted = !absolute && source.cwd ? joinFilePath(source.cwd, filePath) : filePath;
-    const target = filePath.startsWith("~/") ? filePath : normalizeLocalPath(rooted);
-    const tabId = `file:${source.sessionId ?? hostProjectKey(source.hostId, source.cwd ?? "")}:${target}`;
-    setFileTabs((prev) => prev.some((tab) => tab.id === tabId)
-      ? prev
-      : [...prev, { id: tabId, label: fileName, filePath: target, hostId: source.hostId, sourceCwd: source.cwd, sourceSessionId: source.sessionId }]);
-    setActiveFileTabId(tabId);
-    setRightView("file");
-    setRightPanelOpen(true);
-    // On mobile the file panel is full-screen; close the drawer so it shows.
-    if (isMobile) setSidebarOpen(false);
-  }, [isMobile]);
+  const openResource = useCallback(
+    (resource: OpenResourceInput, lineTarget?: { startLine: number; endLine?: number }) => {
+      const targetKey = rightPanelKeyRef.current;
+      const baseStore = rightPanelStoreRef.current;
+      const current = getSessionRightPanelState(baseStore, targetKey);
+      const nonce = ++resourceNonceRef.current;
+      const { nextState, tabId, alreadyVisible } = openResourceInState(
+        current,
+        resource,
+        lineTarget ? { lineTarget, nonce } : undefined,
+      );
+      const updatedStore = upsertSessionRightPanelState(baseStore, targetKey, nextState);
+      rightPanelStoreRef.current = updatedStore;
+      saveRightPanelStore(updatedStore);
+      setRightPanelStore(updatedStore);
+      setRightPanelHasOpened(true);
+      if (alreadyVisible) {
+        setRevealFlash({ tabId, nonce });
+      }
+      // On mobile the file panel is full-screen; close the drawer so it shows.
+      if (isMobile) setSidebarOpen(false);
+    },
+    [isMobile],
+  );
+
+  const handleOpenFile = useCallback(
+    (filePath: string, fileName: string, source: WorkspaceFileSource, options?: FileOpenOptions) => {
+      openResource(
+        {
+          kind: "file",
+          label: fileName || getFileName(filePath),
+          filePath,
+          hostId: source.hostId,
+          sourceSessionId: source.sessionId ?? null,
+          sourceCwd: source.cwd ?? null,
+        },
+        options?.startLine ? { startLine: options.startLine, endLine: options.endLine } : undefined,
+      );
+    },
+    [openResource],
+  );
+
+  const openDiffResource = useCallback(
+    (
+      input: {
+        filePath: string;
+        label: string;
+        patch?: string | null;
+        status?: GitFileStatus["status"] | RightPanelTab["diffStatus"];
+      },
+      source: WorkspaceFileSource,
+    ) => {
+      const mappedStatus: RightPanelTab["diffStatus"] | undefined =
+        input.status === "untracked" || input.status === "conflict" ? "modified" : input.status;
+      openResource({
+        kind: "diff",
+        label: input.label || getFileName(input.filePath),
+        filePath: input.filePath,
+        hostId: source.hostId,
+        sourceSessionId: source.sessionId ?? null,
+        sourceCwd: source.cwd ?? null,
+        diffPatch: input.patch ?? undefined,
+        diffStatus: mappedStatus,
+      });
+    },
+    [openResource],
+  );
+
+  const handleOpenDiff = useCallback(
+    (file: TurnChangedFile, source: WorkspaceFileSource) => {
+      openDiffResource(
+        { filePath: file.filePath, label: file.fileName, patch: file.patch, status: file.action },
+        source,
+      );
+    },
+    [openDiffResource],
+  );
+
+  const handleOpenDiffTab = useCallback(
+    (
+      filePath: string,
+      fileName: string,
+      source: WorkspaceFileSource,
+      options?: { patch?: string | null; status?: GitFileStatus["status"] },
+    ) => {
+      openDiffResource(
+        { filePath, label: fileName, patch: options?.patch, status: options?.status },
+        source,
+      );
+    },
+    [openDiffResource],
+  );
+
+  const handleOpenSubagentInPanel = useCallback(
+    (subagent: { id: string; agent?: string; description?: string; task?: string }, source: WorkspaceFileSource) => {
+      openResource({
+        kind: "subagent",
+        label: subagent.agent ? `${subagent.agent} · ${subagent.id}` : subagent.id,
+        filePath: subagent.id,
+        hostId: source.hostId,
+        sourceSessionId: source.sessionId ?? null,
+        sourceCwd: source.cwd ?? null,
+        subagentId: subagent.id,
+        subagentAgent: subagent.agent,
+        subagentDescription: subagent.description,
+        subagentTask: subagent.task,
+      });
+    },
+    [openResource],
+  );
 
   // Agent open requests that wait for the user. URLs always ask unless the
   // user opted into opening links from the viewed session automatically; URLs
@@ -1982,11 +2210,6 @@ export function AppShell({ appName }: { appName: string }) {
       const cwd = comparableProjectPath(sessionCwd);
       return cwd === root || cwd.startsWith(`${root}/`);
     });
-  // Host of what the user is looking at: the open session's, else the new
-  // chat's, else the sidebar's selection. Undefined is this machine.
-  const currentHostId = selectedSession ? remoteHostId(selectedSession.hostId) : newSessionCwd !== null ? newSessionHostId : activeHostId;
-  const remoteHost = currentHostId !== undefined;
-  const workspaceHostId = currentHostId ?? LOCAL_HOST_ID;
   const sidebarCwd = (activeHostId ?? LOCAL_HOST_ID) === workspaceHostId ? activeCwd : null;
   const explorerCwd = selectedSession
     ? (sessionWorktreeRemoved ? sidebarCwd : sessionCwd)
@@ -2028,17 +2251,20 @@ export function AppShell({ appName }: { appName: string }) {
     setRevealTarget({ path: activeFileTab.filePath, hostId: activeFileTab.hostId });
     setRightView("explorer");
     setRightPanelOpen(true);
-  }, [activeFileTab, selectedSession?.id, workspaceHostId, t]);
+  }, [activeFileTab, selectedSession?.id, setRightPanelOpen, setRightView, workspaceHostId, t]);
 
   const handleSelectFileTab = useCallback((tabId: string) => {
-    setActiveFileTabId(tabId);
-    setRightView("file");
-  }, []);
+    updateCurrentRightPanel((current) => ({
+      ...current,
+      activeTabId: tabId,
+      rightView: "file",
+    }));
+  }, [updateCurrentRightPanel]);
   // Stable selectors for the memoized RightPanel: inline arrows here would be
   // new identities every render and defeat the memo boundary.
   const handleSelectRightView = useCallback((view: RightPanelView) => {
     setRightView(view);
-  }, []);
+  }, [setRightView]);
 
   const handleRevealDone = useCallback(() => {
     setRevealTarget((current) => current === revealTarget ? null : current);
@@ -2049,15 +2275,49 @@ export function AppShell({ appName }: { appName: string }) {
   }, []);
 
   const handleCloseOtherFileTabs = useCallback(() => {
-    if (!activeFileTab) return;
-    setFileTabs([activeFileTab]);
-  }, [activeFileTab]);
+    updateCurrentRightPanel((current) => {
+      const active = current.tabs.find((tab) => tab.id === current.activeTabId);
+      if (!active) return current;
+      return { ...current, tabs: [active] };
+    });
+  }, [updateCurrentRightPanel]);
 
   const handleCloseAllFileTabs = useCallback(() => {
-    setFileTabs([]);
-    setActiveFileTabId(null);
-    setRightView("explorer");
-  }, []);
+    updateCurrentRightPanel((current) => ({
+      ...current,
+      tabs: [],
+      activeTabId: null,
+      rightView: "empty",
+    }));
+  }, [updateCurrentRightPanel]);
+
+  const handleUpdateFileTab = useCallback(
+    (
+      tabId: string,
+      patch: Partial<Pick<RightPanelTab, "rendererMode" | "wrapLines" | "scrollTop" | "diffLayout">>,
+    ) => {
+      updateCurrentRightPanel((current) => updateTabInState(current, tabId, patch));
+    },
+    [updateCurrentRightPanel],
+  );
+
+  const handleCompanionTreeOpenChange = useCallback(
+    (open: boolean) => {
+      updateCurrentRightPanel((current) =>
+        current.companionTreeOpen === open ? current : { ...current, companionTreeOpen: open },
+      );
+    },
+    [updateCurrentRightPanel],
+  );
+
+  const handleCompanionTreeWidthChange = useCallback(
+    (width: number) => {
+      updateCurrentRightPanel((current) =>
+        current.companionTreeWidth === width ? current : { ...current, companionTreeWidth: width },
+      );
+    },
+    [updateCurrentRightPanel],
+  );
 
   const handleViewFullHistory = useCallback(() => {
     if (!selectedSession) return;
@@ -2073,9 +2333,6 @@ export function AppShell({ appName }: { appName: string }) {
   }, [selectedSession]);
 
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
-  const effectivePoolProject = selectedSession ? null : newSessionPoolProject ?? activePoolProject;
-  const effectiveNewSessionCwd = effectivePoolProject ? null : newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
-  const newSessionHost = effectivePoolProject ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId;
   const newSessionHostKey = effectivePoolProject ? projectTargetId(effectivePoolProject) : newSessionHost ?? LOCAL_HOST_ID;
   const newSessionProject = effectivePoolProject ? projectIdentity(effectivePoolProject) : (workspaceOptions.cwd === effectiveNewSessionCwd && workspaceOptions.hostId === newSessionHostKey ? workspaceOptions.selectedProject : null) ?? effectiveNewSessionCwd ?? "";
   // The panel's target is the group the sidebar lists the project under: the cluster for a member's pinned project. The real host (above) is where the session runs.
@@ -2092,14 +2349,6 @@ export function AppShell({ appName }: { appName: string }) {
   const settingsTarget = activeCwd ? { hostId: activeHostId } : selectedSession ?? (newSessionCwd !== null ? { hostId: newSessionHostId } : effectivePoolProject);
   const clusterSettings = isClusterTarget(settingsTarget, settingsHostId, pools);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null || effectivePoolProject !== null;
-  const currentBlankTargetKey = selectedSession === null
-    ? blankSessionTargetKey({
-        cwd: effectiveNewSessionCwd,
-        hostId: newSessionHost,
-        poolId: effectivePoolProject?.poolId,
-        projectId: effectivePoolProject?.projectId,
-      })
-    : null;
   const handleNewSessionInitialization = useCallback((initialization: string) => {
     setNewSessionCreation((current) => current.id === newSessionCreationId && current.initialization === undefined ? { ...current, initialization } : current);
     if (currentBlankTargetKey && newSessionCreationId) {
@@ -2830,31 +3079,36 @@ export function AppShell({ appName }: { appName: string }) {
               />
             )}
             {!isMobile && <NotificationBell open={notificationsOpen} onOpenChange={setNotificationsOpen} />}
-            <button
-              type="button"
-              className="shell-toolbar-btn shell-panel-opener ui-focus-ring"
-              onClick={() => {
-                // Unread notifications turn the panel toggle into their shortcut.
-                if (opensNotifications) {
-                  setRightView("notifications");
-                  setRightPanelOpen(true);
-                } else {
-                  setRightPanelOpen((open) => !open);
-                }
-              }}
-              aria-expanded={rightPanelOpen}
-              aria-controls="workspace-file-panel"
-              aria-pressed={rightPanelOpen}
-              title={panelOpenerLabel}
-              aria-label={panelOpenerLabel}
-            >
-              <PanelRight size={16} strokeWidth={1.8} aria-hidden="true" />
-              {isMobile && unreadNotifications > 0 && (
-                <span aria-hidden="true" className="panel-opener-badge">
-                  {unreadNotifications > 99 ? "99+" : unreadNotifications}
-                </span>
-              )}
-            </button>
+            {(isMobile || !rightPanelOpen || shellColumns.rightDerivedCollapsed) && (
+              <button
+                type="button"
+                className="shell-toolbar-btn shell-panel-opener ui-focus-ring"
+                onClick={() => {
+                  // Unread notifications turn the panel toggle into their shortcut.
+                  if (opensNotifications) {
+                    setRightView("notifications");
+                    setRightPanelOpen(true);
+                  } else {
+                    setRightPanelOpen((open) => !open);
+                  }
+                }}
+                style={isMobile && rightPanelOpen ? { visibility: "hidden", pointerEvents: "none" } : undefined}
+                aria-hidden={isMobile && rightPanelOpen ? true : undefined}
+                tabIndex={isMobile && rightPanelOpen ? -1 : undefined}
+                aria-expanded={rightPanelOpen}
+                aria-controls="workspace-file-panel"
+                aria-pressed={rightPanelOpen}
+                title={panelOpenerLabel}
+                aria-label={panelOpenerLabel}
+              >
+                <PanelRight size={16} strokeWidth={1.8} aria-hidden="true" />
+                {isMobile && unreadNotifications > 0 && (
+                  <span aria-hidden="true" className="panel-opener-badge">
+                    {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
         </div>
@@ -2995,6 +3249,9 @@ export function AppShell({ appName }: { appName: string }) {
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
               onOpenFile={selectedSession || !effectivePoolProject ? handleOpenFile : undefined}
+              onOpenDiff={selectedSession || !effectivePoolProject ? handleOpenDiff : undefined}
+              onOpenSubagentInPanel={selectedSession ? handleOpenSubagentInPanel : undefined}
+              onSubagentsSnapshotChange={setLiveSubagentSnapshot}
               onOpenUrl={handleSessionOpenUrl}
               onBranchDataChange={handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
@@ -3103,10 +3360,12 @@ export function AppShell({ appName }: { appName: string }) {
         isMobile={isMobile}
         isCompactOverlay={isCompactOverlay}
         onOpenFile={handleOpenFile}
+        onOpenDiffTab={handleOpenDiffTab}
         onSelectFileTab={handleSelectFileTab}
         onCloseFileTab={handleCloseFileTab}
         onCloseOtherFileTabs={handleCloseOtherFileTabs}
         onCloseAllFileTabs={handleCloseAllFileTabs}
+        onUpdateFileTab={handleUpdateFileTab}
         onMentionActiveFile={handleMentionActiveFile}
         onCopyActiveFilePath={handleCopyActiveFilePath}
         onDownloadActiveFile={handleDownloadActiveFile}
@@ -3125,6 +3384,12 @@ export function AppShell({ appName }: { appName: string }) {
         rightPanelTrackWidth={shellColumns.rightTrackWidth}
         settingsOpen={Boolean(settingsTab)}
         onToggleFullscreen={() => setRightPanelMode((mode) => (mode === "fullscreen" ? "push" : "fullscreen"))}
+        revealFlash={revealFlash}
+        companionTreeOpen={companionTreeOpen}
+        companionTreeWidth={companionTreeWidth}
+        onCompanionTreeOpenChange={handleCompanionTreeOpenChange}
+        onCompanionTreeWidthChange={handleCompanionTreeWidthChange}
+        liveSubagentSnapshot={liveSubagentSnapshot}
       />
       )}
 

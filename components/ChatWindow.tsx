@@ -46,6 +46,10 @@ import { isLinkUp, type HostStatus } from "@/lib/hosts/host";
 import { newChatDraftKey } from "@/lib/project-ordering";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
+import type { FileOpenOptions } from "./FileViewer";
+import type { TaskSubagentPanelTarget } from "./MessageView-task-panel";
+import type { TurnChangedFile } from "@/lib/turn-changed-files";
+import type { SubagentActivityEvent } from "@/lib/subagent-types";
 import { getFileName } from "@/lib/file-paths";
 
 interface Props {
@@ -90,7 +94,15 @@ interface Props {
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
   onSessionStatsPanelOpen?: () => void;
   onProviderUsageContextChange?: (context: ProviderUsageContext | null) => void;
-  onOpenFile?: (filePath: string, name: string, source: WorkspaceFileSource) => void;
+  onOpenFile?: (filePath: string, name: string, source: WorkspaceFileSource, options?: FileOpenOptions) => void;
+  onOpenDiff?: (file: TurnChangedFile, source: WorkspaceFileSource) => void;
+  onOpenSubagentInPanel?: (subagent: { id: string; agent?: string; description?: string; task?: string }, source: WorkspaceFileSource) => void;
+  onSubagentsSnapshotChange?: (snapshot: {
+    sessionId: string | null;
+    subagents: SubagentInfo[];
+    subagentEvents: Record<string, SubagentActivityEvent[]>;
+    subagentTranscriptVersions: Record<string, number>;
+  }) => void;
   /** Handles the open_url host tool; returns the result text for the agent. */
   onOpenUrl?: (url: string) => string;
   onGenerationSpeedChange?: (speed: GenerationSpeedInfo | null) => void;
@@ -235,7 +247,10 @@ interface CommittedTranscriptProps {
   handleEdit: (entryId: string, content: string) => Promise<boolean>;
   modelNames: Record<string, string>;
   messageCwd: string | undefined;
-  onOpenFile?: (filePath: string) => void;
+  hostId: string;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
+  onOpenDiff?: (file: TurnChangedFile) => void;
+  onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void;
   sessionId: string | undefined;
   toolCallsDefaultCollapsed: boolean;
   /** Fold a running turn's tool calls; off restores the flat live tail. */
@@ -262,7 +277,7 @@ interface CommittedTranscriptProps {
  */
 const CommittedTranscript = memo(function CommittedTranscript({
   messages, entryIds, conversationMeta, messageRefs, isStreaming, sessionBusy, isCompacting, externalRunActive, isNew, forkingEntryId, editingEntryId,
-  handleFork, handleEdit, modelNames, messageCwd, onOpenFile, sessionId,
+  handleFork, handleEdit, modelNames, messageCwd, hostId, onOpenFile, onOpenDiff, onOpenSubagentInPanel, sessionId,
   toolCallsDefaultCollapsed, hideToolActivity, neverFoldActivity, showToolCallsUnfolded, expandThinkingByDefault, hideThinkingBlock, visibleCount, nearBottom, sentinelRef, handleLoadMoreClick,
 }: CommittedTranscriptProps) {
   const { t } = useI18n();
@@ -308,6 +323,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
         modelNames={modelNames}
         cwd={messageCwd}
         onOpenFile={onOpenFile}
+        onOpenSubagentInPanel={onOpenSubagentInPanel}
         entryId={entryIds[idx]}
         forkEntryId={forkTarget?.entryId}
         forkEditsPrompt={forkTarget?.editPrompt}
@@ -344,15 +360,14 @@ const CommittedTranscript = memo(function CommittedTranscript({
     () => planTranscriptRows(messages, { hideThinking: hideThinkingBlock, showThinking: expandThinkingByDefault, showToolCalls: showToolCallsUnfolded, neverFold: neverFoldActivity }),
     [messages, hideThinkingBlock, expandThinkingByDefault, showToolCallsUnfolded, neverFoldActivity],
   );
+  const isTrailingActiveTurn = (row: TranscriptRow): boolean =>
+    row.kind === "group" && (sessionBusy || externalRunActive || isStreaming) && row.endIndex === messages.length && row.userIndex === lastAnchorIdx;
   const rendersFlat = (row: TranscriptRow): boolean => {
     if (row.kind !== "group") return false;
     // With "Hide tool activity while working" on (the default) the running turn
     // folds like a finished one; off restores the flat tail.
     if (hideToolActivity) return false;
-    // `sessionBusy` only goes true for a run omp-web owns, so a session driven
-    // by another `omp` process would never get a live tail; the transcript-tail
-    // heuristic supplies that missing case.
-    return (sessionBusy || externalRunActive || isStreaming) && row.endIndex === messages.length && row.userIndex === lastAnchorIdx;
+    return isTrailingActiveTurn(row);
   };
 
   // Anchor the render window while the user is reading history: the plain
@@ -381,7 +396,20 @@ const CommittedTranscript = memo(function CommittedTranscript({
       rendered.push(renderMessage(row.index));
       continue;
     }
-    rendered.push(...renderTranscriptGroupRow(row, { messages, renderMessage, flat: rendersFlat(row), messageRefs, visibleRefIndexByMessage }));
+    rendered.push(...renderTranscriptGroupRow(row, {
+      messages,
+      renderMessage,
+      flat: rendersFlat(row),
+      activeTurn: isTrailingActiveTurn(row),
+      messageRefs,
+      visibleRefIndexByMessage,
+      toolResultsMap,
+      cwd: messageCwd,
+      hostId,
+      sessionId,
+      onOpenDiff,
+      onOpenFile,
+    }));
   }
   return (
     <>
@@ -400,15 +428,21 @@ const CommittedTranscript = memo(function CommittedTranscript({
   );
 });
 
-export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenDiff: onOpenWorkspaceDiff, onOpenSubagentInPanel: onOpenWorkspaceSubagentInPanel, onSubagentsSnapshotChange, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
     cwd: session?.cwd ?? newSessionCwd, sessionId: session?.id ?? null,
   }), [session?.hostId, session?.cwd, session?.id, newSessionHostId, newSessionCwd]);
   const onOpenFile = useMemo(() => onOpenWorkspaceFile
-    ? (filePath: string) => onOpenWorkspaceFile(filePath, getFileName(filePath), fileSource)
+    ? (filePath: string, options?: FileOpenOptions) => onOpenWorkspaceFile(filePath, getFileName(filePath), fileSource, options)
     : undefined, [onOpenWorkspaceFile, fileSource]);
+  const onOpenDiff = useMemo(() => onOpenWorkspaceDiff
+    ? (file: TurnChangedFile) => onOpenWorkspaceDiff(file, fileSource)
+    : undefined, [onOpenWorkspaceDiff, fileSource]);
+  const onOpenSubagent = useMemo(() => onOpenWorkspaceSubagentInPanel
+    ? (target: { id: string; agent?: string; description?: string; task?: string }) => onOpenWorkspaceSubagentInPanel(target, fileSource)
+    : undefined, [onOpenWorkspaceSubagentInPanel, fileSource]);
   const { playDoneSound, unlockAudio } = useAudio();
   const isMobile = useIsMobile();
   const internalChatInputRef = useRef<ChatInputHandle | null>(null);
@@ -622,6 +656,15 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
   const openAgentLink = useCallback((candidateIds: string[]) => {
     setSelectedSubagent(agentLinkTarget(candidateIds, subagentsRef.current));
   }, []);
+  const liveSnapshotSessionId = session?.id ?? sessionIdRef.current ?? null;
+  useEffect(() => {
+    onSubagentsSnapshotChange?.({
+      sessionId: liveSnapshotSessionId,
+      subagents,
+      subagentEvents,
+      subagentTranscriptVersions,
+    });
+  }, [liveSnapshotSessionId, onSubagentsSnapshotChange, subagentEvents, subagentTranscriptVersions, subagents]);
   const [composerMinimized, setComposerMinimized] = useState(false);
   const minimizedExpandRef = useRef<HTMLButtonElement | null>(null);
   // True while the viewport is at/near the conversation bottom. Drives the
@@ -1174,6 +1217,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
         transcriptVersion={selectedSubagent ? (subagentTranscriptVersions[selectedSubagent.id] ?? 0) : 0}
         events={selectedSubagent ? (subagentEvents[selectedSubagent.id] ?? []) : undefined}
         onClose={() => setSelectedSubagent(null)}
+        onOpenInRightPanel={onOpenSubagent}
       />
 
       <BtwHistoryDialog
@@ -1323,7 +1367,10 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
               handleEdit={handleEdit}
               modelNames={modelNames}
               messageCwd={messageCwd}
+              hostId={fileSource.hostId}
               onOpenFile={onOpenFile}
+              onOpenDiff={onOpenDiff}
+              onOpenSubagentInPanel={onOpenSubagent}
               sessionId={session?.id ?? sessionIdRef.current ?? undefined}
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               hideToolActivity={hideToolActivity}
@@ -1460,6 +1507,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
                   todoPhases={todoPhases}
                   subagents={subagents}
                   onSelectSubagent={setSelectedSubagent}
+                  onOpenSubagentInPanel={onOpenSubagent}
                   btw={btwPanel}
                   liveStatus={composerStatusText}
                 />

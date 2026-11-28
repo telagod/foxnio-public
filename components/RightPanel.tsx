@@ -1,7 +1,8 @@
 "use client";
 
-import { memo, useCallback, useEffect, useState, type Ref, type RefObject } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import {
+  Activity,
   AtSign,
   ChevronsDownUp,
   Copy,
@@ -10,28 +11,47 @@ import {
   Files,
   Folder,
   GitBranch,
+  GitFork,
   LocateFixed,
   Maximize2,
   Minimize2,
+  PanelRightClose,
   RefreshCw,
   Search,
   Upload,
-  X,
 } from "lucide-react";
-import { TabBar, type Tab } from "./TabBar";
+import { TabBar, type Tab, type TabBarCustomTab } from "./TabBar";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import { GitChangesPanel } from "./GitChangesPanel";
-import { FileViewer } from "./FileViewer";
+import { FileViewer, type FileOpenOptions } from "./FileViewer";
+import { DiffReviewTab } from "./DiffReviewTab";
+import { SubagentSidePanel } from "./SubagentSidePanel";
 import { NotificationActions, NotificationList } from "./NotificationList";
 import { useUnreadNotificationCount } from "@/lib/notification-history";
 import { WorktreesPanel } from "./WorktreesPanel";
 import { ConnectionDiagnosticsPanel } from "./ConnectionDiagnostics";
 import type { WorktreeContext } from "./SessionSidebar-helpers";
+import type { SubagentInfo } from "@/hooks/useAgentSession";
+import type { SubagentActivityEvent } from "@/lib/subagent-types";
+import type { GitFileStatus } from "@/lib/git-types";
+import type { RightPanelTab, RightPanelView } from "@/lib/right-panel-state";
 import { useI18n } from "@/lib/i18n";
 import { getFileName } from "@/lib/file-paths";
 import type { WorkspaceFileSource } from "@/lib/workspace-types";
 
-export type RightPanelView = "explorer" | "git" | "notifications" | "worktrees" | "connection" | "file";
+export type { RightPanelView };
+
+export interface RightPanelCustomTab extends Omit<TabBarCustomTab, "selected" | "onSelect"> {
+  id: `custom:${string}`;
+  render: () => ReactNode;
+}
+
+export interface RightPanelSubagentSnapshot {
+  sessionId: string | null;
+  subagents: SubagentInfo[];
+  subagentEvents: Record<string, SubagentActivityEvent[]>;
+  subagentTranscriptVersions: Record<string, number>;
+}
 
 interface Props {
   fileTabs: Tab[];
@@ -64,11 +84,21 @@ interface Props {
   explorerRefreshing: boolean;
   isMobile: boolean;
   isCompactOverlay: boolean;
-  onOpenFile: (filePath: string, fileName: string, source: WorkspaceFileSource) => void;
+  onOpenFile: (filePath: string, fileName: string, source: WorkspaceFileSource, options?: FileOpenOptions) => void;
+  onOpenDiffTab?: (
+    filePath: string,
+    fileName: string,
+    source: WorkspaceFileSource,
+    options?: { patch?: string | null; status?: GitFileStatus["status"] },
+  ) => void;
   onSelectFileTab: (id: string) => void;
   onCloseFileTab: (id: string) => void;
   onCloseOtherFileTabs: () => void;
   onCloseAllFileTabs: () => void;
+  onUpdateFileTab?: (
+    tabId: string,
+    patch: Partial<Pick<RightPanelTab, "rendererMode" | "wrapLines" | "scrollTop" | "diffLayout">>,
+  ) => void;
   onMentionActiveFile: () => void;
   onCopyActiveFilePath: () => void;
   onDownloadActiveFile: () => void;
@@ -87,13 +117,15 @@ interface Props {
   rightPanelTrackWidth?: number;
   settingsOpen?: boolean;
   onToggleFullscreen?: () => void;
+  revealFlash?: { tabId: string; nonce: number } | null;
+  companionTreeOpen?: boolean;
+  companionTreeWidth?: number;
+  onCompanionTreeOpenChange?: (open: boolean) => void;
+  onCompanionTreeWidthChange?: (width: number) => void;
+  liveSubagentSnapshot?: RightPanelSubagentSnapshot | null;
+  customTabs?: RightPanelCustomTab[];
 }
 
-// Memo boundary: AppShell re-renders on polls, timers, and session updates
-// while agents run. The panel hosts the full file tree, the changes list, and
-// every open viewer — reconciling all of that per update janks the chat, so
-// this component only re-renders when one of its own props actually changes
-// (all callbacks are useCallback-stable in AppShell for the same reason).
 export const RightPanel = memo(function RightPanel({
   fileTabs,
   activeFileTabId,
@@ -124,10 +156,12 @@ export const RightPanel = memo(function RightPanel({
   isMobile,
   isCompactOverlay,
   onOpenFile,
+  onOpenDiffTab,
   onSelectFileTab,
   onCloseFileTab,
   onCloseOtherFileTabs,
   onCloseAllFileTabs,
+  onUpdateFileTab,
   onMentionActiveFile,
   onCopyActiveFilePath,
   onDownloadActiveFile,
@@ -146,6 +180,13 @@ export const RightPanel = memo(function RightPanel({
   rightPanelTrackWidth,
   settingsOpen = false,
   onToggleFullscreen,
+  revealFlash = null,
+  companionTreeOpen = false,
+  companionTreeWidth,
+  onCompanionTreeOpenChange,
+  onCompanionTreeWidthChange,
+  liveSubagentSnapshot = null,
+  customTabs = [],
 }: Props) {
   const { t } = useI18n();
   const isFullscreen = rightPanelMode === "fullscreen";
@@ -162,10 +203,14 @@ export const RightPanel = memo(function RightPanel({
     onOpenFile(filePath, fileName, { hostId, sessionId: sourceSessionId ?? null, cwd: explorerCwd });
   }, [onOpenFile, hostId, sourceSessionId, explorerCwd]);
   const activeFileTab = fileTabs.find((tab) => tab.id === activeFileTabId) ?? null;
-  const activeFileMatchesSource = activeFileTab?.hostId === hostId && (activeFileTab?.sourceSessionId ?? null) === (sourceSessionId ?? null);
+  const activeTabKind = activeFileTab?.kind ?? "file";
+  const activeFileMatchesSource =
+    activeFileTab?.hostId === hostId &&
+    (activeFileTab?.sourceSessionId ?? null) === (sourceSessionId ?? null);
   const gitBadge = explorerIsRepo ? explorerGitCount : 0;
   const unreadNotifications = useUnreadNotificationCount();
-  const [visitedViews, setVisitedViews] = useState<Set<RightPanelView>>(() => new Set(["explorer"]));
+
+  const [visitedViews, setVisitedViews] = useState<Set<RightPanelView>>(() => new Set([rightView]));
   useEffect(() => {
     setVisitedViews((previous) => {
       if (previous.has(rightView)) return previous;
@@ -175,9 +220,27 @@ export const RightPanel = memo(function RightPanel({
     });
   }, [rightView]);
 
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [revealFlashing, setRevealFlashing] = useState(false);
+  useEffect(() => {
+    if (!revealFlash || !panelEffectivelyVisible || rightView !== "file" || activeFileTabId !== revealFlash.tabId) {
+      return;
+    }
+    const stageEl = stageRef.current;
+    if (stageEl) {
+      stageEl.style.animation = "none";
+      void stageEl.offsetHeight;
+      stageEl.style.animation = "";
+    }
+    setRevealFlashing(true);
+    const timer = setTimeout(() => setRevealFlashing(false), 600);
+    return () => clearTimeout(timer);
+  }, [activeFileTabId, panelEffectivelyVisible, revealFlash, rightView]);
+
+  const showEmptyLanding = rightView === "empty" || (rightView === "file" && fileTabs.length === 0);
+
   return (
     <>
-      {/* Resize handle — desktop only, hidden while the panel is closed, derived-collapsed, or fullscreen */}
       {!isMobile && panelEffectivelyVisible && !isFullscreen && (
         <div
           className="right-panel-resize-handle"
@@ -205,7 +268,6 @@ export const RightPanel = memo(function RightPanel({
           onBlur={(e) => { e.currentTarget.style.background = "transparent"; }}
         />
       )}
-      {/* Right panel: file viewer — always mounted, width animated via CSS */}
       <aside
         id="workspace-file-panel"
         ref={rightPanelRef}
@@ -225,9 +287,20 @@ export const RightPanel = memo(function RightPanel({
           ...effectiveWidthStyle,
         }}
       >
-        {/* Right panel toolbar: tabs + editor integrations (chat, path, explorer) */}
-        <div className="right-panel-toolbar" style={{ display: "flex", alignItems: "center", flexShrink: 0, background: "var(--bg-panel)", borderBottom: "1px solid var(--border)", minHeight: "var(--shell-topbar-height)", flexWrap: "wrap" }}>
-          <div style={{ flex: isMobile ? "1 0 100%" : "1 1 160px", overflow: "hidden", minWidth: 0 }}>
+        {/* Minimal zero-redundant Chrome: TabBar forms the panel top edge, with fullscreen & collapse flush at the end */}
+        <div
+          className="right-panel-toolbar"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            flexShrink: 0,
+            background: "var(--bg-panel)",
+            borderBottom: "1px solid var(--border)",
+            minHeight: "var(--shell-topbar-height)",
+            flexWrap: isMobile ? "wrap" : "nowrap",
+          }}
+        >
+          <div style={{ flex: isMobile ? "1 0 100%" : "1 1 0%", overflow: "hidden", minWidth: 0 }}>
             <TabBar
               tabs={fileTabs}
               activeTabId={rightView === "file" ? activeFileTabId ?? "" : ""}
@@ -246,117 +319,130 @@ export const RightPanel = memo(function RightPanel({
               onSelectWorktrees={() => onSelectView("worktrees")}
               connectionSelected={rightView === "connection"}
               onSelectConnection={connectionDiagnosticsOn ? () => onSelectView("connection") : undefined}
+              customTabs={customTabs.map((customTab) => ({
+                ...customTab,
+                selected: rightView === customTab.id,
+                onSelect: () => onSelectView(customTab.id),
+              }))}
             />
           </div>
           {rightView === "explorer" ? (
             explorerCwd && (
-            <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("sessionSidebar.explorer")}>
-              <button
-                onClick={onToggleFileSearch}
-                title={t("fileExplorer.searchFiles")}
-                aria-label={t("fileExplorer.searchFiles")}
-                aria-pressed={fileSearchOpen}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: fileSearchOpen ? "var(--bg-hover)" : "none", border: "none", borderRadius: "var(--radius-control)", color: fileSearchOpen ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}
-                onMouseEnter={(e) => { if (fileSearchOpen) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { if (fileSearchOpen) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-              >
-                <Search size={13} strokeWidth={2} aria-hidden="true" />
-              </button>
-              <button
-                onClick={() => fileExplorerRef.current?.openUploadPicker()}
-                disabled={explorerUploadBusy}
-                title={t("sessionSidebar.uploadFilesTitle")}
-                aria-label={t("sessionSidebar.uploadFiles")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-dim)", cursor: explorerUploadBusy ? "default" : "pointer", opacity: explorerUploadBusy ? 0.6 : 1 }}
-                onMouseEnter={(e) => { if (explorerUploadBusy) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { if (explorerUploadBusy) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-              >
-                <Upload size={13} strokeWidth={2} aria-hidden="true" />
-              </button>
-              <button
-                onClick={() => fileExplorerRef.current?.collapseAll()}
-                title={t("sessionSidebar.collapseExplorer")}
-                aria-label={t("sessionSidebar.collapseExplorer")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, width: isMobile ? "auto" : 26, height: 26, padding: isMobile ? "0 8px" : 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-muted)", cursor: "pointer", fontSize: 11 }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "none"; }}
-              >
-                <ChevronsDownUp size={isMobile ? 16 : 13} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />
-                {isMobile && <span>{t("sessionSidebar.collapseExplorer")}</span>}
-              </button>
-              <button
-                aria-label={t("sessionSidebar.refreshExplorer")}
-                onClick={onExplorerRefresh}
-                title={t("sessionSidebar.refreshExplorer")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: explorerRefreshing ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}
-                onMouseEnter={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-              >
-                <RefreshCw size={13} strokeWidth={2} aria-hidden="true" className={explorerRefreshing ? "icon-spin" : undefined} />
-              </button>
-            </div>
+              <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("sessionSidebar.explorer")}>
+                <button
+                  onClick={onToggleFileSearch}
+                  title={t("fileExplorer.searchFiles")}
+                  aria-label={t("fileExplorer.searchFiles")}
+                  aria-pressed={fileSearchOpen}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: fileSearchOpen ? "var(--bg-hover)" : "none", border: "none", borderRadius: "var(--radius-control)", color: fileSearchOpen ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}
+                  onMouseEnter={(e) => { if (fileSearchOpen) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { if (fileSearchOpen) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <Search size={13} strokeWidth={2} aria-hidden="true" />
+                </button>
+                <button
+                  onClick={() => fileExplorerRef.current?.openUploadPicker()}
+                  disabled={explorerUploadBusy}
+                  title={t("sessionSidebar.uploadFilesTitle")}
+                  aria-label={t("sessionSidebar.uploadFiles")}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-dim)", cursor: explorerUploadBusy ? "default" : "pointer", opacity: explorerUploadBusy ? 0.6 : 1 }}
+                  onMouseEnter={(e) => { if (explorerUploadBusy) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { if (explorerUploadBusy) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <Upload size={13} strokeWidth={2} aria-hidden="true" />
+                </button>
+                <button
+                  onClick={() => fileExplorerRef.current?.collapseAll()}
+                  title={t("sessionSidebar.collapseExplorer")}
+                  aria-label={t("sessionSidebar.collapseExplorer")}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, width: isMobile ? "auto" : 26, height: 26, padding: isMobile ? "0 8px" : 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-muted)", cursor: "pointer", fontSize: 11 }}
+                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <ChevronsDownUp size={isMobile ? 16 : 13} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  {isMobile && <span>{t("sessionSidebar.collapseExplorer")}</span>}
+                </button>
+                <button
+                  aria-label={t("sessionSidebar.refreshExplorer")}
+                  onClick={onExplorerRefresh}
+                  title={t("sessionSidebar.refreshExplorer")}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: explorerRefreshing ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}
+                  onMouseEnter={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <RefreshCw size={13} strokeWidth={2} aria-hidden="true" className={explorerRefreshing ? "icon-spin" : undefined} />
+                </button>
+              </div>
             )
           ) : rightView === "git" ? (
             explorerCwd && (
-            <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("tabBar.git")}>
-              <button
-                aria-label={t("gitChanges.refreshChanges")}
-                onClick={onExplorerRefresh}
-                title={t("gitChanges.refreshChanges")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: explorerRefreshing ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}
-                onMouseEnter={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-              >
-                <RefreshCw size={13} strokeWidth={2} aria-hidden="true" className={explorerRefreshing ? "icon-spin" : undefined} />
-              </button>
-            </div>
+              <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("tabBar.git")}>
+                <button
+                  aria-label={t("gitChanges.refreshChanges")}
+                  onClick={onExplorerRefresh}
+                  title={t("gitChanges.refreshChanges")}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: explorerRefreshing ? "var(--accent)" : "var(--text-dim)", cursor: "pointer" }}
+                  onMouseEnter={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                  onMouseLeave={(e) => { if (explorerRefreshing) return; e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                >
+                  <RefreshCw size={13} strokeWidth={2} aria-hidden="true" className={explorerRefreshing ? "icon-spin" : undefined} />
+                </button>
+              </div>
             )
           ) : rightView === "notifications" ? (
             <NotificationActions />
           ) : rightView === "file" && activeFileTab && (
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={activeFileTab.filePath}>
-              <button
-                onClick={onMentionActiveFile}
-                disabled={!activeFileMatchesSource}
-                title={t("appShell.mentionFileInChat")}
-                aria-label={t("appShell.mentionFileInChat")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--accent)", cursor: activeFileMatchesSource ? "pointer" : "default", opacity: activeFileMatchesSource ? 1 : 0.45 }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
-              >
-                <AtSign size={13} strokeWidth={2.2} aria-hidden="true" />
-              </button>
-              <button
-                onClick={onCopyActiveFilePath}
-                title={t("appShell.copyFilePath")}
-                aria-label={t("appShell.copyFilePath")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-dim)", cursor: "pointer" }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-              >
-                <Copy size={13} strokeWidth={2} aria-hidden="true" />
-              </button>
-              <button
-                onClick={onRevealActiveFile}
-                disabled={!activeFileMatchesSource}
-                title={t(activeFileMatchesSource ? "appShell.revealInExplorer" : "appShell.revealSourceSession")}
-                aria-label={t("appShell.revealInExplorer")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: revealPath ? "var(--bg-hover)" : "none", border: "none", borderRadius: "var(--radius-control)", color: revealPath ? "var(--accent)" : "var(--text-dim)", cursor: activeFileMatchesSource ? "pointer" : "not-allowed", opacity: activeFileMatchesSource ? 1 : 0.5 }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = revealPath ? "var(--accent)" : "var(--text-dim)"; e.currentTarget.style.background = revealPath ? "var(--bg-hover)" : "none"; }}
-              >
-                <LocateFixed size={13} strokeWidth={2} aria-hidden="true" />
-              </button>
-              <button
-                onClick={onDownloadActiveFile}
-                title={t("fileExplorer.downloadFile")}
-                aria-label={t("fileExplorer.downloadFile")}
-                style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-dim)", cursor: "pointer" }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
-              >
-                <Download size={13} strokeWidth={2} aria-hidden="true" />
-              </button>
+              {activeTabKind !== "subagent" && (
+                <>
+                  <button
+                    onClick={onMentionActiveFile}
+                    disabled={!activeFileMatchesSource}
+                    title={t("appShell.mentionFileInChat")}
+                    aria-label={t("appShell.mentionFileInChat")}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--accent)", cursor: activeFileMatchesSource ? "pointer" : "default", opacity: activeFileMatchesSource ? 1 : 0.45 }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
+                  >
+                    <AtSign size={13} strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                  <button
+                    onClick={onCopyActiveFilePath}
+                    title={t("appShell.copyFilePath")}
+                    aria-label={t("appShell.copyFilePath")}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-dim)", cursor: "pointer" }}
+                    onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                  >
+                    <Copy size={13} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+              {activeTabKind === "file" && (
+                <>
+                  <button
+                    onClick={onRevealActiveFile}
+                    disabled={!activeFileMatchesSource}
+                    title={t(activeFileMatchesSource ? "appShell.revealInExplorer" : "appShell.revealSourceSession")}
+                    aria-label={t("appShell.revealInExplorer")}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: revealPath ? "var(--bg-hover)" : "none", border: "none", borderRadius: "var(--radius-control)", color: revealPath ? "var(--accent)" : "var(--text-dim)", cursor: activeFileMatchesSource ? "pointer" : "not-allowed", opacity: activeFileMatchesSource ? 1 : 0.5 }}
+                    onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.color = revealPath ? "var(--accent)" : "var(--text-dim)"; e.currentTarget.style.background = revealPath ? "var(--bg-hover)" : "none"; }}
+                  >
+                    <LocateFixed size={13} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                  <button
+                    onClick={onDownloadActiveFile}
+                    title={t("fileExplorer.downloadFile")}
+                    aria-label={t("fileExplorer.downloadFile")}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 26, height: 26, padding: 0, background: "none", border: "none", borderRadius: "var(--radius-control)", color: "var(--text-dim)", cursor: "pointer" }}
+                    onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                  >
+                    <Download size={13} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </>
+              )}
               {fileTabs.length > 1 && (
                 <button
                   onClick={onCloseOtherFileTabs}
@@ -381,28 +467,92 @@ export const RightPanel = memo(function RightPanel({
               </button>
             </div>
           )}
-          {!isMobile && onToggleFullscreen && (
+          <div className="right-panel-chrome-actions">
+            {!isMobile && onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                title={t(isFullscreen ? "appShell.exitFullscreenPanel" : "appShell.fullscreenPanel")}
+                aria-label={t(isFullscreen ? "appShell.exitFullscreenPanel" : "appShell.fullscreenPanel")}
+                aria-pressed={isFullscreen}
+                className="shell-toolbar-btn ui-focus-ring"
+              >
+                {isFullscreen ? <Minimize2 size={14} strokeWidth={1.9} aria-hidden="true" /> : <Maximize2 size={14} strokeWidth={1.9} aria-hidden="true" />}
+              </button>
+            )}
             <button
               type="button"
-              onClick={onToggleFullscreen}
-              title={t(isFullscreen ? "appShell.exitFullscreenPanel" : "appShell.fullscreenPanel")}
-              aria-label={t(isFullscreen ? "appShell.exitFullscreenPanel" : "appShell.fullscreenPanel")}
-              aria-pressed={isFullscreen}
-              className="shell-toolbar-btn ui-focus-ring"
+              onClick={onClose}
+              title={t("appShell.hideFilePanel")}
+              aria-label={t("appShell.hideFilePanel")}
+              className="shell-toolbar-btn right-panel-close-button ui-focus-ring"
             >
-              {isFullscreen ? <Minimize2 size={14} strokeWidth={1.9} aria-hidden="true" /> : <Maximize2 size={14} strokeWidth={1.9} aria-hidden="true" />}
+              <PanelRightClose size={15} strokeWidth={1.8} aria-hidden="true" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            title={t("appShell.hideFilePanel")}
-            aria-label={t("appShell.hideFilePanel")}
-            className="shell-toolbar-btn right-panel-close-button ui-focus-ring"
-          >
-            <X size={16} strokeWidth={1.8} aria-hidden="true" />
-          </button>
+          </div>
         </div>
+
+        {/* Empty-state quick-action landing page */}
+        {showEmptyLanding && (
+          <div className="right-panel-empty-state" data-right-empty="true">
+            <div className="right-panel-empty-hero">
+              <Files size={26} strokeWidth={1.5} aria-hidden="true" style={{ color: "var(--accent)" }} />
+              <div className="right-panel-empty-title">{t("rightPanel.emptyTitle")}</div>
+              <div className="right-panel-empty-subtitle">{t("rightPanel.emptySubtitle")}</div>
+            </div>
+            <div className="right-panel-empty-actions">
+              <button
+                type="button"
+                className="right-panel-empty-action ui-focus-ring"
+                onClick={() => onSelectView("explorer")}
+              >
+                <Folder size={15} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--accent)" }} />
+                <span>
+                  <strong>{t("rightPanel.quickExplorer")}</strong>
+                  <small>{t("rightPanel.quickExplorerHint")}</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="right-panel-empty-action ui-focus-ring"
+                onClick={() => onSelectView("git")}
+              >
+                <GitBranch size={15} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--status-modified)" }} />
+                <span>
+                  <strong>
+                    {t("rightPanel.quickGit")}
+                    {gitBadge > 0 && <span className="right-panel-empty-badge">{gitBadge}</span>}
+                  </strong>
+                  <small>{t("rightPanel.quickGitHint")}</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="right-panel-empty-action ui-focus-ring"
+                onClick={() => onSelectView("worktrees")}
+              >
+                <GitFork size={15} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--text-muted)" }} />
+                <span>
+                  <strong>{t("rightPanel.quickWorktrees")}</strong>
+                  <small>{t("rightPanel.quickWorktreesHint")}</small>
+                </span>
+              </button>
+              {connectionDiagnosticsOn && (
+                <button
+                  type="button"
+                  className="right-panel-empty-action ui-focus-ring"
+                  onClick={() => onSelectView("connection")}
+                >
+                  <Activity size={15} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--text-muted)" }} />
+                  <span>
+                    <strong>{t("rightPanel.quickConnection")}</strong>
+                    <small>{t("rightPanel.quickConnectionHint")}</small>
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Explorer tab view — kept mounted so expansion survives tab switches. */}
         <div id="workspace-file-panel-explorer" role="tabpanel" aria-label={t("sessionSidebar.explorer")} style={{ display: rightView === "explorer" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
@@ -476,7 +626,8 @@ export const RightPanel = memo(function RightPanel({
             </div>
           ))}
         </div>
-        {/* Git changes tab view — kept mounted so selection survives tab switches. */}
+
+        {/* Git changes tab view */}
         <div id="workspace-file-panel-git" role="tabpanel" aria-label={t("tabBar.git")} style={{ display: rightView === "git" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
           {visitedViews.has("git") && (explorerCwd ? (
             <GitChangesPanel
@@ -486,6 +637,17 @@ export const RightPanel = memo(function RightPanel({
               sourceSessionId={sourceSessionId}
               refreshKey={explorerRefreshKey}
               onOpenFile={openWorkspaceFile}
+              onOpenDiffTab={
+                onOpenDiffTab
+                  ? (filePath, fileName, opts) =>
+                      onOpenDiffTab(
+                        filePath,
+                        fileName,
+                        { hostId, sessionId: opts.sourceSessionId ?? sourceSessionId ?? null, cwd: explorerCwd },
+                        { patch: opts.patch, status: opts.status },
+                      )
+                  : undefined
+              }
               onAtMention={onAtMention}
               onRefreshDone={onExplorerRefreshDone}
             />
@@ -497,44 +659,135 @@ export const RightPanel = memo(function RightPanel({
             </div>
           ))}
         </div>
+
         <div id="workspace-file-panel-notifications" role="tabpanel" tabIndex={-1} aria-label={t("appShell.notifications")} className="ui-focus-ring" style={{ display: rightView === "notifications" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden", outline: "none" }}>
           {isMobile && visitedViews.has("notifications") && <NotificationList />}
         </div>
+
         <div id="workspace-file-panel-worktrees" role="tabpanel" aria-label={t("tabBar.worktrees")} style={{ display: rightView === "worktrees" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
-          {/* Keyed by repository so a draft branch or pending confirmation never carries over to another repo. */}
           {visitedViews.has("worktrees") && <WorktreesPanel key={worktrees ? `${worktrees.hostId}:${worktrees.projectRoot}` : ""} ctx={worktrees} />}
         </div>
+
         {connectionDiagnosticsOn && (
           <div id="workspace-file-panel-connection" role="tabpanel" aria-label={t("tabBar.connection")} style={{ display: rightView === "connection" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
             <ConnectionDiagnosticsPanel active={rightView === "connection" && rightPanelOpen} />
           </div>
         )}
-        {/* Keep open viewers mounted so switching tabs preserves scroll and preview state. */}
-        <div id="workspace-file-panel-file" role="tabpanel" aria-label={activeFileTab?.filePath ?? t("appShell.filePanel")} style={{ display: rightView === "file" ? "block" : "none", flex: 1, minHeight: 0, overflow: "hidden" }}>
-          {fileTabs.length > 0 ? fileTabs.map((tab) => (
-            <div key={tab.id} style={{ display: tab.id === activeFileTabId ? "block" : "none", height: "100%" }}>
-              <FileViewer
-                filePath={tab.filePath}
-                hostId={tab.hostId}
-                cwd={tab.sourceCwd ?? undefined}
-                sourceSessionId={tab.sourceSessionId}
-                gitRefreshKey={explorerRefreshKey}
-                active={tab.id === activeFileTabId && rightPanelOpen && rightView === "file"}
-                onMentionLines={tab.id === activeFileTabId && rightPanelOpen && rightView === "file" && activeFileMatchesSource ? onMentionLines : undefined}
-                onOpenFile={(filePath) => onOpenFile(
-                  filePath,
-                  getFileName(filePath),
-                  { hostId: tab.hostId, cwd: tab.sourceCwd, sessionId: tab.sourceSessionId ?? null },
+
+        {/* Extensible custom panels (Phase 5 FOX v2 seam) */}
+        {customTabs.map((customTab) => (
+          <div
+            key={customTab.id}
+            id={customTab.panelId}
+            role="tabpanel"
+            aria-label={customTab.label}
+            style={{ display: rightView === customTab.id ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}
+          >
+            {visitedViews.has(customTab.id) && customTab.render()}
+          </div>
+        ))}
+
+        {/* Keep open viewers mounted per session so switching tabs preserves scroll and preview state. */}
+        <div
+          ref={stageRef}
+          id="workspace-file-panel-file"
+          role="tabpanel"
+          aria-label={activeFileTab?.filePath ?? t("appShell.filePanel")}
+          className={`right-panel-tab-stage${revealFlashing ? " is-reveal-flash" : ""}`}
+          data-reveal-flash={revealFlashing ? "true" : undefined}
+          style={{
+            display: rightView === "file" && fileTabs.length > 0 ? "block" : "none",
+            flex: 1,
+            minHeight: 0,
+            overflow: "hidden",
+          }}
+        >
+          {fileTabs.map((tab) => {
+            const tabActive = tab.id === activeFileTabId && rightPanelOpen && rightView === "file";
+            const tabSourceSession = tab.sourceSessionId ?? sourceSessionId ?? null;
+            const liveMatchesSession =
+              liveSubagentSnapshot !== null && tabSourceSession === liveSubagentSnapshot.sessionId;
+            const subagentKey = tab.subagentId ?? tab.filePath;
+            const liveSubagent = liveMatchesSession
+              ? liveSubagentSnapshot.subagents.find((candidate) => candidate.id === subagentKey) ?? null
+              : null;
+
+            return (
+              <div key={tab.id} style={{ display: tab.id === activeFileTabId ? "block" : "none", height: "100%" }}>
+                {tab.kind === "diff" ? (
+                  <DiffReviewTab
+                    filePath={tab.filePath}
+                    hostId={tab.hostId}
+                    cwd={tab.sourceCwd ?? explorerCwd}
+                    sourceSessionId={tab.sourceSessionId}
+                    patch={tab.diffPatch}
+                    status={tab.diffStatus}
+                    layout={tab.diffLayout}
+                    active={tabActive}
+                    onLayoutChange={(layout) => onUpdateFileTab?.(tab.id, { diffLayout: layout })}
+                    onOpenFullFile={() =>
+                      onOpenFile(tab.filePath, getFileName(tab.filePath), {
+                        hostId: tab.hostId,
+                        cwd: tab.sourceCwd,
+                        sessionId: tab.sourceSessionId ?? null,
+                      })
+                    }
+                  />
+                ) : tab.kind === "subagent" ? (
+                  <SubagentSidePanel
+                    subagentId={subagentKey}
+                    sessionId={tabSourceSession}
+                    hostId={tab.hostId}
+                    cwd={tab.sourceCwd ?? explorerCwd}
+                    agent={tab.subagentAgent}
+                    description={tab.subagentDescription}
+                    task={tab.subagentTask}
+                    liveSubagent={liveSubagent}
+                    events={liveMatchesSession ? liveSubagentSnapshot.subagentEvents[subagentKey] : undefined}
+                    transcriptVersion={
+                      liveMatchesSession ? (liveSubagentSnapshot.subagentTranscriptVersions[subagentKey] ?? 0) : 0
+                    }
+                    active={tabActive}
+                    onOpenFile={(filePath) =>
+                      onOpenFile(filePath, getFileName(filePath), {
+                        hostId: tab.hostId,
+                        cwd: tab.sourceCwd ?? explorerCwd,
+                        sessionId: tabSourceSession,
+                      })
+                    }
+                  />
+                ) : (
+                  <FileViewer
+                    filePath={tab.filePath}
+                    hostId={tab.hostId}
+                    cwd={tab.sourceCwd ?? undefined}
+                    sourceSessionId={tab.sourceSessionId}
+                    gitRefreshKey={explorerRefreshKey}
+                    active={tabActive}
+                    lineTarget={tab.lineTarget}
+                    initialRendererMode={tab.rendererMode}
+                    initialWrapLines={tab.wrapLines}
+                    initialScrollTop={tab.scrollTop}
+                    onViewerPrefsChange={(patch) => onUpdateFileTab?.(tab.id, patch)}
+                    companionTreeOpen={companionTreeOpen}
+                    companionTreeWidth={companionTreeWidth}
+                    onCompanionTreeOpenChange={onCompanionTreeOpenChange}
+                    onCompanionTreeWidthChange={onCompanionTreeWidthChange}
+                    isMobile={isMobile}
+                    onMentionLines={tabActive && activeFileMatchesSource ? onMentionLines : undefined}
+                    onOpenFile={(filePath, options) =>
+                      onOpenFile(
+                        filePath,
+                        getFileName(filePath),
+                        { hostId: tab.hostId, cwd: tab.sourceCwd, sessionId: tab.sourceSessionId ?? null },
+                        options,
+                      )
+                    }
+                  />
                 )}
-              />
-            </div>
-          )) : (
-            <div style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center" }}>
-              <Files size={26} strokeWidth={1.5} aria-hidden="true" style={{ color: "var(--text-dim)" }} />
-              <div style={{ color: "var(--text)", fontSize: 13, fontWeight: 600 }}>{t("appShell.noFileOpen")}</div>
-              <div style={{ color: "var(--text-dim)", fontSize: 11, lineHeight: 1.6, maxWidth: 260 }}>{t("appShell.noFileOpenHint")}</div>
-            </div>
-          )}
+              </div>
+            );
+          })}
         </div>
       </aside>
     </>

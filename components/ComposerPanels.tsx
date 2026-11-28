@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, Bot, Check, ChevronDown, Copy,
-  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Network, RefreshCw,
+  CircleDollarSign, Clock3, Cpu, Gauge, GitBranch, Network, PanelRightOpen, RefreshCw,
   UserRound, Wrench, type LucideIcon,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -147,9 +147,10 @@ function SubagentActivityLine({ subagent }: { subagent: SubagentInfo }) {
   );
 }
 
-function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, liveStatus = null }: {
+function SubagentsPanel({ subagents, onSelectSubagent, onOpenSubagentInPanel, defaultExpanded = false, liveStatus = null }: {
   subagents: SubagentInfo[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
+  onOpenSubagentInPanel?: (subagent: SubagentInfo) => void;
   /** Initial expansion (default: collapsed — the header still shows the live summary). */
   defaultExpanded?: boolean;
   /** Transient live-agent status merged into this header row when no todo
@@ -180,9 +181,9 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
     const stateLabel = t(SUBAGENT_STATE_KEYS[subagent.status]);
     const label = `${subagent.id} (${subagent.agent}) · ${stateLabel} · ${subagent.task ?? subagent.description ?? ""}`.replace(/\s+$/, "");
     const live = subagent.source !== "history";
-    return (
+    const chipButton = (
       <button
-        key={subagent.id}
+        key={onOpenSubagentInPanel ? undefined : subagent.id}
         type="button"
         className="ui-focus-ring"
         onClick={() => onSelectSubagent(subagent)}
@@ -190,7 +191,7 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
         title={`${label}${subagent.detached ? " (async)" : ""}`}
         style={{
           display: "inline-flex", flexDirection: "column", alignItems: "flex-start", gap: 1,
-          maxWidth: "min(320px, 100%)", padding: "5px 9px",
+          maxWidth: onOpenSubagentInPanel ? "calc(min(320px, 100%) - 26px)" : "min(320px, 100%)", padding: "5px 9px",
           border: "1px solid color-mix(in srgb, var(--border) 86%, transparent)",
           borderRadius: "var(--radius-control)",
           background: "var(--bg)",
@@ -232,6 +233,35 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
         </span>
         <SubagentActivityLine subagent={subagent} />
       </button>
+    );
+
+    if (!onOpenSubagentInPanel) return chipButton;
+    return (
+      <div key={subagent.id} style={{ display: "inline-flex", alignItems: "stretch", gap: 3, maxWidth: "100%" }}>
+        {chipButton}
+        <button
+          type="button"
+          className="ui-focus-ring"
+          onClick={() => onOpenSubagentInPanel(subagent)}
+          aria-label={t("subagentTranscript.openInRightPanel")}
+          title={t("subagentTranscript.openInRightPanel")}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 24,
+            padding: 0,
+            border: "1px solid color-mix(in srgb, var(--border) 86%, transparent)",
+            borderRadius: "var(--radius-control)",
+            background: "var(--bg)",
+            color: "var(--text-dim)",
+            cursor: "pointer",
+            flexShrink: 0,
+          }}
+        >
+          <PanelRightOpen size={12} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      </div>
     );
   }
   if (subagents.length === 0) return null;
@@ -325,10 +355,11 @@ function SubagentsPanel({ subagents, onSelectSubagent, defaultExpanded = false, 
  * via its header row (`chevron`); todo/subagents start collapsed (headers
  * always show live progress / running-summary), a new side question starts
  * expanded. Rendered pinned above the chat input. */
-export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = null, defaultExpanded = false, liveStatus = null }: {
+export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, onOpenSubagentInPanel, btw = null, defaultExpanded = false, liveStatus = null }: {
   todoPhases: TodoPhase[];
   subagents: SubagentInfo[];
   onSelectSubagent: (subagent: SubagentInfo) => void;
+  onOpenSubagentInPanel?: (subagent: SubagentInfo) => void;
   btw?: BtwPanelProps | null;
   /** Initial expansion of both panels (default: collapsed). */
   defaultExpanded?: boolean;
@@ -353,7 +384,7 @@ export function ComposerPanels({ todoPhases, subagents, onSelectSubagent, btw = 
         collapsed={todoCollapsed}
         onCollapsedChange={(collapsed) => { saveCollapsed(TODO_COLLAPSED_STORAGE_KEY, collapsed); setTodoCollapsed(collapsed); }}
       />
-      <SubagentsPanel subagents={subagents} onSelectSubagent={onSelectSubagent} defaultExpanded={defaultExpanded} liveStatus={todoHostsLiveStatus ? null : liveStatus} />
+      <SubagentsPanel subagents={subagents} onSelectSubagent={onSelectSubagent} onOpenSubagentInPanel={onOpenSubagentInPanel} defaultExpanded={defaultExpanded} liveStatus={todoHostsLiveStatus ? null : liveStatus} />
     </div>
   );
 }

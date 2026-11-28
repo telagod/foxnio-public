@@ -2,11 +2,14 @@
 
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Layers } from "lucide-react";
-import type { AgentMessage, AssistantContentBlock, AssistantMessage } from "@/lib/types";
+import type { AgentMessage, AssistantContentBlock, AssistantMessage, ToolResultMessage } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import type { ActivityPiece, TranscriptRow } from "@/lib/chat-transcript-plan";
+import { extractTurnChangedFiles, type TurnChangedFile } from "@/lib/turn-changed-files";
 import { formatTokens } from "@/lib/subagent-format";
 import { formatTurnDuration, summarizeTurnStats, type TurnStats } from "@/lib/turn-stats";
+import type { FileOpenOptions } from "./FileViewer";
+import { TurnChangedFilesCard } from "./TurnChangedFilesCard";
 
 /** Renders one committed message, optionally as a partial/overridden view under its own key prefix. */
 export type RenderMessage = (idx: number, options?: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; sourceBlockIndices?: number[] }) => ReactNode;
@@ -20,8 +23,18 @@ export interface TranscriptGroupRowContext {
   renderMessage: RenderMessage;
   /** Render every message of the turn as its own row, nothing folded (the running turn with tool activity shown). */
   flat: boolean;
+  /** True while this tail turn is still actively executing. */
+  activeTurn?: boolean;
   messageRefs: React.RefObject<(HTMLDivElement | null)[]>;
   visibleRefIndexByMessage: Map<number, number>;
+  toolResultsMap?: Map<string, ToolResultMessage>;
+  cwd?: string;
+  hostId?: string;
+  sessionId?: string | null;
+  onOpenDiff?: (file: TurnChangedFile) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
+  /** Optional FOX v2 turn-end card extension seam (Phase 5). */
+  renderTurnEndExtension?: (row: TranscriptGroupRow) => ReactNode;
 }
 
 function withAssistantBlocks(
@@ -108,7 +121,24 @@ export function renderActivityPieces(messages: AgentMessage[], pieces: ActivityP
 }
 
 /** Render one user turn as keyed transcript entries for `CommittedTranscript`'s row list. */
-export function renderTranscriptGroupRow(row: TranscriptGroupRow, { messages, renderMessage, flat, messageRefs, visibleRefIndexByMessage }: TranscriptGroupRowContext): ReactNode[] {
+export function renderTranscriptGroupRow(
+  row: TranscriptGroupRow,
+  {
+    messages,
+    renderMessage,
+    flat,
+    activeTurn = false,
+    messageRefs,
+    visibleRefIndexByMessage,
+    toolResultsMap,
+    cwd,
+    hostId = "local",
+    sessionId,
+    onOpenDiff,
+    onOpenFile,
+    renderTurnEndExtension,
+  }: TranscriptGroupRowContext,
+): ReactNode[] {
   const { userIndex: userIdx, endIndex: endIdx, segments } = row;
   const rendered: ReactNode[] = [];
 
@@ -160,5 +190,27 @@ export function renderTranscriptGroupRow(row: TranscriptGroupRow, { messages, re
       </div>,
     );
   });
+
+  if (!activeTurn) {
+    if (onOpenDiff) {
+      const changedFiles = extractTurnChangedFiles(messages, userIdx, endIdx, toolResultsMap, cwd);
+      if (changedFiles.length > 0) {
+        rendered.push(
+          <TurnChangedFilesCard
+            key={`turn-changed-${userIdx}-${endIdx}`}
+            files={changedFiles}
+            cwd={cwd}
+            hostId={hostId}
+            sourceSessionId={sessionId}
+            onOpenDiff={onOpenDiff}
+            onOpenFile={onOpenFile ? (filePath) => onOpenFile(filePath) : undefined}
+          />,
+        );
+      }
+    }
+    const extensionNode = renderTurnEndExtension?.(row);
+    if (extensionNode) rendered.push(extensionNode);
+  }
+
   return rendered;
 }

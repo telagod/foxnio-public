@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { AtSign, Check, ChevronRight, ExternalLink, GitBranch, RefreshCw, Search, X } from "lucide-react";
+import { AtSign, Check, ChevronRight, ExternalLink, FileDiff, GitBranch, RefreshCw, Search, X } from "lucide-react";
 import { getFileIcon } from "./FileIcons";
 import { DiffView } from "./FileViewer";
 import { GIT_STATUS_COLORS, GIT_STATUS_LABEL_KEYS } from "./FileExplorer";
@@ -28,6 +28,11 @@ interface Props {
   hostId: string;
   refreshKey?: number;
   onOpenFile: (filePath: string, fileName: string, sourceSessionId?: string | null) => void;
+  onOpenDiffTab?: (
+    filePath: string,
+    fileName: string,
+    options: { patch?: string | null; status?: GitFileStatus["status"]; sourceSessionId?: string | null },
+  ) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   onRefreshDone?: () => void;
 }
@@ -54,7 +59,7 @@ async function fetchPatch(cwd: string, filePath: string, hostId: string, sourceS
   return res.json() as Promise<GitFileDiffResponse>;
 }
 
-export function GitChangesPanel({ cwd, hostId, sourceSessionId, refreshKey, onOpenFile, onAtMention, onRefreshDone }: Props) {
+export function GitChangesPanel({ cwd, hostId, sourceSessionId, refreshKey, onOpenFile, onOpenDiffTab, onAtMention, onRefreshDone }: Props) {
   const { t, tn } = useI18n();
   const [files, setFiles] = useState<GitStatusResponse["files"]>([]);
   const [isRepo, setIsRepo] = useState(false);
@@ -494,6 +499,36 @@ export function GitChangesPanel({ cwd, hostId, sourceSessionId, refreshKey, onOp
                 }}
               >
                 <AtSign size={14} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            )}
+            {onOpenDiffTab && (
+              <button
+                className="git-change-diff-tab-open"
+                type="button"
+                onClick={() => {
+                  if (!selectedPath) return;
+                  onOpenDiffTab(selectedPath, getFileName(selectedPath), {
+                    patch,
+                    status: selectedFile?.status,
+                    sourceSessionId,
+                  });
+                }}
+                disabled={!selectedPath}
+                title={t("diffReview.openDiffTab")}
+                aria-label={t("diffReview.openDiffTab")}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 26, height: 22, padding: 0,
+                  background: "var(--bg-panel)",
+                  border: "1px solid var(--border)",
+                  borderRadius: "var(--radius-control)",
+                  color: "var(--text-muted)",
+                  cursor: selectedPath ? "pointer" : "default",
+                  opacity: selectedPath ? 1 : 0.6,
+                  flexShrink: 0,
+                }}
+              >
+                <FileDiff size={11} strokeWidth={2.2} aria-hidden="true" />
               </button>
             )}
             <button

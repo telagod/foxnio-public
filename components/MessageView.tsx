@@ -16,7 +16,9 @@ import { Tooltip, Collapsible, CollapsibleTrigger } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { formatCompactNumber } from "@/lib/format";
-import { TaskResultPanel } from "./MessageView-task-panel";
+import { TaskResultPanel, type TaskSubagentPanelTarget } from "./MessageView-task-panel";
+import type { FileOpenOptions } from "./FileViewer";
+import { extractLineRangeSuffix } from "@/lib/file-links";
 import { HubResultPanel } from "./MessageView-hub-panel";
 import { OriginMessageView } from "./OriginMessageView";
 import { SessionLink } from "./SessionLink";
@@ -168,7 +170,8 @@ interface Props {
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
+  onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void;
   entryId?: string;
   /** Branch point omp's `branch` command accepts for this message (a user entry; see lib/chat-fork.ts). */
   forkEntryId?: string;
@@ -234,6 +237,7 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && Object.is(prev.modelNames, next.modelNames)
     && Object.is(prev.cwd, next.cwd)
     && Object.is(prev.onOpenFile, next.onOpenFile)
+    && Object.is(prev.onOpenSubagentInPanel, next.onOpenSubagentInPanel)
     && Object.is(prev.entryId, next.entryId)
     && Object.is(prev.forkEntryId, next.forkEntryId)
     && Object.is(prev.forkEditsPrompt, next.forkEditsPrompt)
@@ -253,14 +257,14 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && (!prev.isStreaming || Object.is(prev.liveTokensPerSecond, next.liveTokensPerSecond));
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, forkEntryId, forkEditsPrompt, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenSubagentInPanel, entryId, forkEntryId, forkEditsPrompt, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
   if (message.role === "user") {
     const user = message as UserMessage;
     if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
     return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagentInPanel={onOpenSubagentInPanel} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -359,7 +363,7 @@ function ForkSessionButton({ entryId, editPrompt, onFork, forking, forkDisabled 
 function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork, forking, forkDisabled, onEdit, editing, editDisabled }: {
   message: UserMessage;
   cwd?: string;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
   sessionId?: string;
   entryId?: string;
   onFork?: (entryId: string, editPrompt: boolean) => void;
@@ -676,6 +680,7 @@ function AssistantMessageView({
   modelNames,
   cwd,
   onOpenFile,
+  onOpenSubagentInPanel,
   showTimestamp,
   prevTimestamp,
   sessionId,
@@ -696,7 +701,8 @@ function AssistantMessageView({
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
+  onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
   sessionId?: string;
@@ -884,6 +890,7 @@ function AssistantMessageView({
             toolCallDurations={toolCallDurations}
             cwd={cwd}
             onOpenFile={onOpenFile}
+            onOpenSubagentInPanel={onOpenSubagentInPanel}
             sessionId={sessionId}
             entryId={entryId}
             blockIndex={originalIndex}
@@ -963,7 +970,7 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, sessionId, entryId, blockIndex, toolCallsDefaultCollapsed, expandThinkingByDefault }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsDefaultCollapsed: boolean; expandThinkingByDefault: boolean }) {
+function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSubagentInPanel, sessionId, entryId, blockIndex, toolCallsDefaultCollapsed, expandThinkingByDefault }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, options?: FileOpenOptions) => void; onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsDefaultCollapsed: boolean; expandThinkingByDefault: boolean }) {
   if (block.type === "text") {
     return <TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} />;
   }
@@ -974,7 +981,7 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
     const tc = block as ToolCallContent;
     const result = toolResults?.get(tc.toolCallId);
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} duration={duration} isStreaming={isStreaming} defaultCollapsed={toolCallsDefaultCollapsed} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} />;
+    return <ToolCallBlock block={tc} result={result} duration={duration} isStreaming={isStreaming} defaultCollapsed={toolCallsDefaultCollapsed} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagentInPanel={onOpenSubagentInPanel} sessionId={sessionId} />;
   }
   return null;
 }
@@ -1125,6 +1132,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
   cwd,
   sessionId,
   onOpenFile,
+  onOpenSubagentInPanel,
 }: {
   block: ToolCallContent;
   result?: ToolResultMessage;
@@ -1132,7 +1140,8 @@ const ToolCallBlock = memo(function ToolCallBlock({
   isStreaming?: boolean;
   defaultCollapsed?: boolean;
   cwd?: string;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
+  onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void;
   sessionId?: string;
 }) {
   const { t } = useI18n();
@@ -1244,10 +1253,31 @@ const ToolCallBlock = memo(function ToolCallBlock({
   // `history://`, `proc://`, `local://`, ... are resolved by omp, not files the viewer can open.
   const hasUrlScheme = rawFilePath !== null && /^[a-z][a-z0-9+.-]*:\/\//i.test(rawFilePath);
   const webUrl = hasUrlScheme && /^https?:\/\//i.test(rawFilePath) ? readTargetWebUrl(rawFilePath) : null;
-  // Strip only a trailing :<line> suffix. Splitting on the first ":" broke
-  // every Windows absolute path (C:\... -> "C") and POSIX filenames
-  // containing a colon; a drive-letter colon is never a line suffix.
-  const cleanFilePath = rawFilePath && !hasUrlScheme ? rawFilePath.replace(/:\d+$/, "") : null;
+  const rawExtracted = rawFilePath && !hasUrlScheme ? extractLineRangeSuffix(rawFilePath) : null;
+  const cleanFilePath = rawExtracted ? rawExtracted.path : null;
+  const toolInputLine = (() => {
+    if (rawExtracted?.startLine) {
+      return { startLine: rawExtracted.startLine, endLine: rawExtracted.endLine };
+    }
+    const inputRecord = block.input && typeof block.input === "object" ? (block.input as Record<string, unknown>) : null;
+    if (!inputRecord) return undefined;
+    const rawStart =
+      typeof inputRecord.start_line === "number"
+        ? inputRecord.start_line
+        : typeof inputRecord.line === "number"
+          ? inputRecord.line
+          : typeof inputRecord.offset === "number"
+            ? inputRecord.offset
+            : undefined;
+    const rawEnd = typeof inputRecord.end_line === "number" ? inputRecord.end_line : undefined;
+    if (typeof rawStart === "number" && Number.isFinite(rawStart) && rawStart > 0) {
+      return {
+        startLine: rawStart,
+        ...(typeof rawEnd === "number" && Number.isFinite(rawEnd) && rawEnd >= rawStart ? { endLine: rawEnd } : {}),
+      };
+    }
+    return undefined;
+  })();
 
   return (
     <div className="activity-row" data-activity-operation="true">
@@ -1295,12 +1325,12 @@ const ToolCallBlock = memo(function ToolCallBlock({
                 className="activity-file-link"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenFile(cleanFilePath);
+                  onOpenFile(cleanFilePath, toolInputLine);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.stopPropagation();
-                    onOpenFile(cleanFilePath);
+                    onOpenFile(cleanFilePath, toolInputLine);
                   }
                 }}
                 title={rowPreview}
@@ -1392,7 +1422,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
                 <span className="todo-task-name">{todoSummary.task ?? todoSummary.label}</span>
               </div>
             )}
-            <TaskResultPanel details={result?.details} />
+            <TaskResultPanel details={result?.details} onOpenSubagentInPanel={onOpenSubagentInPanel} />
             <HubResultPanel input={block.input} result={result} cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId} />
             {isRunning && (resultText ?? "").trim() === "" ? (
               // No output yet: say so instead of the "(no output)" marker that
@@ -1450,6 +1480,7 @@ const ToolCallBlock = memo(function ToolCallBlock({
   && prev.duration === next.duration
   && prev.defaultCollapsed === next.defaultCollapsed
   && prev.onOpenFile === next.onOpenFile
+  && prev.onOpenSubagentInPanel === next.onOpenSubagentInPanel
   && prev.cwd === next.cwd
   && prev.sessionId === next.sessionId
 ));

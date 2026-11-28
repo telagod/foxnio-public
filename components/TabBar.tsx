@@ -1,18 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Activity, Bell, Folder, GitBranch, GitFork, X } from "lucide-react";
+import { Activity, Bell, Bot, FileDiff, Folder, GitBranch, GitFork, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import type { RightPanelTab } from "@/lib/right-panel-state";
 import { getFileIcon } from "./FileIcons";
 
-export interface Tab {
+export type Tab = RightPanelTab;
+
+export interface TabBarCustomTab {
   id: string;
+  panelId: string;
   label: string;
-  filePath: string;
-  hostId: string;
-  sourceSessionId?: string | null;
-  /** Original workspace context; selecting another conversation must not rebase this tab. */
-  sourceCwd: string | null;
+  title?: string;
+  icon?: ReactNode;
+  badge?: number;
+  badgeColor?: string;
+  selected: boolean;
+  onSelect: () => void;
 }
 
 interface Props {
@@ -41,7 +46,10 @@ interface Props {
   /** Pinned Connection tab rendered last (connection diagnostics on). */
   connectionSelected?: boolean;
   onSelectConnection?: () => void;
+  /** Extensible custom tabs seam (e.g. Phase 5 FOX v2 Tasks / Live / Artifacts). */
+  customTabs?: TabBarCustomTab[];
 }
+
 const badgeStyle = (color: string) => ({
   display: "inline-flex",
   alignItems: "center",
@@ -55,7 +63,7 @@ const badgeStyle = (color: string) => ({
   fontWeight: 700,
 });
 
-/** Notifications / Explorer / Git: fixed tabs before the file tabs. */
+/** Notifications / Explorer / Git / custom pinned tabs before resource tabs. */
 function PinnedTab({ id, panelId, label, title, icon, selected, badge, badgeColor, onSelect, onKeyDown }: {
   id: string;
   panelId: string;
@@ -129,7 +137,36 @@ function PinnedTab({ id, panelId, label, title, icon, selected, badge, badgeColo
   );
 }
 
-export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSelected = false, onSelectExplorer, explorerBadge = 0, gitSelected = false, onSelectGit, gitBadge = 0, notificationsSelected = false, onSelectNotifications, notificationsBadge = 0, worktreesSelected = false, onSelectWorktrees, connectionSelected = false, onSelectConnection }: Props) {
+function resourceTabIcon(tab: Tab) {
+  if (tab.kind === "diff") {
+    return <FileDiff size={13} strokeWidth={2} aria-hidden="true" />;
+  }
+  if (tab.kind === "subagent") {
+    return <Bot size={13} strokeWidth={2} aria-hidden="true" />;
+  }
+  return getFileIcon(tab.label, 13);
+}
+
+export function TabBar({
+  tabs,
+  activeTabId,
+  onSelectTab,
+  onCloseTab,
+  explorerSelected = false,
+  onSelectExplorer,
+  explorerBadge = 0,
+  gitSelected = false,
+  onSelectGit,
+  gitBadge = 0,
+  notificationsSelected = false,
+  onSelectNotifications,
+  notificationsBadge = 0,
+  worktreesSelected = false,
+  onSelectWorktrees,
+  connectionSelected = false,
+  onSelectConnection,
+  customTabs = [],
+}: Props) {
   const { t } = useI18n();
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -139,6 +176,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
     ...(onSelectGit ? ["git"] : []),
     ...(onSelectWorktrees ? ["worktrees"] : []),
     ...(onSelectConnection ? ["connection"] : []),
+    ...customTabs.map((customTab) => customTab.id),
     ...tabs.map((tab) => tab.id),
   ];
 
@@ -149,6 +187,11 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
     else if (id === "worktrees") onSelectWorktrees?.();
     else if (id === "connection") onSelectConnection?.();
     else {
+      const customTab = customTabs.find((item) => item.id === id);
+      if (customTab) {
+        customTab.onSelect();
+        return;
+      }
       const tab = tabs.find((item) => item.id === id);
       if (tab) onSelectTab(tab.id);
     }
@@ -213,7 +256,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
       style={{
         display: "flex",
         background: "var(--bg-panel)",
-        // Let a classic horizontal scrollbar take space below the tabs.
         overflowX: "auto",
         flexShrink: 0,
       }}
@@ -288,12 +330,28 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
           onKeyDown={handleTabKeyDown}
         />
       )}
+      {customTabs.map((customTab) => (
+        <PinnedTab
+          key={customTab.id}
+          id={customTab.id}
+          panelId={customTab.panelId}
+          label={customTab.label}
+          title={customTab.title ?? customTab.label}
+          icon={customTab.icon ?? null}
+          selected={customTab.selected}
+          badge={customTab.badge ?? 0}
+          badgeColor={customTab.badgeColor ?? "var(--accent)"}
+          onSelect={customTab.onSelect}
+          onKeyDown={handleTabKeyDown}
+        />
+      ))}
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
         return (
           <div
             key={tab.id}
             data-tab-id={tab.id}
+            data-tab-kind={tab.kind ?? "file"}
             className="tabbar-tab ui-focus-ring"
             onClick={() => onSelectTab(tab.id)}
             role="tab"
@@ -348,7 +406,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, explorerSel
               />
             )}
             <span style={{ flexShrink: 0, opacity: isActive ? 1 : 0.7, display: "flex", alignItems: "center" }}>
-              {getFileIcon(tab.label, 13)}
+              {resourceTabIcon(tab)}
             </span>
             <span
               style={{

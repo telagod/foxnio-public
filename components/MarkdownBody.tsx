@@ -2,7 +2,8 @@
 
 import { Children, cloneElement, isValidElement, useContext, useMemo, type ComponentProps, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
-import { remarkInlineCodeFileLinks, resolveLocalFileHref } from "@/lib/file-links";
+import { remarkInlineCodeFileLinks, resolveLocalFileHref, resolveLocalFileTarget } from "@/lib/file-links";
+import type { FileOpenOptions } from "./FileViewer";
 import { getFileApiUrl } from "@/lib/file-paths";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
 import { AgentLinkContext, agentAwareUrlTransform, agentLinkIds, remarkAgentLinks } from "../lib/agent-links";
@@ -22,7 +23,7 @@ export interface MarkdownBodyProps {
   isStreaming?: boolean;
   cwd?: string;
   sourceSessionId?: string | null;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
   suppressImages?: boolean;
   autoCharts?: boolean;
 }
@@ -138,8 +139,8 @@ export function useMarkdownBodyRendering({ children, isStreaming, cwd, sourceSes
         const anchor = <a href={href} {...props} onClick={handleClick} onAuxClick={(event) => event.preventDefault()}>{textParts}</a>;
         return imageParts.length > 0 ? <>{anchor}{imageParts}</> : anchor;
       }
-      const filePath = resolveLocalFileHref(href, cwd);
-      if (filePath) {
+      const fileTarget = resolveLocalFileTarget(href, cwd);
+      if (fileTarget) {
         // Without a file panel (a remote host's session, a dialog) a path link has nowhere to go: show its text.
         if (!onOpenFile) return <>{textParts}{imageParts}</>;
         const openFile = onOpenFile;
@@ -149,7 +150,10 @@ export function useMarkdownBodyRendering({ children, isStreaming, cwd, sourceSes
           const target = event.currentTarget.getAttribute("target");
           if (target && target !== "_self") return;
           event.preventDefault();
-          openFile(filePath);
+          openFile(
+            fileTarget.filePath,
+            fileTarget.startLine ? { startLine: fileTarget.startLine, endLine: fileTarget.endLine } : undefined,
+          );
         };
         const anchor = <a href={href} {...props} onClick={handleClick} onAuxClick={(event) => event.preventDefault()}>{textParts}</a>;
         return imageParts.length > 0 ? <>{anchor}{imageParts}</> : anchor;
