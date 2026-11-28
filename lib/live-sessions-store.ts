@@ -1,18 +1,20 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import type { SessionInfo } from "./types";
+import type { ExitedRpcSession, SessionInfo } from "./types";
 
 export interface LiveSessionsSnapshot {
   sessions: SessionInfo[];
   runningSessionIds: ReadonlySet<string>;
   awaitingInputIds: ReadonlySet<string>;
   unreadSessionIds: ReadonlySet<string>;
+  exitedSessions: readonly ExitedRpcSession[];
   loaded: boolean;
   updatedAt: number;
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
+const EMPTY_EXITED: readonly ExitedRpcSession[] = [];
 
 function createInitialSnapshot(): LiveSessionsSnapshot {
   return {
@@ -20,6 +22,7 @@ function createInitialSnapshot(): LiveSessionsSnapshot {
     runningSessionIds: EMPTY_SET,
     awaitingInputIds: EMPTY_SET,
     unreadSessionIds: EMPTY_SET,
+    exitedSessions: EMPTY_EXITED,
     loaded: false,
     updatedAt: 0,
   };
@@ -54,13 +57,17 @@ export function hasLiveSessionsOwner(): boolean {
 }
 
 export function publishLiveSessionsSnapshot(
-  next: Omit<LiveSessionsSnapshot, "updatedAt">,
+  next: Omit<LiveSessionsSnapshot, "updatedAt" | "exitedSessions"> & {
+    exitedSessions?: readonly ExitedRpcSession[];
+  },
 ): void {
+  const exitedSessions = next.exitedSessions ?? EMPTY_EXITED;
   if (
     currentSnapshot.sessions === next.sessions &&
     currentSnapshot.runningSessionIds === next.runningSessionIds &&
     currentSnapshot.awaitingInputIds === next.awaitingInputIds &&
     currentSnapshot.unreadSessionIds === next.unreadSessionIds &&
+    currentSnapshot.exitedSessions === exitedSessions &&
     currentSnapshot.loaded === next.loaded
   ) {
     return;
@@ -71,6 +78,7 @@ export function publishLiveSessionsSnapshot(
     runningSessionIds: next.runningSessionIds,
     awaitingInputIds: next.awaitingInputIds,
     unreadSessionIds: next.unreadSessionIds,
+    exitedSessions,
     loaded: next.loaded,
     updatedAt: Date.now(),
   };

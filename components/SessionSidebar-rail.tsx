@@ -2,6 +2,21 @@
 
 import { Archive, FolderPlus, PanelLeftOpen, Search, Settings2, SquarePen } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import type { FoxDotVisualState } from "@/lib/fox/types";
+import { LivingFoxDot } from "./LivingFoxDot";
+import { SessionHoverCard, StateDot } from "./SessionSidebar-hovercard";
+
+export interface SessionSidebarRailFoxConfig {
+  state: FoxDotVisualState;
+  hasError?: boolean;
+  runningCount: number;
+  attentionCount: number;
+  deliverableCount: number;
+  offlineHostCount: number;
+  statusLine: string;
+  active?: boolean;
+  onClick: () => void;
+}
 
 export interface SessionSidebarRailProps {
   railIn?: boolean;
@@ -14,6 +29,7 @@ export interface SessionSidebarRailProps {
   settingsOpen?: boolean;
   updateAvailable?: boolean;
   expandShortcutHint?: string;
+  foxRail?: SessionSidebarRailFoxConfig;
 }
 
 /**
@@ -32,6 +48,7 @@ export function SessionSidebarRail({
   settingsOpen = false,
   updateAvailable = false,
   expandShortcutHint,
+  foxRail,
 }: SessionSidebarRailProps) {
   const { t } = useI18n();
   const expandLabel = expandShortcutHint
@@ -62,6 +79,47 @@ export function SessionSidebarRail({
             <PanelLeftOpen size={18} strokeWidth={1.85} />
           </span>
         </button>
+
+        {foxRail && (
+          <SessionHoverCard
+            anchor={
+              <button
+                type="button"
+                className={`sidebar-rail-btn sidebar-rail-item sidebar-rail-fox ui-focus-ring${foxRail.active ? " active" : ""}`}
+                data-testid="sidebar-rail-fox"
+                data-fox-state={foxRail.state}
+                aria-pressed={Boolean(foxRail.active)}
+                aria-label={`${t("fox.primaryTitle")}: ${foxRail.statusLine}`}
+                title={`${t("fox.primaryTitle")} · ${foxRail.statusLine}`}
+                onClick={foxRail.onClick}
+              >
+                <LivingFoxDot state={foxRail.state} size={26} hasError={foxRail.hasError} />
+              </button>
+            }
+            content={
+              <div className="sidebar-hovercard-body fox-rail-hovercard" data-testid="fox-rail-hovercard">
+                <div className="fox-rail-hovercard-header">
+                  <LivingFoxDot state={foxRail.state} size={18} hasError={foxRail.hasError} />
+                  <span className="sidebar-hovercard-title">{t("fox.primaryTitle")}</span>
+                  <span className="fox-briefing-readonly-pill">{t("fox.readOnlyBadge")}</span>
+                </div>
+                <div className="sidebar-hovercard-path">{foxRail.statusLine}</div>
+                <div className="fox-rail-hovercard-metrics">
+                  <span>{`${t("fox.metric.running")}: ${foxRail.runningCount}`}</span>
+                  <span>{`${t("fox.metric.waiting")}: ${foxRail.attentionCount}`}</span>
+                  <span>{`${t("fox.metric.deliverables")}: ${foxRail.deliverableCount}`}</span>
+                </div>
+                {foxRail.offlineHostCount > 0 && (
+                  <div className="sidebar-hovercard-status fox-rail-hovercard-warning">
+                    <StateDot state="warning" size={10} />
+                    <span>{t("fox.status.partial", { offline: foxRail.offlineHostCount })}</span>
+                  </div>
+                )}
+                <div className="sidebar-hovercard-meta">{t("fox.railHoverHint")}</div>
+              </div>
+            }
+          />
+        )}
 
         {onNewSession && (
           <button

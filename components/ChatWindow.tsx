@@ -114,6 +114,8 @@ interface Props {
   searchTarget?: SearchMatchTarget | null;
   /** The target was used; the owner drops it so a later remount does not jump again. */
   onSearchTargetHandled?: () => void;
+  /** Optional FOX / briefing extension rendered in hero & active top slot without unmounting composer. */
+  topExtension?: ReactNode;
 }
 
 function phaseLabel(phase: AgentPhase): string {
@@ -428,7 +430,7 @@ const CommittedTranscript = memo(function CommittedTranscript({
   );
 });
 
-export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenDiff: onOpenWorkspaceDiff, onOpenSubagentInPanel: onOpenWorkspaceSubagentInPanel, onSubagentsSnapshotChange, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled }: Props) {
+export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessionCreationId, newSessionPoolId, newSessionProjectId, newSessionInitialization, onNewSessionInitialization, hostStatus: channelHostStatus, hostLabel, newSessionWorkspace, onOpenWorkspacePicker, toolCallsDefaultCollapsed = true, hideToolActivity = true, neverFoldActivity = false, showToolCallsUnfolded = false, expandThinkingByDefault = false, hideThinkingBlock = false, advisorDefault = false, onAgentEnd, onSessionCreated, onSessionForked, onSessionMoved, modelsRefreshKey, chatInputRef, sessionInfoContainer, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onProviderUsageContextChange, onGenerationSpeedChange, onOpenFile: onOpenWorkspaceFile, onOpenDiff: onOpenWorkspaceDiff, onOpenSubagentInPanel: onOpenWorkspaceSubagentInPanel, onSubagentsSnapshotChange, onOpenUrl, onOpenProviders, searchQuery = "", searchTarget = null, onSearchTargetHandled, topExtension }: Props) {
   const { t, tn } = useI18n();
   const fileSource = useMemo<WorkspaceFileSource>(() => ({
     hostId: session?.hostId ?? newSessionHostId ?? "local",
@@ -1282,12 +1284,21 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
             {hostBanner}
             <NoticeShelf notices={notices} onDismiss={dismissNotice} align="right" />
             <ComposerPanels todoPhases={[]} subagents={[]} onSelectSubagent={setSelectedSubagent} btw={btwPanel} />
-            <div className="chat-hero-extension-slot" data-slot="chat.hero-extension" />
+            <div className="chat-hero-extension-slot" data-slot="chat.hero-extension">
+              {topExtension}
+            </div>
           </div>
         </div>
       ) : (
       <div key="chat-stage-active" className="chat-active-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
       {hostBanner}
+      {topExtension && (
+        <div className="chat-active-extension-slot" data-slot="chat.active-extension">
+          <div style={{ maxWidth: isMobile ? CHAT_COLUMN_MAX_WIDTH : CHAT_COLUMN_MAX_WIDTH_DESKTOP, margin: "0 auto", width: "100%" }}>
+            {topExtension}
+          </div>
+        </div>
+      )}
       {/* clip, not just hidden: scrollIntoView (scroll to bottom, search jumps) also
           scrolls a hidden-overflow box, which shifted the transcript up and left a blank
           band above the composer. The class stays as the fallback where clip is unknown. */}

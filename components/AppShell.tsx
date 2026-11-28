@@ -72,6 +72,12 @@ import {
   type BlankSessionEntry,
 } from "@/lib/new-session-flow";
 import { isClusterTarget } from "@/lib/hosts/cluster";
+import { isLinkUp } from "@/lib/hosts/host";
+import { useLiveSessionsSnapshot } from "@/lib/live-sessions-store";
+import { derivePrimaryFoxSummary, pickHighestPriorityFoxTarget } from "@/lib/fox/presence";
+import { useFoxBriefing } from "@/hooks/useFoxBriefing";
+import { FoxPresenceSection, formatFoxStatusLine } from "./FoxPresenceSection";
+import { FoxBriefingCard } from "./FoxBriefingCard";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
 import { hostName } from "./host-status";
@@ -2534,6 +2540,126 @@ export function AppShell({ appName }: { appName: string }) {
     setSearchMatchTarget((target) => (target && target.sessionId !== selectedSession?.id ? null : target));
   }, [selectedSession?.id]);
 
+  // Phase 5A: Primary FOX presence + zero-timer cross-host read-only briefing
+  const liveSessions = useLiveSessionsSnapshot();
+  const { onlineHostCount, offlineHostCount } = useMemo(() => {
+    if (!hosts) return { onlineHostCount: 1, offlineHostCount: 0 };
+    let online = 0;
+    for (const host of hosts) {
+      if (isLinkUp(host.status)) online += 1;
+    }
+    return { onlineHostCount: online, offlineHostCount: hosts.length - online };
+  }, [hosts]);
+  const foxBriefing = useFoxBriefing({
+    live: liveSessions,
+    onlineHostCount,
+    offlineHostCount,
+  });
+  const {
+    briefing: foxBriefingData,
+    loading: foxBriefingLoading,
+    error: foxBriefingError,
+    open: foxBriefingOpen,
+    dismissed: foxBriefingDismissed,
+    setOpen: setFoxBriefingOpen,
+    dismiss: dismissFoxBriefing,
+    refresh: refreshFoxBriefing,
+  } = foxBriefing;
+  const primaryFox = useMemo(
+    () => derivePrimaryFoxSummary({
+      live: liveSessions,
+      briefing: foxBriefingData,
+      onlineHostCount,
+      offlineHostCount,
+      reading: foxBriefingLoading && !foxBriefingData,
+    }),
+    [liveSessions, foxBriefingData, foxBriefingLoading, onlineHostCount, offlineHostCount],
+  );
+  const foxStatusLine = useMemo(
+    () => formatFoxStatusLine(t, {
+      statusKind: primaryFox.statusKind,
+      runningCount: primaryFox.runningCount,
+      attentionCount: primaryFox.attentionCount,
+      deliverableCount: primaryFox.deliverableCount,
+      offlineHostCount: primaryFox.offlineHostCount,
+    }),
+    [t, primaryFox],
+  );
+  const handleOpenFoxSession = useCallback(async (sessionId: string, hostId: string) => {
+    const cached = liveSessions.sessions.find((session) => sameSessionTarget(session, { id: sessionId, hostId }));
+    const resolved = cached ?? await fetchSessionForNavigation(sessionId, hostId);
+    if (resolved && resolved !== "unavailable") {
+      handleSelectSession(resolved, false);
+      setFoxBriefingOpen(false);
+    }
+  }, [liveSessions.sessions, fetchSessionForNavigation, handleSelectSession, setFoxBriefingOpen]);
+  const handleOpenPrimaryFox = useCallback(() => {
+    if (foxBriefingOpen) {
+      setFoxBriefingOpen(false);
+    } else {
+      setFoxBriefingOpen(true);
+      void refreshFoxBriefing();
+    }
+    if (isMobile) setSidebarOpen(false);
+  }, [foxBriefingOpen, setFoxBriefingOpen, refreshFoxBriefing, isMobile, setSidebarOpen]);
+  const handleFoxRailClick = useCallback(() => {
+    const target = pickHighestPriorityFoxTarget(liveSessions, foxBriefingData);
+    if (target && (!selectedSession || !sameSessionTarget(selectedSession, { id: target.sessionId, hostId: target.hostId }))) {
+      void handleOpenFoxSession(target.sessionId, target.hostId);
+      return;
+    }
+    if (foxBriefingOpen) {
+      setFoxBriefingOpen(false);
+    } else {
+      setFoxBriefingOpen(true);
+      void refreshFoxBriefing();
+    }
+  }, [liveSessions, foxBriefingData, selectedSession, handleOpenFoxSession, foxBriefingOpen, setFoxBriefingOpen, refreshFoxBriefing]);
+
+  const heroFoxBriefingAuto = selectedSession === null
+    && !foxBriefingDismissed
+    && foxBriefingData !== null
+    && (foxBriefingData.partial || foxBriefingData.items.length > 0);
+  const showFoxBriefingCard = foxBriefingOpen || heroFoxBriefingAuto;
+
+  const foxPresenceNode = (
+    <FoxPresenceSection
+      visualState={primaryFox.summary.visualState}
+      statusKind={primaryFox.statusKind}
+      hasError={primaryFox.hasError}
+      runningCount={primaryFox.runningCount}
+      attentionCount={primaryFox.attentionCount}
+      deliverableCount={primaryFox.deliverableCount}
+      offlineHostCount={primaryFox.offlineHostCount}
+      active={showFoxBriefingCard}
+      onOpenBriefing={handleOpenPrimaryFox}
+    />
+  );
+  const foxRailConfig = useMemo(() => ({
+    state: primaryFox.summary.visualState,
+    hasError: primaryFox.hasError,
+    runningCount: primaryFox.runningCount,
+    attentionCount: primaryFox.attentionCount,
+    deliverableCount: primaryFox.deliverableCount,
+    offlineHostCount: primaryFox.offlineHostCount,
+    statusLine: foxStatusLine,
+    active: showFoxBriefingCard,
+    onClick: handleFoxRailClick,
+  }), [primaryFox, foxStatusLine, showFoxBriefingCard, handleFoxRailClick]);
+
+  const foxBriefingNode = showFoxBriefingCard ? (
+    <FoxBriefingCard
+      visualState={primaryFox.summary.visualState}
+      hasError={primaryFox.hasError}
+      briefing={foxBriefingData}
+      loading={foxBriefingLoading}
+      error={foxBriefingError}
+      onRefresh={() => { void refreshFoxBriefing(); }}
+      onClose={dismissFoxBriefing}
+      onSelectSession={(sessionId, hostId) => { void handleOpenFoxSession(sessionId, hostId); }}
+    />
+  ) : null;
+
   const sidebarContent = (
     <SessionSidebar
       selectedSessionId={selectedSession?.id ?? null}
@@ -2569,6 +2695,8 @@ export function AppShell({ appName }: { appName: string }) {
       onExpandAndSearch={handleExpandAndSearch}
       activeBlankProjectKey={activeBlankProjectKey}
       onFocusBlankSession={() => chatInputRef.current?.focus()}
+      foxPresence={foxPresenceNode}
+      foxRail={foxRailConfig}
       onSearchQueryChange={handleSearchQueryChange}
       onOpenSearchMatch={setSearchMatchTarget}
     />
@@ -3323,6 +3451,7 @@ export function AppShell({ appName }: { appName: string }) {
               searchQuery={chatSearchQuery}
               searchTarget={searchMatchTarget && searchMatchTarget.sessionId === selectedSession?.id ? searchMatchTarget : null}
               onSearchTargetHandled={clearSearchMatchTarget}
+              topExtension={foxBriefingNode}
             />
           ) : initialCwdStatus === "validating" ? (
             <WorkspaceState
@@ -3344,7 +3473,18 @@ export function AppShell({ appName }: { appName: string }) {
           ) : !showPlaceholder ? (
             <PanelLoadingFallback />
           ) : activeCwd ? (
-            <WorkspaceState kind="empty" title={t("appShell.selectSessionHint")} />
+            foxBriefingNode ? (
+              <div className="chat-window-layout relative flex h-full flex-col overflow-hidden">
+                <div className="chat-active-extension-slot" data-slot="chat.active-extension">
+                  <div style={{ maxWidth: 820, margin: "0 auto", width: "100%" }}>
+                    {foxBriefingNode}
+                  </div>
+                </div>
+                <WorkspaceState kind="empty" title={t("appShell.selectSessionHint")} />
+              </div>
+            ) : (
+              <WorkspaceState kind="empty" title={t("appShell.selectSessionHint")} />
+            )
           ) : (
               <div className="chat-window-layout chat-window-phase-hero relative flex h-full flex-col overflow-hidden" data-chat-phase="hero">
                 <div className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", padding: "24px 16px" }}>
@@ -3368,6 +3508,11 @@ export function AppShell({ appName }: { appName: string }) {
                     >
                       <span>{t("appShell.pickWorkspaceToStart")}</span>
                     </button>
+                    {foxBriefingNode && (
+                      <div className="chat-hero-extension-slot w-full" data-slot="chat.hero-extension">
+                        {foxBriefingNode}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

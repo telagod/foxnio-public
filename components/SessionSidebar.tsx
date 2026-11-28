@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useDeferredValue } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useDeferredValue, type ReactNode } from "react";
 import type { ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -55,7 +55,7 @@ import {
 } from "./SessionSidebar-helpers";
 import { OmpWebTitle, SIDEBAR_BUTTON_TRANSITION, SidebarIconButton, SidebarPortalMenu } from "./SessionSidebar-chrome";
 import { HostGroup, ProjectRow, SessionItem } from "./SessionSidebar-rows";
-import { SessionSidebarRail } from "./SessionSidebar-rail";
+import { SessionSidebarRail, type SessionSidebarRailFoxConfig } from "./SessionSidebar-rail";
 import type { ArchivedSessionInfo } from "@/lib/types";
 import {
   SIDEBAR_DEFAULT_VISIBLE_SESSIONS,
@@ -154,6 +154,10 @@ interface Props {
   /** Active unsent blank session's workspace key for showing a temporary sidebar entry. */
   activeBlankProjectKey?: string | null;
   onFocusBlankSession?: () => void;
+  /** Phase 5A: Primary FOX presence slot (rendered inside sidebar.top-extension). */
+  foxPresence?: ReactNode;
+  /** Phase 5A: Living Fox Dot rail button + HoverCard snapshot. */
+  foxRail?: SessionSidebarRailFoxConfig;
 }
 
 
@@ -178,7 +182,7 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch, activeBlankProjectKey = null, onFocusBlankSession }: Props) {
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch, activeBlankProjectKey = null, onFocusBlankSession, foxPresence, foxRail }: Props) {
 
 
   const { t, locale } = useI18n();
@@ -968,15 +972,17 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
 
   // Share the live sessions & running/awaiting/unread state with SessionTabs
   // (and Phase 5 FOX v2) so secondary UI surfaces require zero polling timers.
+  const exitedSessionsList = useMemo(() => [...exitedSessions.values()], [exitedSessions]);
   useEffect(() => {
     publishLiveSessionsSnapshot({
       sessions: visibleSessions,
       runningSessionIds,
       awaitingInputIds,
       unreadSessionIds,
+      exitedSessions: exitedSessionsList,
       loaded: initialLoadedRef.current,
     });
-  }, [visibleSessions, runningSessionIds, awaitingInputIds, unreadSessionIds, loading]);
+  }, [visibleSessions, runningSessionIds, awaitingInputIds, unreadSessionIds, exitedSessionsList, loading]);
   const visibleProjects = useMemo(() => {
     let base = projects;
     const hasOpt = optimisticSession ? base.some((p) => projectIdentity(p) === hostProjectKey(optimisticSession.hostId, workspaceKeyOf(optimisticSession))) : false;
@@ -1910,6 +1916,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           onOpenSettings={onOpenSettings}
           settingsOpen={settingsOpen}
           updateAvailable={updateAvailable}
+          foxRail={foxRail}
         />
       ) : (
       <>
@@ -2063,7 +2070,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       </div>
 
       {/* Reserved slot for future FOX entry card */}
-      <div className="sidebar-extension-slot" data-slot="sidebar.top-extension" />
+      <div className="sidebar-extension-slot" data-slot="sidebar.top-extension">
+        {foxPresence}
+      </div>
 
       {/* Section header: label + inline 180ms expanding search + running filter + View Options + Add workspace */}
       <div className="sidebar-section-header">
