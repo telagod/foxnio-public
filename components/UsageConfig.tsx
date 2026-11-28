@@ -1083,7 +1083,13 @@ export function UsageConfig() {
 
           {/* Table Container */}
           <div style={{ maxHeight: 220, overflowY: "auto", overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+            <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              <colgroup>
+                <col style={{ width: "38%" }} />
+                <col style={{ width: "24%" }} />
+                <col style={{ width: "16%" }} />
+                <col style={{ width: "22%" }} />
+              </colgroup>
               <thead>
                 <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-dim)", textAlign: "left" }}>
                   <th style={{ padding: "6px 4px", fontWeight: 500 }}>
@@ -1095,9 +1101,9 @@ export function UsageConfig() {
                           ? t("usageConfig.host")
                           : t("usageConfig.project")}
                   </th>
-                  <th style={{ padding: "6px 8px", fontWeight: 500, textAlign: "right" }}>{t("usageConfig.cost")}</th>
-                  <th style={{ padding: "6px 8px", fontWeight: 500, textAlign: "right" }}>{t("usageConfig.share")}</th>
-                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right" }}>{t("usageConfig.tokens")}</th>
+                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>{t("usageConfig.cost")}</th>
+                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>{t("usageConfig.share")}</th>
+                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>{t("usageConfig.tokens")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1111,21 +1117,21 @@ export function UsageConfig() {
                   ) : (
                     modelBreakdown.map((m) => (
                       <tr key={`${m.provider}/${m.model}`} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "var(--accent)" }} />
-                            <span title={m.model} style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "var(--accent)", flexShrink: 0 }} />
+                            <span title={m.model} style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                               {m.model}
                             </span>
                           </div>
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text)", fontWeight: 600 }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {formatCurrency(m.cost)}
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {m.share.toFixed(1)}%
                         </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {formatTokens(m.tokens)}
                         </td>
                       </tr>
@@ -1142,16 +1148,16 @@ export function UsageConfig() {
                   ) : (
                     dayBreakdown.map((d) => (
                       <tr key={d.date} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500 }}>
+                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {d.label}
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text)", fontWeight: 600 }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {formatCurrency(d.cost)}
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {d.share.toFixed(1)}%
                         </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {formatTokens(d.tokens)}
                         </td>
                       </tr>
@@ -1168,19 +1174,22 @@ export function UsageConfig() {
                   ) : (
                     projectBreakdown.map((p) => (
                       <tr key={`${p.hostId}:${p.project}`} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500 }}>
-                          <span title={p.project}>
+                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, minWidth: 0 }}>
+                          <span
+                            title={p.project}
+                            style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                          >
                             {p.projectName}
                             {p.hostId && p.hostId !== "local" ? ` · ${p.hostLabel}` : ""}
                           </span>
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text)", fontWeight: 600 }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {formatCurrency(p.cost)}
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {p.share.toFixed(1)}%
                         </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {formatTokens(p.tokens)}
                         </td>
                       </tr>
@@ -1192,19 +1201,19 @@ export function UsageConfig() {
                     const syncLine = hostSyncLine(h);
                     return (
                       <tr key={h.hostId} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500 }}>
-                          <div>{h.label || t("hostsConfig.thisMachine")}</div>
+                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, minWidth: 0 }}>
+                          <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.label || t("hostsConfig.thisMachine")}</div>
                           {syncLine && (
-                            <div style={{ fontSize: 10, fontWeight: 400, color: "var(--text-dim)" }}>{syncLine}</div>
+                            <div style={{ fontSize: 10, fontWeight: 400, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{syncLine}</div>
                           )}
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text)", fontWeight: 600 }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {formatCurrency(h.cost)}
                         </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {h.share.toFixed(1)}%
                         </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)" }}>
+                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
                           {formatTokens(h.tokens)}
                         </td>
                       </tr>
