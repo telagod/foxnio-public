@@ -2,13 +2,17 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { LOCAL_HOST_ID } from "../hosts/registry";
+import { comparableProjectPath } from "../comparable-path";
+import { getHost, hostsSnapshot } from "../hosts/hub";
+import { DEFAULT_LOCAL_LABEL, LOCAL_HOST_ID } from "../hosts/registry";
 import { listSessionsAllHosts } from "../hosts/session-index";
 import { getAgentDir } from "../omp/paths";
-import { getRunningRpcSessions } from "../rpc-manager";
-import type { SessionInfo } from "../types";
+import type { TodoPhase } from "../pi-types";
+import { getExitedRpcSessions, getRpcSession, getRunningRpcSessions } from "../rpc-manager";
+import type { AgentMessage, SessionInfo } from "../types";
 import { isRecord } from "../type-guards";
 import { readWebServerSettingsFromDisk } from "../web-settings";
+import { evaluateCompletionGate, evaluateEvidenceStaleness, probeGitRepoState } from "./evidence";
 import {
   canonicalizePhysicalPath,
   evaluateFoxActionPolicy,
@@ -22,16 +26,23 @@ import {
   type FoxActionKind,
   type FoxApprovalDecision,
   type FoxApprovalRequest,
+  type FoxCriterionStatus,
   type FoxCustomRule,
   type FoxEntityKind,
+  type FoxEvidenceItem,
+  type FoxEvidenceKind,
   type FoxMissionBudget,
   type FoxMissionLiveSummary,
   type FoxMissionRecord,
   type FoxMissionStatus,
+  type FoxMissionWorkbenchSnapshot,
   type FoxPersona,
   type FoxPrimaryPointer,
+  type FoxRepoGitState,
   type FoxRuleScope,
   type FoxStateSnapshot,
+  type FoxWorkerLiveSnapshot,
+  type FoxWorkerLiveSummary,
 } from "./types";
 
 const MAX_RESOLVED_APPROVALS = 80;
@@ -41,12 +52,14 @@ const MAX_DENY_REASON_CHARS = 500;
 export class FoxStoreError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = "FoxStoreError";
     this.status = status;
     this.code = code;
+    if (details) this.details = details;
   }
 }
 
@@ -56,6 +69,7 @@ interface PersistedFoxState {
   missions: FoxMissionRecord[];
   rules: FoxCustomRule[];
   approvals: FoxApprovalRequest[];
+  evidence: FoxEvidenceItem[];
 }
 
 function defaultBudget(): FoxMissionBudget {
@@ -80,6 +94,7 @@ function emptyState(): PersistedFoxState {
     missions: [],
     rules: [],
     approvals: [],
+    evidence: [],
   };
 }
 
@@ -110,6 +125,7 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
     missions: Array.isArray(raw.missions) ? (raw.missions as FoxMissionRecord[]) : [],
     rules: Array.isArray(raw.rules) ? (raw.rules as FoxCustomRule[]) : [],
     approvals: Array.isArray(raw.approvals) ? (raw.approvals as FoxApprovalRequest[]) : [],
+    evidence: Array.isArray(raw.evidence) ? (raw.evidence as FoxEvidenceItem[]) : [],
   };
 }
 
@@ -708,5 +724,425 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
     recentApprovals,
     agentToolsEnabled,
     nonSandboxNotice: true,
+  };
+}
+
+function extractMessageText(message: AgentMessage): string {
+  if ("content" in message) {
+    if (typeof message.content === "string") return message.content.trim().slice(0, 360);
+    if (Array.isArray(message.content)) {
+      const parts: string[] = [];
+      for (const block of message.content) {
+        if (isRecord(block) && block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+          parts.push(block.text.trim());
+        }
+      }
+      return parts.join("\n").trim().slice(0, 360);
+    }
+  }
+  if (message.role === "bashExecution") return `$ ${message.command}\n${message.output}`.trim().slice(0, 360);
+  if (message.role === "pythonExecution") return `${message.code}\n${message.output}`.trim().slice(0, 360);
+  return "";
+}
+
+async function readNativeSessionContextSafe(sessionId: string, hostId: string): Promise<{
+  todoPhases: TodoPhase[];
+  messages: AgentMessage[];
+}> {
+  let todoPhases: TodoPhase[] = [];
+  let messages: AgentMessage[] = [];
+
+  if (!sessionId || sessionId.startsWith("fox-mission:")) {
+    return { todoPhases, messages };
+  }
+
+  const rpc = getRpcSession(sessionId);
+  if (rpc?.isAlive()) {
+    try {
+      const state = (await rpc.send({ type: "get_state" })) as { todoPhases?: TodoPhase[] } | null;
+      if (state && Array.isArray(state.todoPhases)) todoPhases = state.todoPhases;
+    } catch {
+      // fall back to persisted context below
+    }
+  }
+
+  try {
+    const host = getHost(hostId);
+    if (host) {
+      const ctx = await host.sessionOps.readContext(sessionId, undefined, {
+        deferThinking: true,
+        deferMedia: true,
+        includePreCompaction: false,
+        boundary: false,
+        sync: null,
+      });
+      if (ctx.ok && isRecord(ctx.value) && isRecord(ctx.value.context)) {
+        const sessionCtx = ctx.value.context;
+        if (todoPhases.length === 0 && Array.isArray(sessionCtx.todoPhases)) {
+          todoPhases = sessionCtx.todoPhases as TodoPhase[];
+        }
+        if (Array.isArray(sessionCtx.messages)) {
+          messages = sessionCtx.messages as AgentMessage[];
+        }
+      }
+    }
+  } catch {
+    // non-fatal for newly initialized or offline-host sessions
+  }
+
+  return { todoPhases, messages };
+}
+
+async function readChangedFilesSafe(hostId: string, cwd: string): Promise<string[]> {
+  if (!cwd) return [];
+  try {
+    const host = getHost(hostId);
+    if (!host) return [];
+    const status = await host.workspaceOps.gitStatus(cwd);
+    if (!status.ok) return [];
+    return status.value.files.slice(0, 20).map((item) => item.filePath);
+  } catch {
+    return [];
+  }
+}
+
+function hostLabelMap(): Map<string, string> {
+  const labels = new Map<string, string>();
+  try {
+    for (const host of hostsSnapshot().hosts) {
+      const label = host.id === LOCAL_HOST_ID && !host.label ? DEFAULT_LOCAL_LABEL : (host.label || host.id);
+      labels.set(host.id, label);
+    }
+  } catch {
+    labels.set(LOCAL_HOST_ID, DEFAULT_LOCAL_LABEL);
+  }
+  return labels;
+}
+
+export function recordFoxEvidence(
+  missionId: string,
+  input: {
+    criterionId: string;
+    criterionLabel: string;
+    kind: FoxEvidenceKind;
+    summary: string;
+    command?: string;
+    observedOutput?: string;
+    artifactPath?: string;
+    workerSessionId?: string;
+    hostId?: string;
+    cwd: string;
+    boundGitSha: string | null;
+    boundDirty?: boolean;
+    status?: FoxCriterionStatus;
+  },
+): FoxEvidenceItem {
+  const criterionLabel = input.criterionLabel.trim();
+  const summary = input.summary.trim();
+  const cwd = input.cwd.trim();
+  if (!criterionLabel || !summary || !cwd) {
+    throw new FoxStoreError(400, "invalid_evidence", "criterionLabel, summary, and cwd are required.");
+  }
+
+  return withLockedFoxState((state) => {
+    const mission = state.missions.find((item) => item.missionId === missionId);
+    if (!mission) throw new FoxStoreError(404, "mission_not_found", `Mission not found: ${missionId}`);
+
+    const evidence: FoxEvidenceItem = {
+      id: randomUUID(),
+      missionId,
+      criterionId: input.criterionId.trim() || randomUUID(),
+      criterionLabel: criterionLabel.slice(0, 200),
+      kind: input.kind,
+      summary: summary.slice(0, 1000),
+      ...(input.command?.trim() ? { command: input.command.trim().slice(0, 500) } : {}),
+      ...(input.observedOutput?.trim() ? { observedOutput: input.observedOutput.trim().slice(0, 4000) } : {}),
+      ...(input.artifactPath?.trim() ? { artifactPath: input.artifactPath.trim() } : {}),
+      ...(input.workerSessionId?.trim() ? { workerSessionId: input.workerSessionId.trim() } : {}),
+      hostId: input.hostId?.trim() || mission.hostId || LOCAL_HOST_ID,
+      cwd: canonicalizePhysicalPath(cwd),
+      boundGitSha: input.boundGitSha ? input.boundGitSha.trim() : null,
+      ...(typeof input.boundDirty === "boolean" ? { boundDirty: input.boundDirty } : {}),
+      capturedAt: Date.now(),
+      status: input.status ?? "passed",
+      humanCheckedOff: false,
+    };
+    state.evidence = [evidence, ...state.evidence];
+    return { next: state, result: { ...evidence } };
+  });
+}
+
+export async function setFoxEvidenceCheckOff(
+  missionId: string,
+  evidenceId: string,
+  checkedOff: boolean,
+): Promise<FoxEvidenceItem> {
+  const preState = readStateFromDisk();
+  const existing = preState.evidence.find((item) => item.missionId === missionId && item.id === evidenceId);
+  if (!existing) throw new FoxStoreError(404, "evidence_not_found", `Evidence not found: ${evidenceId}`);
+
+  let refreshedRepoState: FoxRepoGitState | null = null;
+  if (checkedOff && existing.boundGitSha !== null) {
+    refreshedRepoState = await probeGitRepoState(existing.hostId, existing.cwd);
+    const [evaluated] = evaluateEvidenceStaleness([existing], [refreshedRepoState]);
+    if (evaluated?.stale) {
+      withLockedFoxState((state) => {
+        const idx = state.evidence.findIndex((item) => item.missionId === missionId && item.id === evidenceId);
+        if (idx >= 0) {
+          state.evidence[idx] = {
+            ...state.evidence[idx],
+            stale: true,
+            staleReason: evaluated.staleReason,
+            status: "stale",
+            humanCheckedOff: false,
+            checkedOffAt: undefined,
+          };
+        }
+        return { next: state, result: null };
+      });
+      throw new FoxStoreError(
+        409,
+        "stale_evidence",
+        "Evidence is stale after repository changes and must be re-verified before sign-off.",
+      );
+    }
+  }
+
+  return withLockedFoxState((state) => {
+    const idx = state.evidence.findIndex((item) => item.missionId === missionId && item.id === evidenceId);
+    if (idx < 0) throw new FoxStoreError(404, "evidence_not_found", `Evidence not found: ${evidenceId}`);
+    const current = state.evidence[idx];
+    if (checkedOff && current.status !== "passed") {
+      throw new FoxStoreError(409, "criterion_not_passed", `Cannot sign off non-passing criterion (${current.status}).`);
+    }
+    const updated: FoxEvidenceItem = {
+      ...current,
+      humanCheckedOff: checkedOff,
+      ...(checkedOff ? { checkedOffAt: Date.now() } : { checkedOffAt: undefined }),
+    };
+    state.evidence[idx] = updated;
+    return { next: state, result: { ...updated } };
+  });
+}
+
+export async function stopFoxMission(missionId: string): Promise<{
+  mission: FoxMissionRecord;
+  abortedWorkers: string[];
+  failedAborts: string[];
+  sideEffectsNotice: true;
+}> {
+  let childIds: string[] = [];
+  try {
+    const sessions = await listSessionsAllHosts();
+    const state = readStateFromDisk();
+    const target = state.missions.find((m) => m.missionId === missionId);
+    if (target) {
+      childIds = sessions.filter((s) => s.parentSessionId === target.sessionId).map((s) => s.id);
+    }
+  } catch {
+    childIds = [];
+  }
+
+  const mission = withLockedFoxState((state) => {
+    const idx = state.missions.findIndex((item) => item.missionId === missionId);
+    if (idx < 0) throw new FoxStoreError(404, "mission_not_found", `Mission not found: ${missionId}`);
+    const current = state.missions[idx];
+
+    getFoxTokenLedger().revokeForSession(current.sessionId);
+    const now = Date.now();
+    state.approvals = state.approvals.map((approval) =>
+      approval.missionId === missionId && approval.status === "pending"
+        ? { ...approval, status: "expired", resolvedAt: now }
+        : approval,
+    );
+
+    const stopped: FoxMissionRecord = {
+      ...current,
+      status: current.status === "archived" ? "archived" : "paused",
+      epoch: current.epoch + 1,
+      updatedAt: now,
+    };
+    state.missions[idx] = stopped;
+    return { next: state, result: { ...stopped } };
+  });
+
+  const targetSessionIds = [...new Set([mission.sessionId, ...childIds])];
+  const abortedWorkers: string[] = [];
+  const failedAborts: string[] = [];
+
+  await Promise.all(
+    targetSessionIds.map(async (id) => {
+      if (id.startsWith("fox-mission:")) return;
+      const rpc = getRpcSession(id);
+      if (!rpc?.isAlive()) return;
+      try {
+        await rpc.send({ type: "abort" });
+        abortedWorkers.push(id);
+      } catch {
+        failedAborts.push(id);
+      }
+    }),
+  );
+
+  return {
+    mission,
+    abortedWorkers,
+    failedAborts,
+    sideEffectsNotice: true,
+  };
+}
+
+export async function buildMissionWorkbenchSnapshot(missionId: string): Promise<FoxMissionWorkbenchSnapshot> {
+  const state = readStateFromDisk();
+  const mission = state.missions.find((item) => item.missionId === missionId);
+  if (!mission) throw new FoxStoreError(404, "mission_not_found", `Mission not found: ${missionId}`);
+
+  let sessions: SessionInfo[] = [];
+  try {
+    sessions = await listSessionsAllHosts();
+  } catch {
+    sessions = [];
+  }
+
+  const running = getRunningRpcSessions();
+  const runningIds = new Set(running.map((item) => item.id));
+  const awaitingIds = new Set(running.filter((item) => item.awaitingInput).map((item) => item.id));
+  const exitedById = new Map(getExitedRpcSessions().map((item) => [item.id, item]));
+  const labels = hostLabelMap();
+
+  const missionSummary = summarizeMissionsWithLiveLineage(state, sessions, runningIds, awaitingIds)
+    .find((item) => item.missionId === missionId)!;
+
+  const { todoPhases } = await readNativeSessionContextSafe(mission.sessionId, mission.hostId);
+
+  const workerSessions = sessions.filter((session) => session.parentSessionId === mission.sessionId);
+  const workers: FoxWorkerLiveSummary[] = await Promise.all(
+    workerSessions.map(async (worker) => {
+      const workerHostId = worker.hostId ?? LOCAL_HOST_ID;
+      const workerRunning = runningIds.has(worker.id);
+      const workerAwaiting = awaitingIds.has(worker.id);
+      const exited = exitedById.get(worker.id);
+      const errored = Boolean(exited && ((exited.code !== null && exited.code !== 0) || exited.signal !== null));
+      const [ctx, changedFiles] = await Promise.all([
+        readNativeSessionContextSafe(worker.id, workerHostId),
+        readChangedFilesSafe(workerHostId, worker.cwd),
+      ]);
+      const lastMsg = [...ctx.messages].reverse().find((msg) => extractMessageText(msg).length > 0);
+      const lastOutputPreview = lastMsg ? extractMessageText(lastMsg) : (worker.firstMessage || "");
+      const hasIncompleteTodo = ctx.todoPhases.some((phase) =>
+        phase.tasks.some((task) => task.status === "in_progress" || task.status === "pending"),
+      );
+
+      return {
+        sessionId: worker.id,
+        hostId: workerHostId,
+        hostLabel: labels.get(workerHostId) ?? workerHostId,
+        name: worker.name || worker.firstMessage || worker.id,
+        cwd: worker.cwd,
+        running: workerRunning,
+        awaitingInput: workerAwaiting,
+        errored,
+        stalled: !workerRunning && !errored && !workerAwaiting && hasIncompleteTodo,
+        modified: worker.modified,
+        lastOutputPreview,
+        changedFiles,
+      };
+    }),
+  );
+
+  const missionEvidence = state.evidence.filter((item) => item.missionId === missionId);
+  const uniqueTargets = new Map<string, { hostId: string; cwd: string }>();
+  const addTarget = (hostId: string, cwd: string) => {
+    const key = `${hostId}:${comparableProjectPath(cwd)}`;
+    if (cwd && !uniqueTargets.has(key)) uniqueTargets.set(key, { hostId, cwd });
+  };
+  addTarget(mission.hostId, mission.cwd);
+  for (const root of mission.workspaceRoots) addTarget(mission.hostId, root);
+  for (const item of missionEvidence) addTarget(item.hostId, item.cwd);
+
+  const repoStates = await Promise.all(
+    [...uniqueTargets.values()].map((target) => probeGitRepoState(target.hostId, target.cwd)),
+  );
+  const evaluatedEvidence = evaluateEvidenceStaleness(missionEvidence, repoStates);
+
+  const pendingApprovals = state.approvals.filter(
+    (item) => item.missionId === missionId && item.status === "pending",
+  ).length;
+  const activeWorkers = workers.filter((w) => w.running).length;
+  const pendingAsks = workers.filter((w) => w.awaitingInput).length + (awaitingIds.has(mission.sessionId) ? 1 : 0);
+
+  const completionGate = evaluateCompletionGate({
+    evidence: evaluatedEvidence,
+    pendingApprovals,
+    pendingAsks,
+    activeWorkers,
+  });
+
+  return {
+    mission: missionSummary,
+    todoPhases,
+    workers,
+    repoStates,
+    evidence: evaluatedEvidence,
+    completionGate,
+    coordinatorOnlyTokenDisclaimer: true,
+  };
+}
+
+export async function completeFoxMission(missionId: string): Promise<FoxMissionRecord> {
+  const snapshot = await buildMissionWorkbenchSnapshot(missionId);
+  if (!snapshot.completionGate.canComplete) {
+    throw new FoxStoreError(
+      409,
+      "completion_gate_blocked",
+      snapshot.completionGate.blockers[0]?.message ?? "Mission completion is blocked by unmet acceptance gates.",
+      { blockers: snapshot.completionGate.blockers },
+    );
+  }
+  return updateFoxMission(missionId, { status: "completed" });
+}
+
+export async function buildWorkerLiveSnapshot(sessionId: string): Promise<FoxWorkerLiveSnapshot> {
+  let sessions: SessionInfo[] = [];
+  try {
+    sessions = await listSessionsAllHosts();
+  } catch {
+    sessions = [];
+  }
+  const running = getRunningRpcSessions();
+  const runningEntry = running.find((item) => item.id === sessionId);
+  const session = sessions.find((item) => item.id === sessionId);
+  if (!session && !runningEntry) {
+    throw new FoxStoreError(404, "worker_session_not_found", `Worker session not found: ${sessionId}`);
+  }
+
+  const hostId = session?.hostId ?? runningEntry?.hostId ?? LOCAL_HOST_ID;
+  const cwd = session?.cwd ?? runningEntry?.cwd ?? "";
+  const labels = hostLabelMap();
+
+  const [ctx, changedFiles] = await Promise.all([
+    readNativeSessionContextSafe(sessionId, hostId),
+    readChangedFilesSafe(hostId, cwd),
+  ]);
+
+  const recentMessages = ctx.messages
+    .map((msg) => ({
+      role: msg.role,
+      text: extractMessageText(msg),
+      ...(typeof msg.timestamp === "number" ? { timestamp: msg.timestamp } : {}),
+    }))
+    .filter((entry) => entry.text.length > 0)
+    .slice(-8);
+
+  return {
+    sessionId,
+    hostId,
+    hostLabel: labels.get(hostId) ?? hostId,
+    name: session?.name || session?.firstMessage || sessionId,
+    cwd,
+    running: Boolean(runningEntry),
+    awaitingInput: Boolean(runningEntry?.awaitingInput),
+    recentMessages,
+    changedFiles,
   };
 }

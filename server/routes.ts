@@ -24,10 +24,13 @@ import * as filesPath from "@/app/api/files/[...path]/route";
 import * as foxApprovalsIdDecide from "@/app/api/fox/approvals/[id]/decide/route";
 import * as foxApprovals from "@/app/api/fox/approvals/route";
 import * as foxBriefing from "@/app/api/fox/briefing/route";
+import * as foxMissionsIdEvidence from "@/app/api/fox/missions/[id]/evidence/route";
 import * as foxMissionsId from "@/app/api/fox/missions/[id]/route";
+import * as foxMissionsIdWorkbench from "@/app/api/fox/missions/[id]/workbench/route";
 import * as foxMissions from "@/app/api/fox/missions/route";
 import * as foxRules from "@/app/api/fox/rules/route";
 import * as foxState from "@/app/api/fox/state/route";
+import * as foxWorkersSessionIdLive from "@/app/api/fox/workers/[sessionId]/live/route";
 import * as gitDiff from "@/app/api/git/diff/route";
 import * as gitStatus from "@/app/api/git/status/route";
 import * as githubRepo from "@/app/api/github-repo/route";
@@ -139,10 +142,13 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/approvals/[id]/decide": foxApprovalsIdDecide,
   "fox/approvals": foxApprovals,
   "fox/briefing": foxBriefing,
+  "fox/missions/[id]/evidence": foxMissionsIdEvidence,
   "fox/missions/[id]": foxMissionsId,
+  "fox/missions/[id]/workbench": foxMissionsIdWorkbench,
   "fox/missions": foxMissions,
   "fox/rules": foxRules,
   "fox/state": foxState,
+  "fox/workers/[sessionId]/live": foxWorkersSessionIdLive,
   "git/diff": gitDiff,
   "git/status": gitStatus,
   "github-repo": githubRepo,

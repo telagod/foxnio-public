@@ -20,7 +20,11 @@ export async function readFoxJsonBody(request: Request): Promise<Record<string, 
 export function foxErrorResponse(error: unknown): Response {
   if (error instanceof FoxStoreError) {
     return Response.json(
-      { error: error.message, code: error.code },
+      {
+        error: error.message,
+        code: error.code,
+        ...(error.details ?? {}),
+      },
       { status: error.status, headers: FOX_NO_STORE_HEADERS },
     );
   }

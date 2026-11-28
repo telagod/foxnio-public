@@ -1,3 +1,4 @@
+import type { TodoPhase } from "../pi-types";
 import { isRecord } from "../type-guards";
 
 /** Five-state state machine for Living Fox Dot (fox-v2-design.md §2.2). */
@@ -324,5 +325,165 @@ export function isFoxStateSnapshot(value: unknown): value is FoxStateSnapshot {
     && Array.isArray(value.recentApprovals) && value.recentApprovals.every(isApprovalRequest)
     && typeof value.agentToolsEnabled === "boolean"
     && value.nonSandboxNotice === true
+  );
+}
+
+export type FoxEvidenceKind = "check" | "artifact" | "worker_report" | "human_note";
+
+export type FoxCriterionStatus = "passed" | "needs_reverify" | "blocked" | "stale";
+
+export interface FoxEvidenceItem {
+  id: string;
+  missionId: string;
+  criterionId: string;
+  criterionLabel: string;
+  kind: FoxEvidenceKind;
+  summary: string;
+  command?: string;
+  observedOutput?: string;
+  artifactPath?: string;
+  workerSessionId?: string;
+  hostId: string;
+  cwd: string;
+  boundGitSha: string | null;
+  boundDirty?: boolean;
+  capturedAt: number;
+  stale?: boolean;
+  staleReason?: string;
+  status: FoxCriterionStatus;
+  humanCheckedOff: boolean;
+  checkedOffAt?: number;
+}
+
+export type FoxCompletionGateBlockerCode =
+  | "no_evidence"
+  | "criterion_not_passed"
+  | "stale_evidence"
+  | "pending_approvals"
+  | "pending_asks"
+  | "active_workers"
+  | "uncertain_dispatch"
+  | "human_signoff_required";
+
+export interface FoxCompletionGateBlocker {
+  code: FoxCompletionGateBlockerCode;
+  message: string;
+  itemId?: string;
+}
+
+export interface FoxCompletionGateResult {
+  canComplete: boolean;
+  blockers: FoxCompletionGateBlocker[];
+  checkedOffCount: number;
+  totalCriteriaCount: number;
+  staleCount: number;
+}
+
+export interface FoxWorkerLiveSummary {
+  sessionId: string;
+  hostId: string;
+  hostLabel: string;
+  name: string;
+  cwd: string;
+  running: boolean;
+  awaitingInput: boolean;
+  errored: boolean;
+  stalled: boolean;
+  modified: string;
+  lastOutputPreview: string;
+  changedFiles: string[];
+}
+
+export interface FoxRepoGitState {
+  hostId: string;
+  cwd: string;
+  headSha: string | null;
+  dirty: boolean;
+}
+
+export interface FoxMissionWorkbenchSnapshot {
+  mission: FoxMissionLiveSummary;
+  todoPhases: TodoPhase[];
+  workers: FoxWorkerLiveSummary[];
+  repoStates: FoxRepoGitState[];
+  evidence: FoxEvidenceItem[];
+  completionGate: FoxCompletionGateResult;
+  coordinatorOnlyTokenDisclaimer: true;
+}
+
+export interface FoxWorkerLiveSnapshot {
+  sessionId: string;
+  hostId: string;
+  hostLabel: string;
+  name: string;
+  cwd: string;
+  running: boolean;
+  awaitingInput: boolean;
+  recentMessages: Array<{ role: string; text: string; timestamp?: number }>;
+  changedFiles: string[];
+}
+
+function isEvidenceItem(value: unknown): value is FoxEvidenceItem {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string"
+    && typeof value.missionId === "string"
+    && typeof value.criterionId === "string"
+    && typeof value.criterionLabel === "string"
+    && (value.kind === "check" || value.kind === "artifact" || value.kind === "worker_report" || value.kind === "human_note")
+    && typeof value.summary === "string"
+    && typeof value.hostId === "string"
+    && typeof value.cwd === "string"
+    && (value.boundGitSha === null || typeof value.boundGitSha === "string")
+    && isFiniteNumber(value.capturedAt)
+    && (value.status === "passed" || value.status === "needs_reverify" || value.status === "blocked" || value.status === "stale")
+    && typeof value.humanCheckedOff === "boolean"
+  );
+}
+
+function isWorkerSummary(value: unknown): value is FoxWorkerLiveSummary {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.sessionId === "string"
+    && typeof value.hostId === "string"
+    && typeof value.hostLabel === "string"
+    && typeof value.name === "string"
+    && typeof value.cwd === "string"
+    && typeof value.running === "boolean"
+    && typeof value.awaitingInput === "boolean"
+    && typeof value.errored === "boolean"
+    && typeof value.stalled === "boolean"
+    && typeof value.modified === "string"
+    && typeof value.lastOutputPreview === "string"
+    && Array.isArray(value.changedFiles)
+  );
+}
+
+export function isFoxMissionWorkbenchSnapshot(value: unknown): value is FoxMissionWorkbenchSnapshot {
+  if (!isRecord(value)) return false;
+  return (
+    isMissionSummary(value.mission)
+    && Array.isArray(value.todoPhases)
+    && Array.isArray(value.workers) && value.workers.every(isWorkerSummary)
+    && Array.isArray(value.repoStates)
+    && Array.isArray(value.evidence) && value.evidence.every(isEvidenceItem)
+    && isRecord(value.completionGate) && typeof value.completionGate.canComplete === "boolean"
+    && Array.isArray(value.completionGate.blockers)
+    && value.coordinatorOnlyTokenDisclaimer === true
+  );
+}
+
+export function isFoxWorkerLiveSnapshot(value: unknown): value is FoxWorkerLiveSnapshot {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.sessionId === "string"
+    && typeof value.hostId === "string"
+    && typeof value.hostLabel === "string"
+    && typeof value.name === "string"
+    && typeof value.cwd === "string"
+    && typeof value.running === "boolean"
+    && typeof value.awaitingInput === "boolean"
+    && Array.isArray(value.recentMessages)
+    && Array.isArray(value.changedFiles)
   );
 }

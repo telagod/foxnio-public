@@ -21,7 +21,7 @@ import { ChatWindow } from "./ChatWindow";
 import { SessionTabs, type SessionTab } from "./SessionTabs";
 import { loadSessionTabsEnabled, saveSessionTabsEnabled, sessionTabKey } from "@/lib/session-tabs-model";
 import type { FileOpenOptions } from "./FileViewer";
-import type { RightPanelSubagentSnapshot, RightPanelView } from "./RightPanel";
+import type { RightPanelCustomTab, RightPanelSubagentSnapshot, RightPanelView } from "./RightPanel";
 import { type FileExplorerHandle } from "./FileExplorer";
 import type { TurnChangedFile } from "@/lib/turn-changed-files";
 import {
@@ -47,7 +47,7 @@ import { NotificationBell } from "./NotificationBell";
 import { BranchNavigator } from "./BranchNavigator";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CommandPaletteMount } from "./CommandPaletteMount";
-import { Check, ChevronDown, Command, Ellipsis, Folder, GitBranch, History, Menu, PanelLeft, PanelRight, Server, Terminal, Wand2, Zap } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Command, Ellipsis, FileCheck2, Folder, GitBranch, History, ListChecks, Menu, PanelLeft, PanelRight, Radio, Server, Terminal, Wand2, Zap } from "lucide-react";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -75,12 +75,15 @@ import { isClusterTarget } from "@/lib/hosts/cluster";
 import { isLinkUp } from "@/lib/hosts/host";
 import { useLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { derivePrimaryFoxSummary, pickHighestPriorityFoxTarget } from "@/lib/fox/presence";
-import type { FoxApprovalRequest, FoxMissionLiveSummary } from "@/lib/fox/types";
+import type { FoxApprovalRequest, FoxMissionLiveSummary, FoxWorkerLiveSummary } from "@/lib/fox/types";
 import { useFoxBriefing } from "@/hooks/useFoxBriefing";
 import { useFoxState } from "@/hooks/useFoxState";
+import { useFoxWorkbench } from "@/hooks/useFoxWorkbench";
 import { FoxApprovalCard } from "./FoxApprovalCard";
 import { FoxPresenceSection, formatFoxStatusLine } from "./FoxPresenceSection";
 import { FoxBriefingCard } from "./FoxBriefingCard";
+import { FoxFleetStrip } from "./FoxFleetStrip";
+import { FoxArtifactsPanel, FoxLivePanel, FoxTasksPanel } from "./FoxRightWorkbench";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
 import { hostName } from "./host-status";
@@ -186,6 +189,18 @@ type AutoNameStatus =
   | { kind: "error"; message: string };
 type TimerHandle = NodeJS.Timeout;
 
+interface FoxTakeOverReturn {
+  missionId: string;
+  missionTitle: string;
+  missionSessionId: string;
+  missionHostId: string;
+  workerSessionId: string;
+  workerHostId: string;
+  workerName: string;
+}
+
+const EMPTY_FOX_CUSTOM_TABS: RightPanelCustomTab[] = [];
+
 export function AppShell({ appName }: { appName: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -261,6 +276,7 @@ export function AppShell({ appName }: { appName: string }) {
   const rebindMovedFoxMissionRef = useRef<((oldId: string, newId: string) => void) | null>(null);
   const [activeFoxMissionId, setActiveFoxMissionId] = useState<string | null>(null);
   const [settledFoxApprovals, setSettledFoxApprovals] = useState<FoxApprovalRequest[]>([]);
+  const [takeOverReturn, setTakeOverReturn] = useState<FoxTakeOverReturn | null>(null);
   const openAddProject = useCallback((open: boolean, hostId: string = LOCAL_HOST_ID) => {
     setAddProjectHostId(hostId);
     setAddProjectOpen(open);
@@ -2628,13 +2644,15 @@ export function AppShell({ appName }: { appName: string }) {
     }
     return !selectedSession ? activeFoxMissionId : null;
   }, [selectedSession, foxStateData, activeFoxMissionId]);
-  const handleOpenFoxSession = useCallback(async (sessionId: string, hostId: string) => {
+  const handleOpenFoxSession = useCallback(async (sessionId: string, hostId: string): Promise<boolean> => {
     const cached = liveSessions.sessions.find((session) => sameSessionTarget(session, { id: sessionId, hostId }));
     const resolved = cached ?? await fetchSessionForNavigation(sessionId, hostId);
     if (resolved && resolved !== "unavailable") {
       handleSelectSession(resolved, false);
       setFoxBriefingOpen(false);
+      return true;
     }
+    return false;
   }, [liveSessions.sessions, fetchSessionForNavigation, handleSelectSession, setFoxBriefingOpen]);
   const handleOpenPrimaryFox = useCallback(() => {
     if (foxBriefingOpen) {
@@ -2783,8 +2801,222 @@ export function AppShell({ appName }: { appName: string }) {
     return merged;
   }, [foxStateData?.pendingApprovals, settledFoxApprovals, showFoxBriefingCard, selectedSession, resolvedActiveMissionId]);
 
-  const foxTopExtensionNode = (visibleFoxApprovals.length > 0 || foxBriefingNode) ? (
+  useEffect(() => {
+    if (!takeOverReturn) return;
+    if (!selectedSession) {
+      setTakeOverReturn(null);
+      return;
+    }
+    if (
+      sameSessionTarget(selectedSession, { id: takeOverReturn.missionSessionId, hostId: takeOverReturn.missionHostId }) ||
+      !sameSessionTarget(selectedSession, { id: takeOverReturn.workerSessionId, hostId: takeOverReturn.workerHostId })
+    ) {
+      setTakeOverReturn(null);
+    }
+  }, [takeOverReturn, selectedSession]);
+
+  const viewingTakenOverWorker = Boolean(
+    takeOverReturn
+    && selectedSession
+    && sameSessionTarget(selectedSession, { id: takeOverReturn.workerSessionId, hostId: takeOverReturn.workerHostId }),
+  );
+  const workbenchMissionId = resolvedActiveMissionId ?? (viewingTakenOverWorker ? takeOverReturn?.missionId ?? null : null);
+  const foxWorkbench = useFoxWorkbench({
+    missionId: workbenchMissionId,
+    live: liveSessions,
+    onStateMutated: foxState.refresh,
+  });
+  const {
+    workbench: foxWorkbenchData,
+    loading: foxWorkbenchLoading,
+    error: foxWorkbenchError,
+    selectedWorkerId: foxSelectedWorkerId,
+    setSelectedWorkerId: setFoxSelectedWorkerId,
+    workerLive: foxWorkerLive,
+    workerLiveLoading: foxWorkerLiveLoading,
+    refreshWorkerLive: refreshFoxWorkerLive,
+    runMissionAction: runFoxWorkbenchAction,
+    toggleEvidenceCheckOff: toggleFoxEvidenceCheckOff,
+  } = foxWorkbench;
+  useEffect(() => {
+    if (!workbenchMissionId && rightView.startsWith("custom:fox-")) {
+      setRightView("empty");
+    }
+  }, [workbenchMissionId, rightView, setRightView]);
+
+  const handleOpenFoxFile = useCallback(
+    (filePath: string, hostId: string, cwd: string, sessionId?: string) => {
+      handleOpenFile(filePath, getFileName(filePath), {
+        hostId,
+        cwd: cwd || null,
+        sessionId: sessionId ?? null,
+      });
+    },
+    [handleOpenFile],
+  );
+  const handleInspectFoxWorker = useCallback((workerSessionId: string) => {
+    setFoxSelectedWorkerId(workerSessionId);
+    setRightView("custom:fox-live");
+    setRightPanelOpen(true);
+    void refreshFoxWorkerLive(workerSessionId);
+  }, [setFoxSelectedWorkerId, setRightView, setRightPanelOpen, refreshFoxWorkerLive]);
+  const handleInspectFoxFleetWorker = useCallback((worker: FoxWorkerLiveSummary) => {
+    handleInspectFoxWorker(worker.sessionId);
+  }, [handleInspectFoxWorker]);
+  const handleTakeOverWorker = useCallback(async (worker: { sessionId: string; hostId: string; name: string }) => {
+    const currentWorkbench = foxWorkbenchData;
+    const opening = await handleOpenFoxSession(worker.sessionId, worker.hostId);
+    if (!opening) return;
+    if (currentWorkbench) {
+      setTakeOverReturn({
+        missionId: currentWorkbench.mission.missionId,
+        missionTitle: currentWorkbench.mission.title,
+        missionSessionId: currentWorkbench.mission.sessionId,
+        missionHostId: currentWorkbench.mission.hostId,
+        workerSessionId: worker.sessionId,
+        workerHostId: worker.hostId,
+        workerName: worker.name,
+      });
+    }
+    if (isMobile) setRightPanelOpen(false);
+  }, [foxWorkbenchData, handleOpenFoxSession, isMobile, setRightPanelOpen]);
+  const handleReturnFromTakeOver = useCallback(async () => {
+    if (!takeOverReturn) return;
+    const target = takeOverReturn;
+    setTakeOverReturn(null);
+    setActiveFoxMissionId(target.missionId);
+    if (!target.missionSessionId.startsWith("fox-mission:")) {
+      await handleOpenFoxSession(target.missionSessionId, target.missionHostId);
+    }
+    setRightView("custom:fox-live");
+    setRightPanelOpen(true);
+  }, [takeOverReturn, handleOpenFoxSession, setRightView, setRightPanelOpen]);
+  const handleRunFoxWorkbenchAction = useCallback(
+    (action: "pause" | "resume" | "stop" | "complete") => runFoxWorkbenchAction(action),
+    [runFoxWorkbenchAction],
+  );
+  const handleCompleteFoxMission = useCallback(
+    () => runFoxWorkbenchAction("complete"),
+    [runFoxWorkbenchAction],
+  );
+  const handleToggleFoxEvidenceCheckOff = useCallback(
+    (evidenceId: string, checkedOff: boolean) => toggleFoxEvidenceCheckOff(evidenceId, checkedOff),
+    [toggleFoxEvidenceCheckOff],
+  );
+
+  const foxCustomTabs = useMemo<RightPanelCustomTab[]>(() => {
+    if (!workbenchMissionId) return EMPTY_FOX_CUSTOM_TABS;
+    const wb = foxWorkbenchData;
+    const runningWorkersCount = wb ? wb.workers.filter((w) => w.running).length : 0;
+    const stalledWorkersCount = wb ? wb.workers.filter((w) => w.stalled).length : 0;
+    const artifactsBadge = wb
+      ? wb.completionGate.staleCount + Math.max(0, wb.completionGate.totalCriteriaCount - wb.completionGate.checkedOffCount)
+      : 0;
+    const hasStaleEvidence = Boolean(wb && wb.completionGate.staleCount > 0);
+    return [
+      {
+        id: "custom:fox-tasks",
+        panelId: "workspace-file-panel-fox-tasks",
+        label: t("fox.workbench.tabTasks"),
+        icon: <ListChecks size={14} strokeWidth={1.8} />,
+        badge: runningWorkersCount,
+        render: () => wb ? (
+          <FoxTasksPanel
+            workbench={wb}
+            onInspectWorker={handleInspectFoxWorker}
+            onRunAction={handleRunFoxWorkbenchAction}
+          />
+        ) : (
+          <div className="fox-wb-panel" data-testid="fox-tasks-panel">
+            <div className="fox-wb-muted">{foxWorkbenchError ?? t("fox.workbench.loading")}</div>
+          </div>
+        ),
+      },
+      {
+        id: "custom:fox-live",
+        panelId: "workspace-file-panel-fox-live",
+        label: t("fox.workbench.tabLive"),
+        icon: <Radio size={14} strokeWidth={1.8} />,
+        badge: stalledWorkersCount,
+        badgeColor: stalledWorkersCount > 0 ? "var(--status-warning)" : undefined,
+        render: () => (
+          <FoxLivePanel
+            workers={wb?.workers ?? []}
+            selectedWorkerId={foxSelectedWorkerId}
+            onSelectWorker={setFoxSelectedWorkerId}
+            workerLive={foxWorkerLive}
+            loading={foxWorkbenchLoading || foxWorkerLiveLoading}
+            onRefresh={() => { void refreshFoxWorkerLive(); }}
+            onTakeOver={(worker) => { void handleTakeOverWorker(worker); }}
+            onOpenChangedFile={handleOpenFoxFile}
+          />
+        ),
+      },
+      {
+        id: "custom:fox-artifacts",
+        panelId: "workspace-file-panel-fox-artifacts",
+        label: t("fox.workbench.tabArtifacts"),
+        icon: <FileCheck2 size={14} strokeWidth={1.8} />,
+        badge: artifactsBadge,
+        badgeColor: hasStaleEvidence ? "var(--status-warning)" : undefined,
+        render: () => wb ? (
+          <FoxArtifactsPanel
+            workbench={wb}
+            onToggleCheckOff={handleToggleFoxEvidenceCheckOff}
+            onOpenArtifact={handleOpenFoxFile}
+            onCompleteMission={handleCompleteFoxMission}
+          />
+        ) : (
+          <div className="fox-wb-panel" data-testid="fox-artifacts-panel">
+            <div className="fox-wb-muted">{foxWorkbenchError ?? t("fox.workbench.loading")}</div>
+          </div>
+        ),
+      },
+    ];
+  }, [
+    workbenchMissionId,
+    foxWorkbenchData,
+    foxWorkbenchError,
+    foxWorkbenchLoading,
+    foxSelectedWorkerId,
+    setFoxSelectedWorkerId,
+    foxWorkerLive,
+    foxWorkerLiveLoading,
+    refreshFoxWorkerLive,
+    t,
+    handleInspectFoxWorker,
+    handleRunFoxWorkbenchAction,
+    handleTakeOverWorker,
+    handleOpenFoxFile,
+    handleToggleFoxEvidenceCheckOff,
+    handleCompleteFoxMission,
+  ]);
+
+  const showFoxFleetStrip = Boolean(resolvedActiveMissionId && foxWorkbenchData && foxWorkbenchData.workers.length > 0);
+  const foxTopExtensionNode = (viewingTakenOverWorker || showFoxFleetStrip || visibleFoxApprovals.length > 0 || foxBriefingNode) ? (
     <>
+      {viewingTakenOverWorker && takeOverReturn && (
+        <div className="fox-takeover-return-banner" data-testid="fox-takeover-return-banner">
+          <span className="fox-takeover-return-text">
+            {t("fox.takeOver.banner", { worker: takeOverReturn.workerName, mission: takeOverReturn.missionTitle })}
+          </span>
+          <button
+            type="button"
+            className="fox-approval-btn fox-approval-btn-secondary ui-focus-ring"
+            data-testid="fox-takeover-return-btn"
+            onClick={() => { void handleReturnFromTakeOver(); }}
+          >
+            <ArrowLeft size={12} aria-hidden="true" />
+            <span>{t("fox.takeOver.return")}</span>
+          </button>
+        </div>
+      )}
+      {showFoxFleetStrip && foxWorkbenchData && (
+        <FoxFleetStrip
+          workers={foxWorkbenchData.workers}
+          onInspectWorker={handleInspectFoxFleetWorker}
+        />
+      )}
       {visibleFoxApprovals.map((approval) => (
         <FoxApprovalCard
           key={approval.id}
@@ -3723,6 +3955,7 @@ export function AppShell({ appName }: { appName: string }) {
         onCompanionTreeOpenChange={handleCompanionTreeOpenChange}
         onCompanionTreeWidthChange={handleCompanionTreeWidthChange}
         liveSubagentSnapshot={liveSubagentSnapshot}
+        customTabs={foxCustomTabs}
       />
       )}
 
