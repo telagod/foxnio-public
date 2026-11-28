@@ -180,3 +180,42 @@ test("Process details renders crisp icon+value metric chips without verbose summ
   assert.match(visibleValues, /\b3\.2k\b/);
   assert.match(visibleValues, /\b8\.1k\b/);
 });
+
+test("formatTokens promotes million/billion scales without emitting 4-digit k", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { formatTokens } = await import("../lib/subagent-format.ts");
+  const { renderTranscriptGroupRow } = await import("./ChatWindow-transcript-group-row.tsx");
+  const { planTranscriptRows } = await import("../lib/chat-transcript-plan.ts");
+
+  assert.equal(formatTokens(500), "500");
+  assert.equal(formatTokens(1_000), "1k");
+  assert.equal(formatTokens(8_100), "8.1k");
+  assert.equal(formatTokens(132_000), "132k");
+  assert.equal(formatTokens(999_400), "999k");
+  assert.equal(formatTokens(999_500), "1M");
+  assert.equal(formatTokens(5_063_000), "5.1M");
+  assert.equal(formatTokens(12_400_000), "12M");
+  assert.equal(formatTokens(999_500_000), "1B");
+  assert.equal(formatTokens(1_500_000_000), "1.5B");
+
+  const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const messages = [
+    { role: "user", content: "go", timestamp: 1_000_000 },
+    { ...assistant([call("a")]), timestamp: 1_010_000, usage: { input: 132_000, output: 13_000, cacheRead: 5_063_000, cacheWrite: 0, cost: zeroCost } },
+    { ...assistant([{ type: "text", text: "done" }]), timestamp: 1_173_000, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: zeroCost } },
+  ];
+  const rows = planTranscriptRows(messages, {});
+  const group = rows.find((row) => row.kind === "group");
+  assert.ok(group);
+  const rendered = renderTranscriptGroupRow(group, {
+    messages,
+    renderMessage: (idx) => React.createElement("div", { key: `msg-${idx}` }, `msg-${idx}`),
+    flat: false,
+    messageRefs: { current: [] },
+    visibleRefIndexByMessage: new Map(),
+  });
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null, ...rendered));
+  assert.match(html, /data-metric="cache"[^>]*><svg[^>]*>[\s\S]*?<\/svg><span>5\.1M<\/span>/);
+  assert.doesNotMatch(html, /\b5063k\b/);
+});

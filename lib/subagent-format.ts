@@ -3,8 +3,16 @@
 
 export function formatTokens(tokens: number | undefined): string | null {
   if (tokens == null || !Number.isFinite(tokens) || tokens <= 0) return null;
-  if (tokens >= 1000) {
-    const fixed = (tokens / 1000).toFixed(tokens >= 10000 ? 0 : 1);
+  if (tokens >= 999_500_000) {
+    const fixed = (tokens / 1_000_000_000).toFixed(tokens >= 10_000_000_000 ? 0 : 1);
+    return fixed.endsWith(".0") ? `${fixed.slice(0, -2)}B` : `${fixed}B`;
+  }
+  if (tokens >= 999_500) {
+    const fixed = (tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1);
+    return fixed.endsWith(".0") ? `${fixed.slice(0, -2)}M` : `${fixed}M`;
+  }
+  if (tokens >= 1_000) {
+    const fixed = (tokens / 1_000).toFixed(tokens >= 10_000 ? 0 : 1);
     return fixed.endsWith(".0") ? `${fixed.slice(0, -2)}k` : `${fixed}k`;
   }
   return String(tokens);
