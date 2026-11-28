@@ -8623,7 +8623,9 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
 .fox-settings-section {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 12px;
+  margin-bottom: 0;
   padding: 16px 18px;
 }
 .fox-settings-section-head {
@@ -8656,6 +8658,10 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
   font-size: 11.5px;
   color: var(--text-muted);
   line-height: 1.45;
+}
+.fox-settings-tier3-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 .fox-settings-guarantee {
   padding: 8px 10px;
