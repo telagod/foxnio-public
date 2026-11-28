@@ -4,6 +4,7 @@ import test from "node:test";
 import { act, createElement } from "react";
 
 const { cleanup, fireEvent, render, within } = await import("@testing-library/react/pure.js");
+const { AgentsConfig } = await import("./AgentsConfig");
 const { SettingsConfig } = await import("./SettingsConfig");
 const { SettingsTabs } = await import("./SettingsTabs");
 
@@ -94,4 +95,92 @@ test("SettingsConfig modal mode renders DSH nav rail, 3-cube Appearance selector
   await act(async () => { fireEvent.click(systemBtn); });
   assert.equal(systemBtn.getAttribute("aria-pressed"), "true");
   assert.equal(localStorage.getItem("omp-theme"), "system");
+});
+
+test("SettingsTabs horizontal compact mode renders pill tabs without visible descriptions while keeping aria-label and title", () => {
+  const { container } = render(createElement(SettingsTabs, {
+    active: "general",
+    onSelect: noop,
+    layout: "horizontal",
+    compact: true,
+    attentionTabs: { system: "Update available" },
+  }));
+
+  try {
+    const nav = container.querySelector(".settings-nav-horizontal");
+    assert.ok(nav?.classList.contains("is-compact"), "horizontal nav carries is-compact");
+    const generalBtn = container.querySelector("#settings-tab-general");
+    assert.ok(generalBtn?.classList.contains("settings-nav-pill"));
+    assert.ok(generalBtn?.classList.contains("is-compact"));
+    assert.equal(generalBtn.querySelector(".settings-nav-pill-desc"), null, "compact horizontal pill omits description line");
+    assert.match(generalBtn.getAttribute("aria-label") ?? "", /UI preferences/);
+    const sysBtn = container.querySelector("#settings-tab-system");
+    assert.match(sysBtn?.getAttribute("title") ?? "", /Update available/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("SettingsConfig mobile layout renders compact horizontal tabs with single back control and omits duplicate close button", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalMatchMedia = window.matchMedia;
+
+  window.matchMedia = (query) => ({
+    matches: query.includes("max-width: 640px"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/omp-settings")) return Response.json({ settings: {} });
+    if (u.includes("/api/web-settings")) return Response.json({});
+    if (u.includes("/api/notification-prefs")) return Response.json({});
+    return Response.json({});
+  };
+
+  t.after(() => {
+    cleanup();
+    globalThis.fetch = originalFetch;
+    window.matchMedia = originalMatchMedia;
+  });
+
+  const { container } = render(createElement(SettingsConfig, modalSettingsProps));
+  await settle();
+
+  assert.ok(container.querySelector(".settings-nav-horizontal.is-compact"), "mobile renders compact horizontal tabs");
+  assert.ok(container.querySelector(".settings-back"), "mobile renders header back button");
+  assert.equal(container.querySelector(".settings-close-btn"), null, "mobile omits redundant close button beside back control");
+});
+
+test("AgentsConfig renders responsive master-detail and form grid classes", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({
+    agents: [
+      {
+        name: "reviewer",
+        description: "Reviews code",
+        model: ["@slow"],
+        tools: ["read", "grep"],
+        source: "bundled",
+        scope: "bundled",
+        filePath: "/tmp/omp-web-bundled-agents/reviewer.md",
+        valid: true,
+        enabled: true,
+        body: "Review carefully.",
+      },
+    ],
+  });
+
+  t.after(() => {
+    cleanup();
+    globalThis.fetch = originalFetch;
+  });
+
+  const { container } = render(createElement(AgentsConfig, { cwd: "/work/repo" }));
+  await settle();
+
+  assert.ok(container.querySelector(".agents-master-detail"), "renders responsive agents master-detail container");
+  assert.ok(container.querySelector(".agents-list-card"), "renders responsive agents list card");
+  assert.equal(container.querySelectorAll(".agents-form-grid").length, 2, "renders responsive 2-row form grid sections");
 });

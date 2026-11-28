@@ -1379,15 +1379,17 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
           </button>
         )}
       </div>
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label={t("settingsConfig.closeSettings")}
-        title={`${t("settingsConfig.closeSettings")} (Esc)`}
-        className="settings-close-btn ui-focus-ring"
-      >
-        <X size={16} aria-hidden="true" />
-      </button>
+      {(useDesktopModalLayout || !isMobile) && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("settingsConfig.closeSettings")}
+          title={`${t("settingsConfig.closeSettings")} (Esc)`}
+          className="settings-close-btn ui-focus-ring"
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 
@@ -1398,7 +1400,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
       ) : (
         <SettingsHighlightContext.Provider value={highlightId}>
           {!useDesktopModalLayout && (
-            <SettingsTabs active={currentTab} onSelect={handleSelectTab} workspaceReady={workspaceReady} layout={isMobile ? "horizontal" : "vertical"} attentionTabs={attentionTabs} />
+            <SettingsTabs active={currentTab} onSelect={handleSelectTab} workspaceReady={workspaceReady} layout={isMobile ? "horizontal" : "vertical"} compact={isMobile} attentionTabs={attentionTabs} />
           )}
           <div className="settings-content" style={contentStyle}>
             {cluster && CLUSTER_CONFIG_TABS.includes(currentTab) && (
@@ -1980,7 +1982,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
                 <div style={{ marginBottom: 4 }}>
                   <h2 className="display-serif" style={{ fontSize: 22, fontWeight: 600, margin: 0, color: "var(--text)", letterSpacing: "-0.01em" }}>{t("settingsConfig.extensionsTools")}</h2>
                   <p className="settings-content-subtitle" style={{ margin: "4px 0 16px", fontSize: 13, color: "var(--text-muted)", lineHeight: 1.45 }}>{t("settingsConfig.extensionsToolsDesc")}</p>
-                  {cwd && (!remoteHost || cluster) && <button type="button" className="settings-back ui-focus-ring" onClick={() => handleSelectTab("skills")}>{t("skillsConfig.title")}</button>}
+                  {cwd && (!remoteHost || cluster) && <button type="button" className="settings-back settings-subtab-link ui-focus-ring" onClick={() => handleSelectTab("skills")}>{t("skillsConfig.title")}</button>}
                 </div>
                 {cwd && (!remoteHost || cluster) && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
@@ -2343,7 +2345,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   return (
     <div className="settings-view" role="region" aria-label={t("settingsConfig.title")}>
       <header className="settings-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="settings-header-mobile-lead" style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <button
             type="button"
             className="settings-back"
@@ -2352,9 +2354,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
             title={`${t("settingsConfig.back")} (Esc)`}
           >
             <ArrowLeft size={15} aria-hidden="true" />
-            <span>{t("settingsConfig.back")}</span>
+            <span className="settings-back-label">{t("settingsConfig.back")}</span>
           </button>
-          <span style={{ width: 1, height: 18, background: "var(--border)", opacity: 0.8 }} aria-hidden="true" />
+          <span className="settings-header-divider" style={{ width: 1, height: 18, background: "var(--border)", opacity: 0.8 }} aria-hidden="true" />
           <h1 style={{ fontSize: "var(--text-lg)", margin: 0, fontWeight: 600, letterSpacing: "-0.01em", color: "var(--text)" }}>
             {t("settingsConfig.title")}
           </h1>

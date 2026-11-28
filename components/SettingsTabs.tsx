@@ -2,7 +2,7 @@
 
 import { useI18n } from "@/lib/i18n";
 import { BarChart3, Bell, Bot, Cable, Compass, Cpu, KeyRound, Network, RefreshCw, Settings2, ShieldCheck, Sparkles } from "lucide-react";
-import type { ComponentType, CSSProperties } from "react";
+import { useEffect, useRef, type ComponentType, type CSSProperties } from "react";
 
 export type SettingsTab =
   | "general"
@@ -66,6 +66,13 @@ export function SettingsTabs({
 }) {
   const { t } = useI18n();
   const currentActive = getNormalizedActive(active);
+  const horizontalNavRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (layout !== "horizontal" || !horizontalNavRef.current) return;
+    const activeEl = horizontalNavRef.current.querySelector<HTMLElement>(`#settings-tab-${currentActive}`);
+    activeEl?.scrollIntoView?.({ behavior: "smooth", inline: "center", block: "nearest" });
+  }, [currentActive, layout]);
 
   const onKeyDown = (event: React.KeyboardEvent, index: number) => {
     const enabled = SETTINGS_CATEGORIES.filter((tab) => !(tab.needsWorkspace && !workspaceReady));
@@ -161,7 +168,12 @@ export function SettingsTabs({
   }
 
   return (
-    <nav className="settings-nav-horizontal" aria-label={t("settingsTabs.ariaLabel")} role="tablist" style={{ display: "flex", gap: 3, padding: "7px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", flexShrink: 0, overflowX: "auto" }}>
+    <nav
+      ref={horizontalNavRef}
+      className={`settings-nav-horizontal${compact ? " is-compact" : ""}`}
+      aria-label={t("settingsTabs.ariaLabel")}
+      role="tablist"
+    >
       {SETTINGS_CATEGORIES.map(({ id, label, description, Icon, needsWorkspace }, index) => {
         const labelKey = `settingsTabs.${id}.label`;
         const descKey = `settingsTabs.${id}.description`;
@@ -188,29 +200,26 @@ export function SettingsTabs({
             disabled={disabled}
             onClick={() => onSelect(id)}
             onKeyDown={(event) => onKeyDown(event, index)}
-            style={{ display: "inline-flex", alignItems: "flex-start", gap: 5, padding: "6px 9px", border: "none", borderRadius: "var(--radius-control)", background: selected ? "var(--bg-selected)" : "transparent", color: selected ? "var(--text)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.45 : 1, fontSize: 12, whiteSpace: "nowrap", textAlign: "left", minWidth: 150 }}
+            className={`settings-nav-pill ui-focus-ring${selected ? " active" : ""}${compact ? " is-compact" : ""}`}
+            style={{
+              opacity: disabled ? 0.45 : 1,
+              cursor: disabled ? "not-allowed" : "pointer",
+            }}
           >
-            <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, marginTop: 1 }}>
-              <Icon size={13} aria-hidden="true" />
+            <span className="settings-nav-pill-icon">
+              <Icon size={compact ? 14 : 13} aria-hidden="true" />
               {hasAttention && (
                 <span
                   aria-hidden="true"
-                  style={{
-                    position: "absolute",
-                    top: -3,
-                    right: -4,
-                    width: 6,
-                    height: 6,
-                    borderRadius: "50%",
-                    background: "var(--accent)",
-                    border: "1px solid var(--bg-panel)",
-                  }}
+                  className="settings-nav-pill-dot"
                 />
               )}
             </span>
-            <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
-              <span style={{ fontWeight: selected ? 600 : 500 }}>{displayLabel}</span>
-              <span style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", color: "var(--text-muted)", fontSize: 10, fontWeight: 400, lineHeight: 1.25 }}>{displayDescription}</span>
+            <span className="settings-nav-pill-text">
+              <span className="settings-nav-pill-label">{displayLabel}</span>
+              {!compact && (
+                <span className="settings-nav-pill-desc">{displayDescription}</span>
+              )}
             </span>
           </button>
         );

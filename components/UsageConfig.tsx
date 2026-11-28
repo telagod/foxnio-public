@@ -488,13 +488,14 @@ export function UsageConfig() {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
           gap: 14,
         }}
       >
         {/* Left Card: Raw Token Cost */}
         <div
           style={{
+            minWidth: 0,
             background: "var(--bg-panel)",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-card)",
@@ -566,10 +567,12 @@ export function UsageConfig() {
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
+                    gap: 8,
+                    minWidth: 0,
                     fontSize: 12,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 0%" }}>
                     <div
                       style={{
                         width: 9,
@@ -579,15 +582,15 @@ export function UsageConfig() {
                         flexShrink: 0,
                       }}
                     />
-                    <span style={{ fontWeight: 500, color: "var(--text)" }}>{p.name}</span>
+                    <span title={p.name} style={{ fontWeight: 500, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span style={{ fontWeight: 600, color: "var(--text)" }}>{formatCurrency(p.cost)}</span>
-                    <span style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 70, textAlign: "right" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                    <span style={{ fontWeight: 600, color: "var(--text)", whiteSpace: "nowrap" }}>{formatCurrency(p.cost)}</span>
+                    <span style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 54, textAlign: "right", whiteSpace: "nowrap" }}>
                       {p.share.toFixed(1)}% {t("usageConfig.share").toLowerCase()}
                     </span>
-                    <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 60, textAlign: "right" }}>
+                    <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 46, textAlign: "right", whiteSpace: "nowrap" }}>
                       {formatTokens(p.tokens)}
                     </span>
                   </div>
@@ -600,6 +603,7 @@ export function UsageConfig() {
         {/* Right Card: Interactive Time-Series Chart */}
         <div
           style={{
+            minWidth: 0,
             background: "var(--bg-panel)",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-card)",
@@ -971,13 +975,14 @@ export function UsageConfig() {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
           gap: 14,
         }}
       >
         {/* Left Card: Breakdown Table */}
         <div
           style={{
+            minWidth: 0,
             background: "var(--bg-panel)",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-card)",
@@ -988,7 +993,7 @@ export function UsageConfig() {
           }}
         >
           {/* Breakdown Header & Toggle */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>
               {t("usageConfig.breakdown")}
             </span>
@@ -1077,7 +1082,7 @@ export function UsageConfig() {
           </div>
 
           {/* Table Container */}
-          <div style={{ maxHeight: 220, overflowY: "auto" }}>
+          <div style={{ maxHeight: 220, overflowY: "auto", overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-dim)", textAlign: "left" }}>
@@ -1213,6 +1218,7 @@ export function UsageConfig() {
         {/* Right Card: Cost Quality */}
         <div
           style={{
+            minWidth: 0,
             background: "var(--bg-panel)",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-card)",
