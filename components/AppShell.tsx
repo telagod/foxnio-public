@@ -19,6 +19,7 @@ import { ConfirmDialog } from "./ui/field";
 import { ThemedSelect } from "./ui/primitives";
 import { ChatWindow } from "./ChatWindow";
 import { SessionTabs, type SessionTab } from "./SessionTabs";
+import { loadSessionTabsEnabled, saveSessionTabsEnabled, sessionTabKey } from "@/lib/session-tabs-model";
 import type { FileOpenOptions } from "./FileViewer";
 import type { RightPanelSubagentSnapshot, RightPanelView } from "./RightPanel";
 import { type FileExplorerHandle } from "./FileExplorer";
@@ -187,6 +188,14 @@ export function AppShell({ appName }: { appName: string }) {
   // Sessions opened in tabs above the chat: every visited session joins, in
   // visit order; closing a tab only forgets it here, never deletes it.
   const [openSessionTabs, setOpenSessionTabs] = useState<SessionTab[]>(() => loadSessionTabs());
+  const [sessionTabsEnabled, setSessionTabsEnabled] = useState<boolean>(() => loadSessionTabsEnabled());
+  const handleSessionTabsEnabledChange = useCallback((enabled: boolean) => {
+    setSessionTabsEnabled(enabled);
+    saveSessionTabsEnabled(enabled);
+  }, []);
+  const handleReorderSessionTabs = useCallback((nextTabs: SessionTab[]) => {
+    setOpenSessionTabs(nextTabs);
+  }, []);
   useEffect(() => {
     try {
       window.localStorage.setItem(SESSION_TABS_STORAGE_KEY, JSON.stringify(openSessionTabs));
@@ -1823,6 +1832,23 @@ export function AppShell({ appName }: { appName: string }) {
     activeSessionIdRef.current = newId;
     activeSessionTargetRef.current = { id: newId, hostId };
     setSelectedSession((current) => current && sameSessionTarget(current, { id: oldId, hostId }) ? { ...current, id: newId, path: "" } : current);
+    setOpenSessionTabs((prev) => {
+      const targetTab: SessionTab = { id: newId, ...(hostId ? { hostId } : {}) };
+      const targetKey = sessionTabKey(targetTab);
+      let replaced = false;
+      const next: SessionTab[] = [];
+      for (const entry of prev) {
+        if (entry.id === oldId && (entry.hostId ?? LOCAL_HOST_ID) === (hostId ?? LOCAL_HOST_ID)) {
+          if (!replaced && !prev.some((candidate) => sessionTabKey(candidate) === targetKey)) {
+            next.push(targetTab);
+          }
+          replaced = true;
+        } else {
+          next.push(entry);
+        }
+      }
+      return replaced ? next : prev;
+    });
     setRefreshKey((key) => key + 1);
     hydrateSelectedSession(newId, hostId);
     // This is the same conversation. Preserve ChatWindow's run/edit fences
@@ -2396,6 +2422,7 @@ export function AppShell({ appName }: { appName: string }) {
   const rate = currentRate ?? generationSpeed?.average;
   const speed = showChat ? formatGenerationSpeed(rate) : null;
   const hasGenerationSpeed = speed !== null;
+  const showInlineSessionTabs = !isMobile && showChat && sessionTabsEnabled && openSessionTabs.length > 0;
   useLayoutEffect(() => {
     const header = topBarRef.current;
     const details = mobileToolsRef.current;
@@ -2437,8 +2464,10 @@ export function AppShell({ appName }: { appName: string }) {
         "--topbar-side",
         `${Math.ceil(Math.max(tools.offsetLeft + tools.offsetWidth, header.clientWidth - right.offsetLeft)) + 8}px`,
       );
-      const titleFits = header.querySelector(".shell-topbar-center") === null
-        || 2 * Math.max(leftNeed, rightNeed) + 216 <= header.clientWidth;
+      const titleFits = showInlineSessionTabs
+        ? leftNeed + rightNeed + 220 <= header.clientWidth
+        : header.querySelector(".shell-topbar-center") === null
+          || 2 * Math.max(leftNeed, rightNeed) + 216 <= header.clientWidth;
       const compact = required > header.clientWidth || !titleFits;
       if (compact && details.dataset.compact !== "true" && hadControlsFocus) {
         restoreToolsFocusRef.current = true;
@@ -2457,7 +2486,7 @@ export function AppShell({ appName }: { appName: string }) {
       observer.disconnect();
       document.fonts.removeEventListener("loadingdone", update);
     };
-  }, [isMobile, locale, settingsTab, showChat]);
+  }, [isMobile, locale, settingsTab, showChat, showInlineSessionTabs]);
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
@@ -2718,8 +2747,81 @@ export function AppShell({ appName }: { appName: string }) {
 
       {/* Center: chat */}
       <main id="main-content" tabIndex={-1} inert={rightPanelIsModal || Boolean(settingsTab) ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
-        {/* Top bar: 3-zone segmented control bar */}
-        <div ref={topBarRef} className="shell-topbar" style={{
+        {/* Top bar: single-row adaptive workbench when inline session tabs are active */}
+        {(() => {
+          const effectiveProject = selectedSession?.projectRoot ?? selectedSession?.cwd ?? activeCwd ?? "";
+          const sessionTitle = selectedSession?.name || selectedSession?.firstMessage || t("appShell.newSession");
+          const hasMessages = Boolean(
+            selectedSession
+            && (sessionStats?.userMessages ?? selectedSession.messageCount) > 0,
+          );
+          const wandDisabled = !selectedSession || !hasMessages || autoNameStatus.kind === "naming";
+          const wandIsSuccess = autoNameStatus.kind === "success";
+          const wandIsError = autoNameStatus.kind === "error";
+          const wandLabel = autoNameStatus.kind === "naming"
+            ? t("appShell.generating")
+            : wandIsSuccess
+              ? t("appShell.titleUpdated")
+              : wandIsError
+                ? t("appShell.generationFailed")
+                : t("appShell.generateTitle");
+          const wandTooltip = !selectedSession
+            ? t("appShell.titleGenUnavailable")
+            : !hasMessages
+              ? t("appShell.titleGenNeedsMessage")
+              : wandIsError
+                ? autoNameStatus.message
+                : t("appShell.generateSessionTitle");
+          const autoNameButton = selectedSession ? (
+            <button
+              type="button"
+              onClick={() => void handleAutoName()}
+              disabled={wandDisabled}
+              title={wandTooltip}
+              aria-label={wandLabel}
+              className={showInlineSessionTabs ? "shell-toolbar-btn ui-focus-ring" : "ui-focus-ring"}
+              style={showInlineSessionTabs ? {
+                color: wandIsSuccess ? "var(--accent)" : wandIsError ? "var(--status-error)" : undefined,
+              } : {
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 18,
+                height: 18,
+                padding: 0,
+                marginLeft: 2,
+                border: "none",
+                borderRadius: 4,
+                background: "transparent",
+                color: wandIsSuccess ? "var(--accent)" : wandIsError ? "var(--status-error)" : "var(--text-dim)",
+                cursor: wandDisabled ? "default" : "pointer",
+                flexShrink: 0,
+                opacity: autoNameStatus.kind === "naming" ? 1 : wandDisabled ? 0.35 : 0.75,
+                transition: "color var(--dur-fast), opacity var(--dur-fast)",
+              }}
+            >
+              {autoNameStatus.kind === "naming" ? (
+                <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" opacity="0.25" />
+                  <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              ) : wandIsSuccess ? (
+                <Check size={showInlineSessionTabs ? 15 : 12} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <Wand2 size={showInlineSessionTabs ? 15 : 12} strokeWidth={1.8} aria-hidden="true" />
+              )}
+            </button>
+          ) : null;
+          const newTabTargetLabel = effectivePoolProject
+            ? (effectivePoolProject.alias ?? effectivePoolProject.name ?? projectLabel(effectivePoolProject.path))
+            : effectiveProject
+              ? projectLabel(effectiveProject)
+              : effectiveNewSessionCwd
+                ? projectLabel(effectiveNewSessionCwd)
+                : null;
+
+          return (
+        <div ref={topBarRef} className={`shell-topbar${showInlineSessionTabs ? " has-session-tabs" : ""}`} style={{
           position: "relative",
           alignItems: "center",
           flexShrink: 0,
@@ -2809,6 +2911,7 @@ export function AppShell({ appName }: { appName: string }) {
                 >
                   <Terminal size={16} strokeWidth={1.8} aria-hidden="true" style={{ color: systemPrompt ? "var(--accent)" : undefined }} />
                 </button>
+                {showInlineSessionTabs && autoNameButton}
               </>
             )}
               </div>
@@ -2863,33 +2966,26 @@ export function AppShell({ appName }: { appName: string }) {
             </details>
           </div>
 
-          {/* Center Zone: Workspace & Session Breadcrumb + Auto-name action */}
-          {showChat && (() => {
-            const effectiveProject = selectedSession?.projectRoot ?? selectedSession?.cwd ?? activeCwd ?? "";
-            const sessionTitle = selectedSession?.name || selectedSession?.firstMessage || t("appShell.newSession");
-            const hasMessages = Boolean(
-              selectedSession
-              && (sessionStats?.userMessages ?? selectedSession.messageCount) > 0,
-            );
-            const wandDisabled = !selectedSession || !hasMessages || autoNameStatus.kind === "naming";
-            const wandIsSuccess = autoNameStatus.kind === "success";
-            const wandIsError = autoNameStatus.kind === "error";
-            const wandLabel = autoNameStatus.kind === "naming"
-              ? t("appShell.generating")
-              : wandIsSuccess
-                ? t("appShell.titleUpdated")
-                : wandIsError
-                  ? t("appShell.generationFailed")
-                  : t("appShell.generateTitle");
-            const wandTooltip = !selectedSession
-              ? t("appShell.titleGenUnavailable")
-              : !hasMessages
-                ? t("appShell.titleGenNeedsMessage")
-                : wandIsError
-                  ? autoNameStatus.message
-                  : t("appShell.generateSessionTitle");
-
-            return (
+          {/* Center Zone: single-row adaptive SessionTabs on desktop, or fallback breadcrumb */}
+          {showInlineSessionTabs ? (
+            <SessionTabs
+              variant="inline"
+              tabs={openSessionTabs}
+              selectedId={selectedSession?.id ?? null}
+              selectedHostId={selectedSession ? (selectedSession.hostId ?? LOCAL_HOST_ID) : undefined}
+              onSelect={handleSelectSession}
+              onClose={handleCloseSessionTab}
+              onReorder={handleReorderSessionTabs}
+              newSessionTargetLabel={newTabTargetLabel}
+              newSessionDisabled={!newTabTargetLabel}
+              onNewSession={() => {
+                const targetProject = effectivePoolProject ?? null;
+                const targetCwd = targetProject ? null : (selectedSession?.cwd ?? effectiveNewSessionCwd ?? activeCwd ?? null);
+                const targetHostId = targetProject ? undefined : (selectedSession ? remoteHostId(selectedSession.hostId) : newSessionHost);
+                handleNewSession(randomUUID(), targetCwd, targetHostId, targetProject ?? undefined);
+              }}
+            />
+          ) : showChat ? (
               <div
                 className="shell-topbar-center"
                 style={{
@@ -2954,48 +3050,10 @@ export function AppShell({ appName }: { appName: string }) {
                   >
                     {sessionTitle}
                   </span>
-                  {selectedSession && (
-                    <button
-                      type="button"
-                      onClick={() => void handleAutoName()}
-                      disabled={wandDisabled}
-                      title={wandTooltip}
-                      aria-label={wandLabel}
-                      className="ui-focus-ring"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        width: 18,
-                        height: 18,
-                        padding: 0,
-                        marginLeft: 2,
-                        border: "none",
-                        borderRadius: 4,
-                        background: "transparent",
-                        color: wandIsSuccess ? "var(--accent)" : wandIsError ? "var(--status-error)" : "var(--text-dim)",
-                        cursor: wandDisabled ? "default" : "pointer",
-                        flexShrink: 0,
-                        opacity: autoNameStatus.kind === "naming" ? 1 : wandDisabled ? 0.35 : 0.75,
-                        transition: "color var(--dur-fast), opacity var(--dur-fast)",
-                      }}
-                    >
-                      {autoNameStatus.kind === "naming" ? (
-                        <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                          <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" opacity="0.25" />
-                          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                        </svg>
-                      ) : wandIsSuccess ? (
-                        <Check size={12} strokeWidth={2} aria-hidden="true" />
-                      ) : (
-                        <Wand2 size={12} strokeWidth={1.8} aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
+                  {autoNameButton}
                 </div>
               </div>
-            );
-          })()}
+          ) : null}
 
           {/* Right zone: speed, mobile session information, and the file-panel opener. */}
           <div
@@ -3112,17 +3170,11 @@ export function AppShell({ appName }: { appName: string }) {
           </div>
 
         </div>
+          );
+        })()}
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-          {openSessionTabs.length > 0 && (
-            <SessionTabs
-              tabs={openSessionTabs}
-              selectedId={selectedSession?.id ?? null}
-              onSelect={handleSelectSession}
-              onClose={handleCloseSessionTab}
-            />
-          )}
           {showChat ? (
             <ChatWindow
               key={sessionKey}
@@ -3424,6 +3476,8 @@ export function AppShell({ appName }: { appName: string }) {
             expandThinkingByDefault={expandThinkingByDefault}
             onExpandThinkingByDefaultChange={handleExpandThinkingByDefaultChange}
             onHideThinkingBlockChange={setHideThinkingBlock}
+            sessionTabsEnabled={sessionTabsEnabled}
+            onSessionTabsEnabledChange={handleSessionTabsEnabledChange}
             providerUsageVisible={providerUsageVisible}
             onProviderUsageVisibleChange={handleProviderUsageVisibleChange}
             scopeNativeSelectAll={scopeNativeSelectAll}

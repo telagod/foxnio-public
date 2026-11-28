@@ -20,6 +20,7 @@ import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
 import { Archive, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Filter, Loader2, PanelLeftClose, Plus, RefreshCw, RotateCcw, Search, Settings2, SlidersHorizontal, SquarePen, X } from "lucide-react";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
+import { acquireLiveSessionsOwner, publishLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { openEventStream } from "@/lib/event-stream";
 import {
   loadRecentRuns,
@@ -648,6 +649,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     };
   }, [loadSessions]);
 
+  useEffect(() => acquireLiveSessionsOwner(), []);
+
   // The green check ("finished in the background, not opened yet") comes from
   // this running-to-idle comparison, per browser. Two known boundaries:
   // - A run that starts and finishes while every tab of this browser is closed
@@ -962,6 +965,18 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
     return placeholders.length ? [...base, ...placeholders] : base;
   }, [allSessions, optimisticSession, optimisticProjectRoot, runningSessionIds, runningSessionPlaces, exitedSessions, projectRootFor, selectedCwd, selectedHostId]);
+
+  // Share the live sessions & running/awaiting/unread state with SessionTabs
+  // (and Phase 5 FOX v2) so secondary UI surfaces require zero polling timers.
+  useEffect(() => {
+    publishLiveSessionsSnapshot({
+      sessions: visibleSessions,
+      runningSessionIds,
+      awaitingInputIds,
+      unreadSessionIds,
+      loaded: initialLoadedRef.current,
+    });
+  }, [visibleSessions, runningSessionIds, awaitingInputIds, unreadSessionIds, loading]);
   const visibleProjects = useMemo(() => {
     let base = projects;
     const hasOpt = optimisticSession ? base.some((p) => projectIdentity(p) === hostProjectKey(optimisticSession.hostId, workspaceKeyOf(optimisticSession))) : false;

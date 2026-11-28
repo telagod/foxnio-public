@@ -416,6 +416,7 @@ const { isUnknownSlashCommand, slashCommandName, runHostTool } = await import("@
 const toastCalls = testToastCalls;
 const { MessageView } = await import("@/components/MessageView");
 const { translate } = await import("@/lib/i18n");
+const { resetLiveSessionsStore } = await import("@/lib/live-sessions-store");
 const { ChatWindow } = await import("@/components/ChatWindow");
 const { SessionSidebar } = await import("@/components/SessionSidebar");
 const { AppShell } = await import("@/components/AppShell");
@@ -494,6 +495,8 @@ function resetWorld() {
   world.subagentSnapshots.clear();
   sessionStorage.clear();
   localStorage.removeItem("omp-web:right-panel-sessions:v1");
+  localStorage.removeItem("omp-web:session-tabs-enabled");
+  resetLiveSessionsStore();
   world.streams.clear();
   world.live.clear();
   world.views.clear();

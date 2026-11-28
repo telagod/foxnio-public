@@ -3936,6 +3936,7 @@ html[data-touch-targets="accessible"] .shell-toolbar-btn.right-panel-close-butto
   top: calc(100% + 4px);
   left: 4px;
   /* Size to the buttons; scroll sideways only when they do not fit. */
+  width: max-content;
   max-width: calc(100% - 8px);
   height: 48px;
   gap: 4px;
@@ -4828,10 +4829,18 @@ html[data-touch-targets="accessible"] .shell-toolbar-btn.right-panel-close-butto
 @media (max-width: 640px) {
   .file-explorer-row-action,
   .file-explorer-row-action-slot {
-    flex-basis: 44px;
-    width: 44px;
-    height: 44px;
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
   }
+}
+
+html[data-touch-targets="accessible"] :is(.file-explorer-row-action, .file-explorer-row-action-slot) {
+  flex-basis: 44px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
 /* Touch target density options (Settings -> Touch Targets). */
@@ -6832,4 +6841,336 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+/* ==========================================================================
+   Phase 4: Single-Row Adaptive Session Tabs + Mobile/Composer Ergonomics
+   ========================================================================== */
+@media (min-width: 641px) {
+  .shell-topbar.has-session-tabs {
+    --shell-topbar-height: 40px;
+    align-items: stretch !important;
+  }
+  html[data-touch-targets="accessible"] .shell-topbar.has-session-tabs {
+    --shell-topbar-height: 44px;
+  }
+  .shell-topbar.has-session-tabs > .shell-topbar-tools {
+    height: auto !important;
+    align-self: center;
+  }
+  .shell-topbar.has-session-tabs > [data-topbar-right-group] {
+    height: auto !important;
+    align-self: center;
+    border-left: 1px solid var(--border);
+    padding-left: 8px;
+  }
+}
+
+.session-tabs-strip {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.session-tabs-standalone {
+  padding: 6px 12px 0;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--border);
+}
+.session-tabs-inline {
+  align-self: stretch;
+  padding-top: 5px;
+}
+.session-tabs-list {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.session-tab-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 196px;
+  height: 33px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  transition: background var(--dur-fast) var(--ease-out-warm), border-color var(--dur-fast) var(--ease-out-warm);
+}
+.session-tab-item:hover {
+  background: color-mix(in srgb, var(--bg-hover) 65%, transparent);
+}
+.session-tab-item.is-selected {
+  flex: 0 1 224px;
+  background: var(--bg);
+  border-color: var(--border);
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+  z-index: 2;
+}
+.session-tab-item.is-dragging {
+  opacity: 0.55;
+}
+.session-tab-item.is-drop-before::before,
+.session-tab-item.is-drop-after::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.session-tab-item.is-drop-before::before {
+  left: -2px;
+}
+.session-tab-item.is-drop-after::after {
+  right: -2px;
+}
+.session-tab-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+}
+.session-tab-item.is-selected .session-tab-button {
+  color: var(--text);
+  font-weight: 600;
+}
+.session-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.session-tab-project-badge {
+  flex-shrink: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 500;
+}
+.session-tab-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.7;
+  transition: opacity var(--dur-fast), background var(--dur-fast), color var(--dur-fast);
+}
+.session-tab-item:hover .session-tab-close,
+.session-tab-item:focus-within .session-tab-close,
+.session-tab-item.is-selected .session-tab-close {
+  opacity: 1;
+}
+.session-tab-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.session-tabs-more-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex-shrink: 0;
+}
+.session-tabs-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 72px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.session-tabs-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.session-tabs-new-btn {
+  align-self: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+.session-tabs-overview-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(340px, calc(100vw - 24px));
+  z-index: 520;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-pop);
+}
+.session-tabs-overview-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  margin-bottom: 6px;
+}
+.session-tabs-overview-search-icon {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.session-tabs-overview-search {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.session-tabs-overview-list {
+  max-height: min(320px, calc(100dvh - 120px));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.session-tabs-overview-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-control);
+  padding-right: 2px;
+}
+.session-tabs-overview-row.is-highlighted {
+  background: var(--bg-hover);
+}
+.session-tabs-overview-row.is-selected {
+  background: var(--bg-selected);
+}
+.session-tabs-overview-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.session-tabs-overview-status {
+  width: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.session-tabs-overview-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-tabs-overview-project {
+  flex-shrink: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.session-tabs-overview-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* Mobile single-row 36px composer toolbar + ultra-narrow <= 340px 2-line placeholder */
+@media (max-width: 640px) {
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-toolbar {
+    flex-wrap: nowrap !important;
+    gap: 4px !important;
+    min-height: 36px;
+  }
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-toolbar > button:not(.composer-primary-action),
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-toolbar > div > button {
+    height: 36px !important;
+    min-height: 36px;
+  }
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-model-control {
+    flex: 1 1 0 !important;
+    min-width: 0;
+    max-width: none !important;
+  }
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-toolbar-spacer {
+    display: none !important;
+  }
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-primary-action {
+    width: 36px !important;
+    min-width: 36px !important;
+    height: 36px !important;
+    min-height: 36px !important;
+    padding: 0 !important;
+    border-radius: 9px !important;
+  }
+  html:not([data-touch-targets="accessible"]):not([data-touch-targets="compact"]) .composer-primary-action-label {
+    display: none !important;
+  }
+}
+
+@media (max-width: 340px) {
+  .composer-textarea {
+    min-height: calc(var(--chat-user-font-size) * var(--chat-line-height) * 2 + 4px) !important;
+  }
 }

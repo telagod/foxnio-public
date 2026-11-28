@@ -1,8 +1,9 @@
 "use client";
 
-import { Children, cloneElement, isValidElement, useContext, useMemo, type ComponentProps, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useContext, useMemo, useRef, type ComponentProps, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import { remarkInlineCodeFileLinks, resolveLocalFileHref, resolveLocalFileTarget } from "@/lib/file-links";
+import { createTouchTapGuard } from "@/lib/touch-tap-guard";
 import type { FileOpenOptions } from "./FileViewer";
 import { getFileApiUrl } from "@/lib/file-paths";
 import { WorkspaceFileContext } from "@/lib/workspace-file-context";
@@ -53,6 +54,7 @@ export function useMarkdownBodyRendering({ children, isStreaming, cwd, sourceSes
     [baseRemarkPlugins, githubRepo, onOpenFile, cwd],
   );
   const openAgentLink = useContext(AgentLinkContext);
+  const localLinkTapGuardRef = useRef(createTouchTapGuard());
 
   // Rebuilt only when its captured props change, not on every render.
   const components = useMemo<Components>(() => {
@@ -145,6 +147,10 @@ export function useMarkdownBodyRendering({ children, isStreaming, cwd, sourceSes
         if (!onOpenFile) return <>{textParts}{imageParts}</>;
         const openFile = onOpenFile;
         const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+          if (localLinkTapGuardRef.current.consumeSuppressedClick()) {
+            event.preventDefault();
+            return;
+          }
           // No modifier escape hatch: the href is a filesystem path, which the browser cannot open in a new tab.
           if (event.defaultPrevented || event.button !== 0) return;
           const target = event.currentTarget.getAttribute("target");
@@ -155,7 +161,25 @@ export function useMarkdownBodyRendering({ children, isStreaming, cwd, sourceSes
             fileTarget.startLine ? { startLine: fileTarget.startLine, endLine: fileTarget.endLine } : undefined,
           );
         };
-        const anchor = <a href={href} {...props} onClick={handleClick} onAuxClick={(event) => event.preventDefault()}>{textParts}</a>;
+        const anchor = (
+          <a
+            href={href}
+            {...props}
+            onTouchStart={(event) => {
+              const touch = event.touches[0];
+              if (touch) localLinkTapGuardRef.current.onTouchStart(touch.clientX, touch.clientY);
+            }}
+            onTouchMove={(event) => {
+              const touch = event.touches[0];
+              if (touch) localLinkTapGuardRef.current.onTouchMove(touch.clientX, touch.clientY);
+            }}
+            onTouchCancel={() => localLinkTapGuardRef.current.onTouchCancel()}
+            onClick={handleClick}
+            onAuxClick={(event) => event.preventDefault()}
+          >
+            {textParts}
+          </a>
+        );
         return imageParts.length > 0 ? <>{anchor}{imageParts}</> : anchor;
       }
 

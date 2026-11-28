@@ -25,7 +25,7 @@ export type TranscriptSegment =
   /** Visible agent text/images from one assistant message. `last` marks text
    *  that ends its message; only that segment carries usage and the error. */
   | { kind: "text"; index: number; blocks: AssistantContentBlock[]; last: boolean }
-  | { kind: "activity"; pieces: ActivityPiece[]; stepCount: number; toolCallCount: number };
+  | { kind: "activity"; pieces: ActivityPiece[]; stepCount: number; toolCallCount: number; thinkingBlockCount: number };
 
 export type TranscriptRow =
   | { kind: "message"; index: number }
@@ -40,6 +40,19 @@ export interface PlanOptions {
   showToolCalls?: boolean;
   /** "Never fold tool activity": every turn becomes standalone rows, with no Process details. */
   neverFold?: boolean;
+}
+
+/** True when any assistant message in `[userIdx + 1, endIdx)` ended in or carried an error. */
+export function turnHasError(messages: AgentMessage[], userIdx: number, endIdx: number): boolean {
+  for (let idx = userIdx + 1; idx < endIdx; idx++) {
+    const msg = messages[idx];
+    if (msg.role !== "assistant") continue;
+    const assistant = msg as AssistantMessage;
+    if (assistant.errorMessage?.trim() || assistant.stopReason === "error") {
+      return true;
+    }
+  }
+  return false;
 }
 
 // A user message normally anchors a turn. When compaction fires mid-turn, pi
@@ -62,14 +75,15 @@ export function planTurnSegments(
 ): TranscriptSegment[] {
   const segments: TranscriptSegment[] = [];
   let activity: Extract<TranscriptSegment, { kind: "activity" }> | null = null;
-  const addActivity = (piece: ActivityPiece, toolCalls: number) => {
+  const addActivity = (piece: ActivityPiece, toolCalls: number, thinkingBlocks: number) => {
     if (!activity) {
-      activity = { kind: "activity", pieces: [], stepCount: 0, toolCallCount: 0 };
+      activity = { kind: "activity", pieces: [], stepCount: 0, toolCallCount: 0, thinkingBlockCount: 0 };
       segments.push(activity);
     }
     activity.pieces.push(piece);
     activity.stepCount += 1;
     activity.toolCallCount += toolCalls;
+    activity.thinkingBlockCount += thinkingBlocks;
   };
 
   for (let idx = userIdx + 1; idx < endIdx; idx++) {
@@ -81,7 +95,7 @@ export function planTurnSegments(
     if (msg.role === "custom" && ((msg as CustomMessage).customType === "xdev-mount-notice" || isPassiveToolContext(msg))) continue;
     if (msg.role !== "assistant") {
       // Job results, reminders, and other notices are activity, as in the TUI.
-      addActivity({ index: idx }, 0);
+      addActivity({ index: idx }, 0, 0);
       continue;
     }
     const assistant = msg as AssistantMessage;
@@ -99,7 +113,11 @@ export function planTurnSegments(
     };
     const flushOther = () => {
       if (other.length === 0) return;
-      addActivity({ index: idx, blocks: other }, other.filter((block) => block.type === "toolCall").length);
+      addActivity(
+        { index: idx, blocks: other },
+        other.filter((block) => block.type === "toolCall").length,
+        other.filter((block) => block.type === "thinking").length,
+      );
       other = [];
     };
     for (const block of blocks) {

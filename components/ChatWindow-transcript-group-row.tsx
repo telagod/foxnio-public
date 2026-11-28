@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronDown, Layers } from "lucide-react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ToolResultMessage } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
-import type { ActivityPiece, TranscriptRow } from "@/lib/chat-transcript-plan";
+import { turnHasError, type ActivityPiece, type TranscriptRow } from "@/lib/chat-transcript-plan";
 import { extractTurnChangedFiles, type TurnChangedFile } from "@/lib/turn-changed-files";
 import { formatTokens } from "@/lib/subagent-format";
 import { formatTurnDuration, summarizeTurnStats, type TurnStats } from "@/lib/turn-stats";
@@ -47,13 +47,29 @@ function withAssistantBlocks(
   return next;
 }
 
-function ProcessDetailsGroup({ messageCount, toolCallCount, turnStats, children }: { messageCount: number; toolCallCount: number; turnStats?: TurnStats | null; children: () => ReactNode }) {
+function ProcessDetailsGroup({
+  messageCount,
+  toolCallCount,
+  thinkingBlockCount = 0,
+  defaultExpanded = false,
+  turnStats,
+  children,
+}: {
+  messageCount: number;
+  toolCallCount: number;
+  thinkingBlockCount?: number;
+  defaultExpanded?: boolean;
+  turnStats?: TurnStats | null;
+  children: () => ReactNode;
+}) {
   const { t, tn } = useI18n();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(defaultExpanded));
   // A finished turn folds to one summary row ("Completed N steps · M tool
-  // calls"); the final reply stays expanded above it. Live turns stay flat.
+  // calls · K thinking blocks"); error turns stay expanded by default so
+  // underlying diagnostics are never hidden.
   const parts = [tn("chatWindow.completedSteps", messageCount)];
   if (toolCallCount > 0) parts.push(tn("chatWindow.toolCallCount", toolCallCount));
+  if (thinkingBlockCount > 0) parts.push(tn("chatWindow.thinkingBlockCount", thinkingBlockCount));
   // First slice of #392: the turn's duration and token totals ride on the
   // same summary line. Either part is omitted when its data is unavailable,
   // so a missing timestamp or missing usage never renders as zero.
@@ -156,6 +172,7 @@ export function renderTranscriptGroupRow(
   // first slice): one aggregate for the whole turn, shown on each of its
   // folded rows.
   const turnStats = summarizeTurnStats(messages, userIdx, endIdx);
+  const turnErrored = turnHasError(messages, userIdx, endIdx);
   // A message split across segments keeps its navigation ref on the first one.
   const attached = new Set<number>();
   segments.forEach((segment, segmentIdx) => {
@@ -184,7 +201,13 @@ export function renderTranscriptGroupRow(
         key={`activity-${userIdx}-${segmentIdx}`}
         ref={refIdx === undefined ? undefined : (el) => { messageRefs.current[refIdx] = el; }}
       >
-        <ProcessDetailsGroup messageCount={segment.stepCount} toolCallCount={segment.toolCallCount} turnStats={turnStats}>
+        <ProcessDetailsGroup
+          messageCount={segment.stepCount}
+          toolCallCount={segment.toolCallCount}
+          thinkingBlockCount={segment.thinkingBlockCount}
+          defaultExpanded={turnErrored}
+          turnStats={turnStats}
+        >
           {() => renderActivityPieces(messages, segment.pieces, renderMessage)}
         </ProcessDetailsGroup>
       </div>,

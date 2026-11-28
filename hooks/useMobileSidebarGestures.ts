@@ -17,9 +17,28 @@ type Options = {
 export function useMobileSidebarGestures({ enabled, leftOpen, rightOpen, onLeftOpenChange, onRightOpenChange }: Options) {
   useEffect(() => {
     if (!enabled) return;
-    let gesture: { id: number; x: number; y: number; target: Element; claimed: boolean } | null = null;
+    let gesture: {
+      id: number;
+      x: number;
+      y: number;
+      target: Element;
+      claimed: boolean;
+      verticalLocked: boolean;
+      lastX: number;
+      lastTime: number;
+      velocityX: number;
+    } | null = null;
     let overlayAtPointerDown = false;
-    const cancel = () => { gesture = null; overlayAtPointerDown = false; };
+    const clearDragVisual = () => {
+      if (typeof document === "undefined") return;
+      delete document.documentElement.dataset.drawerDragging;
+      document.documentElement.style.removeProperty("--mobile-drawer-drag-x");
+    };
+    const cancel = () => {
+      gesture = null;
+      overlayAtPointerDown = false;
+      clearDragVisual();
+    };
     const hasBlockingOverlay = () => {
       const owner = rightOpen ? "workspace-file-panel" : leftOpen ? "workspace-sidebar" : null;
       const ownerElement = owner ? document.getElementById(owner) : null;
@@ -40,22 +59,46 @@ export function useMobileSidebarGestures({ enabled, leftOpen, rightOpen, onLeftO
       cancel();
       if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
       // [data-swipe-dismiss]: notifications own their sideways swipes.
-      if (event.target.closest('input, textarea, select, .themed-select-trigger, [contenteditable]:not([contenteditable="false"]), .shell-topbar-overflow[open], [data-top-panel], [data-swipe-dismiss]')) return;
+      if (event.target.closest('input, textarea, select, .themed-select-trigger, [contenteditable]:not([contenteditable="false"]), .shell-topbar-overflow[open], [data-top-panel], [data-swipe-dismiss], .session-tabs-strip, [data-session-tabs-overview], .turn-diff-hover-preview')) return;
       if (window.getSelection()?.isCollapsed === false) return;
       // Pointerdown precedes touchstart; outside handlers may already have dismissed it.
       if (blockedBeforeTouch || hasBlockingOverlay()) return;
       const touch = event.touches[0];
-      gesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, target: event.target, claimed: false };
+      gesture = {
+        id: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        target: event.target,
+        claimed: false,
+        verticalLocked: false,
+        lastX: touch.clientX,
+        lastTime: Date.now(),
+        velocityX: 0,
+      };
     };
     const move = (event: TouchEvent) => {
-      if (!gesture) return;
+      if (!gesture || gesture.verticalLocked) return;
       if (event.touches.length !== 1 || event.touches[0].identifier !== gesture.id || window.getSelection()?.isCollapsed === false) {
         cancel();
         return;
       }
-      const dx = event.touches[0].clientX - gesture.x;
-      const dy = Math.abs(event.touches[0].clientY - gesture.y);
+      const touchX = event.touches[0].clientX;
+      const touchY = event.touches[0].clientY;
+      const dx = touchX - gesture.x;
+      const dy = Math.abs(touchY - gesture.y);
+      const now = Date.now();
+      const dt = now - gesture.lastTime;
+      if (dt > 0) {
+        gesture.velocityX = (touchX - gesture.lastX) / dt;
+        gesture.lastX = touchX;
+        gesture.lastTime = now;
+      }
       if (!gesture.claimed) {
+        // Lock sustained vertical scrolls before any diagonal drift can trigger drawer open.
+        if (dy >= 40 && dy > Math.abs(dx) * 1.5) {
+          gesture.verticalLocked = true;
+          return;
+        }
         // Do not seize a near-diagonal wobble before there is enough travel to navigate.
         if (Math.abs(dx) < SWIPE_DISTANCE) return;
         // Like mature swipe recognizers, stay pending through thumb drift and
@@ -77,6 +120,11 @@ export function useMobileSidebarGestures({ enabled, leftOpen, rightOpen, onLeftO
         }
         gesture.claimed = true;
       }
+      // Publish live drag progress with gentle rubber-band damping for smooth CSS feedback.
+      const limit = Math.max(240, window.innerWidth || 360);
+      const clampedDx = Math.abs(dx) <= limit ? dx : Math.sign(dx) * (limit + (Math.abs(dx) - limit) * 0.2);
+      document.documentElement.dataset.drawerDragging = rightOpen ? "right" : leftOpen ? "left" : dx > 0 ? "left" : "right";
+      document.documentElement.style.setProperty("--mobile-drawer-drag-x", `${Math.round(clampedDx)}px`);
       // Browser panning can make later moves non-cancelable; keep tracking the
       // overall gesture, but never try to prevent a default the browser owns.
       if (event.cancelable) event.preventDefault();
@@ -84,7 +132,7 @@ export function useMobileSidebarGestures({ enabled, leftOpen, rightOpen, onLeftO
     const end = (event: TouchEvent) => {
       const current = gesture;
       cancel();
-      if (!current || window.getSelection()?.isCollapsed === false) return;
+      if (!current || current.verticalLocked || window.getSelection()?.isCollapsed === false) return;
       const touch = event.changedTouches[0];
       if (event.touches.length || !touch || touch.identifier !== current.id) return;
       const dx = touch.clientX - current.x;
@@ -95,7 +143,8 @@ export function useMobileSidebarGestures({ enabled, leftOpen, rightOpen, onLeftO
       // unclaimed so ordinary vertical panning is still available.
       if (allowedDirection && (current.claimed || (horizontal && Math.abs(dx) >= DIRECTION_SLOP)) && event.cancelable) event.preventDefault();
       if (!current.claimed) return;
-      if (Math.abs(dx) < SWIPE_DISTANCE || Math.abs(dx) <= dy) return;
+      const fastFlick = Math.abs(current.velocityX) >= 0.45 && Math.abs(dx) >= 24 && Math.abs(dx) > dy;
+      if (!fastFlick && (Math.abs(dx) < SWIPE_DISTANCE || Math.abs(dx) <= dy)) return;
       // Use overall release direction, allowing a small initial correction.
       if (rightOpen) {
         if (dx > 0) onRightOpenChange(false);
@@ -110,6 +159,7 @@ export function useMobileSidebarGestures({ enabled, leftOpen, rightOpen, onLeftO
     document.addEventListener("touchend", end, { capture: true, passive: false });
     document.addEventListener("touchcancel", cancel, true);
     return () => {
+      clearDragVisual();
       window.removeEventListener("pointerdown", pointerStart, true);
       document.removeEventListener("touchstart", start, true);
       document.removeEventListener("touchmove", move, true);

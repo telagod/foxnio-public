@@ -11,6 +11,7 @@ import {
 } from "react";
 import { ChevronRight, Eye, EyeOff, Folder, FolderOpen, Search, X } from "lucide-react";
 import { getFileIcon } from "./FileIcons";
+import { createTouchTapGuard } from "@/lib/touch-tap-guard";
 import { useI18n } from "@/lib/i18n";
 import {
   COMPANION_TREE_DEFAULT_WIDTH,
@@ -100,6 +101,7 @@ export function CompanionFileTree({
 
   const listRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
+  const tapGuardRef = useRef(createTouchTapGuard());
   const resizeHandlersRef = useRef<{ onMove: (ev: MouseEvent) => void; onUp: () => void } | null>(null);
   const pendingWidthRef = useRef<number>(width);
 
@@ -391,7 +393,17 @@ export function CompanionFileTree({
             data-active-file={isActive ? "true" : undefined}
             aria-expanded={entry.isDir ? isDirOpen : undefined}
             aria-current={isActive ? "page" : undefined}
+            onTouchStart={(e) => {
+              const touch = e.touches[0];
+              if (touch) tapGuardRef.current.onTouchStart(touch.clientX, touch.clientY);
+            }}
+            onTouchMove={(e) => {
+              const touch = e.touches[0];
+              if (touch) tapGuardRef.current.onTouchMove(touch.clientX, touch.clientY);
+            }}
+            onTouchCancel={() => tapGuardRef.current.onTouchCancel()}
             onClick={() => {
+              if (tapGuardRef.current.consumeSuppressedClick()) return;
               if (entry.isDir) handleToggleDir(entry.fullPath);
               else handleSelectEntry(entry.fullPath, entry.name);
             }}
@@ -531,7 +543,19 @@ export function CompanionFileTree({
                     data-companion-path={row.fullPath}
                     data-active-file={isActive ? "true" : undefined}
                     aria-current={isActive ? "page" : undefined}
-                    onClick={() => handleSelectEntry(row.fullPath, row.name)}
+                    onTouchStart={(e) => {
+                      const touch = e.touches[0];
+                      if (touch) tapGuardRef.current.onTouchStart(touch.clientX, touch.clientY);
+                    }}
+                    onTouchMove={(e) => {
+                      const touch = e.touches[0];
+                      if (touch) tapGuardRef.current.onTouchMove(touch.clientX, touch.clientY);
+                    }}
+                    onTouchCancel={() => tapGuardRef.current.onTouchCancel()}
+                    onClick={() => {
+                      if (tapGuardRef.current.consumeSuppressedClick()) return;
+                      handleSelectEntry(row.fullPath, row.name);
+                    }}
                     className={`companion-tree-row ui-focus-ring${isActive ? " is-active" : ""}`}
                     title={row.relativePath}
                   >

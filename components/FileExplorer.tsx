@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { getFileIcon } from "./FileIcons";
+import { createTouchTapGuard } from "@/lib/touch-tap-guard";
 import { Tooltip } from "./ui/primitives";
 import { translate, useI18n } from "@/lib/i18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -267,6 +268,7 @@ const ExplorerRow = memo(function ExplorerRow({
   onFocusRow,
 }: ExplorerRowProps) {
   const { t } = useI18n();
+  const tapGuardRef = useRef(createTouchTapGuard());
 
   if (row.kind === "empty") {
     return (
@@ -294,7 +296,19 @@ const ExplorerRow = memo(function ExplorerRow({
   return (
     <div
       className="file-explorer-row"
-      onClick={() => onActivate(node, index)}
+      onTouchStart={(e) => {
+        const touch = e.touches[0];
+        if (touch) tapGuardRef.current.onTouchStart(touch.clientX, touch.clientY);
+      }}
+      onTouchMove={(e) => {
+        const touch = e.touches[0];
+        if (touch) tapGuardRef.current.onTouchMove(touch.clientX, touch.clientY);
+      }}
+      onTouchCancel={() => tapGuardRef.current.onTouchCancel()}
+      onClick={() => {
+        if (tapGuardRef.current.consumeSuppressedClick()) return;
+        onActivate(node, index);
+      }}
       onKeyDown={(e) => onKeyDown(e, node, index)}
       onFocus={(e) => { if (e.target === e.currentTarget) onFocusRow(index); }}
       role="treeitem"

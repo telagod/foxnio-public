@@ -3335,6 +3335,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           <GhostMirror ref={ghostMirrorRef} textareaRef={textareaRef} prediction={wordPrediction} value={value} />
           <textarea
             ref={textareaRef}
+            className="composer-textarea"
             value={value}
             onChange={(e) => {
               setValue(e.target.value);
@@ -4088,10 +4089,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               <Maximize2 size={14} strokeWidth={1.8} aria-hidden="true" />
             </button>
             {/* Primary action: Send (idle) / Steer or Queue (typed while running, per Settings) / Stop (running) */}
-            {primaryActionQueuesMessage ? (
+            {primaryActionQueuesMessage ? (() => {
+              const label = t(primaryActionRunsShell ? "chatInput.runShell" : primaryActionMode === "steer" ? "chatInput.steer" : "chatInput.queue");
+              return (
               <button
                 type="button"
                 className="composer-primary-action"
+                aria-label={label}
                 onClick={() => {
                   if (dictationCapturing) stopAndFinishDictation(primaryActionMode);
                   else sendQueued(primaryActionMode);
@@ -4115,12 +4119,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   : primaryActionMode === "steer"
                   ? <CornerDownRight size={13} strokeWidth={2} aria-hidden="true" />
                   : <ListChecks size={13} strokeWidth={2} aria-hidden="true" />}
-                {t(primaryActionRunsShell ? "chatInput.runShell" : primaryActionMode === "steer" ? "chatInput.steer" : "chatInput.queue")}
+                <span className="composer-primary-action-label">{label}</span>
               </button>
-            ) : isStreaming && !btwMode ? (
+              );
+            })() : isStreaming && !btwMode ? (
               <button
                 type="button"
                 className="composer-primary-action"
+                aria-label={t("chatInput.stop")}
                 onClick={isCompacting ? onAbortCompaction : onAbort}
                 title={t("chatInput.stopAgent")}
                 style={{
@@ -4138,12 +4144,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
                   <rect x="1.5" y="1.5" width="7" height="7" rx="1.5" fill="currentColor" />
                 </svg>
-                {t("chatInput.stop")}
+                <span className="composer-primary-action-label">{t("chatInput.stop")}</span>
               </button>
-            ) : (
+            ) : (() => {
+              const sendLabel = !btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send");
+              return (
               <button
                 type="button"
                 className="composer-primary-action"
+                aria-label={sendLabel}
                 onClick={isRecording || isPaused || isReviewing ? () => stopAndFinishDictation("send") : () => void handleSend()}
                 disabled={submissionBlocked || isTranscribing || (!btwMode && uploadsBlockSend) || !(isRecording || isPaused || isReviewing || value.trim() || hasAttachments)}
                 title={!btwMode && uploadsBlockSend
@@ -4170,9 +4179,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     <polyline points="7.5 3 12 7 7.5 11" />
                   </svg>
                 )}
-                {!btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send")}
+                <span className="composer-primary-action-label">{sendLabel}</span>
               </button>
-            )}
+              );
+            })()}
           </div>
           </div>
         </div>
@@ -4221,6 +4231,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") { e.stopPropagation(); setEditorFullscreen(false); }
               else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); setEditorFullscreen(false); void handleSend(); }
             }}

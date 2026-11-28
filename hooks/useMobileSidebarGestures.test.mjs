@@ -378,3 +378,27 @@ test("a slight horizontal wobble before vertical scrolling does not seize the ge
   touch("touchend", 214, 420);
   assert.deepEqual(hook.result.current, { leftOpen: false, rightOpen: false });
 });
+
+test("sustained vertical scroll locks the gesture against later diagonal drift", () => {
+  const hook = mount();
+  touch("touchstart", 140, 200);
+  // Move vertically first >= 40px with dy > |dx| * 1.5
+  assert.equal(touch("touchmove", 146, 260).defaultPrevented, false);
+  // Even a wide diagonal swing afterwards must not open a drawer
+  assert.equal(touch("touchmove", 280, 265).defaultPrevented, false);
+  touch("touchend", 280, 265);
+  assert.deepEqual(hook.result.current, { leftOpen: false, rightOpen: false });
+  assert.equal(document.documentElement.dataset.drawerDragging, undefined);
+});
+
+test("ignores swipes inside inline session tabs or turn diff hover preview overlays", () => {
+  const hook = mount();
+  for (const className of ["session-tabs-strip", "turn-diff-hover-preview"]) {
+    const el = document.createElement("div");
+    el.className = className;
+    document.body.append(el);
+    assert.equal(swipe(140, 240, { target: el }).move.defaultPrevented, false);
+    assert.deepEqual(hook.result.current, { leftOpen: false, rightOpen: false });
+    el.remove();
+  }
+});

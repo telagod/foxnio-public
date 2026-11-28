@@ -10,7 +10,7 @@ import { useSpeechContext } from "@/hooks/useSpeechSynthesis";
 import { ClickableImage } from "./ImageLightbox";
 import { translate, useI18n, type Locale } from "@/lib/i18n";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import { isEmptyThinkingBlock, isReplyBlock } from "@/lib/message-display";
+import { isEmptyThinkingBlock, isReplyBlock, remainingCollapsedPromptLines } from "@/lib/message-display";
 import { isPassiveToolContext } from "@/lib/chat-transcript-plan";
 import { Tooltip, Collapsible, CollapsibleTrigger } from "./ui/primitives";
 import { ConfirmDialog } from "./ui/field";
@@ -97,10 +97,10 @@ const MAX_MARKDOWN_CHARS = 100_000;
 // Cap the user "sent" bubble's height so an abnormally long message does not
 // push the conversation off screen; overflow scrolls inside the bubble.
 const USER_BUBBLE_MAX_HEIGHT = 300;
-// A text-only user message collapses to a single-line preview by default (the
-// existing "Show full input" toggle expands it). Messages with images keep the
-// taller cap so their thumbnails stay visible while collapsed.
-const USER_BUBBLE_COLLAPSED_HEIGHT = "calc(var(--chat-user-font-size) * var(--chat-line-height) + 16px)";
+// A text-only user message collapses to a 3-line preview by default (with
+// remaining-line hint and expand toggle). Messages with images keep the taller
+// cap so their thumbnails stay visible while collapsed.
+const USER_BUBBLE_COLLAPSED_HEIGHT = "calc(var(--chat-user-font-size) * var(--chat-line-height) * 3 + 16px)";
 
 function formatMessageSize(chars: number): string {
   return chars >= 1_000_000 ? `${(chars / 1_000_000).toFixed(1)} MB` : `${Math.round(chars / 1_000)} KB`;
@@ -373,7 +373,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
   editing?: boolean;
   editDisabled?: boolean;
 }) {
-  const { t, locale } = useI18n();
+  const { t, tn, locale } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
@@ -392,6 +392,8 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
     typeof message.content === "string"
       ? []
       : message.content.filter((b): b is ImageContent => b.type === "image");
+  const remainingLines = imageBlocks.length === 0 ? remainingCollapsedPromptLines(content) : 0;
+  const collapsedPromptLabel = remainingLines > 0 ? tn("messageView.expandMoreLines", remainingLines) : t("messageView.showFullInput");
   // Hoisted so bubble images can re-trigger it on load: image loading grows
   // the bubble's scrollHeight without resizing the capped box, so the
   // ResizeObserver below never fires for late-loading images.
@@ -481,7 +483,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
               setExpanded(!expanded);
             }}
           >
-            <span>{expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}</span>
+            <span>{expanded ? t("messageView.collapseInput") : collapsedPromptLabel}</span>
             <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: expanded ? "rotate(180deg)" : "none" }} />
           </button>
         )}
