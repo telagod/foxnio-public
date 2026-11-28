@@ -466,8 +466,16 @@ function renderToolset(props = {}) {
   return { dom, badge, banner };
 }
 
-test("toolset badge shows the preset and its tool count next to the context gauge", () => {
-  for (const [preset, label] of [["full", "tools: full"], ["default", "tools: default (4)"], ["none", "tools: none (0)"]]) {
+test("toolset badge is hidden on unrestricted full preset and shown only for restricted presets", () => {
+  const fullView = renderToolset({ toolPreset: "full" });
+  try {
+    assert.equal(fullView.badge, undefined);
+    assert.equal(fullView.banner, undefined);
+  } finally {
+    fullView.dom.window.close();
+  }
+
+  for (const [preset, label] of [["default", "tools: default (4)"], ["none", "tools: none (0)"]]) {
     const { dom, badge, banner } = renderToolset({ toolPreset: preset });
     try {
       assert.equal(badge?.textContent, label);
@@ -478,10 +486,10 @@ test("toolset badge shows the preset and its tool count next to the context gaug
   }
 });
 
-test("toolset badge shows the session's spawn preset, not the preference for new sessions", () => {
+test("toolset badge shows the session's spawn preset when restricted, hiding full preset", () => {
   const { dom, badge } = renderToolset({ toolPreset: "default", sessionToolPreset: "full" });
   try {
-    assert.equal(badge?.textContent, "tools: full");
+    assert.equal(badge, undefined);
   } finally {
     dom.window.close();
   }

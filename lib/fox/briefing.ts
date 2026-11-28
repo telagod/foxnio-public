@@ -204,6 +204,7 @@ export function aggregateFoxBriefing(input: AggregateFoxBriefingInput): FoxBrief
 
     if (event.type === "completed") {
       if (input.now - entry.at > windowMs) continue;
+      if (!session && !running) continue;
       if (allIds.some((id) => runningIds.has(id))) continue;
       upsertBriefingItem(itemsByKey, {
         id: entry.id,

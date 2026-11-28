@@ -2304,5 +2304,15 @@
   "fox.settings.usageToday": "本日: 送信 {sent}/{cap} · 静穏抑制 {quietSuppressed} · 上限抑制 {budgetSuppressed}",
   "fox.settings.rosterTitle": "FOX マルチルールロスター (v2.5 プレビュー)",
   "fox.settings.rosterDesc": "同じ FOX ガバナンス境界で役割分担する拡張ペルソナ設定です。",
-  "fox.settings.rosterEnableMulti": "マルチロール FOX ロスターを有効化"
+  "fox.settings.rosterEnableMulti": "マルチロール FOX ロスターを有効化",
+  "fox.briefingMarkRead": "既読にして消す",
+  "fox.briefingMarkAllRead": "すべて既読",
+  "fox.briefingSessionUnavailable": "対象のセッションは存在しないため、リストから消去しました。",
+  "fox.primary.badge": "メインスレッド",
+  "fox.primary.toggleBriefing": "ブリーフィング",
+  "fox.primary.openSettings": "FOX 設定",
+  "fox.primary.starterPrompt1": "全ノードの稼働状況と確認待ちの成果物をまとめて",
+  "fox.primary.starterPrompt2": "最近のセッションエラーや停滞ワーカーを読み取り専用で調査して",
+  "fox.primary.starterPrompt3": "複数リポジトリ横断の Topic Mission を計画して",
+  "fox.primary.starterHint": "Primary FOX に直接質問するか、テンプレートを選択:"
 }

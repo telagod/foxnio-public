@@ -4022,6 +4022,9 @@ html[data-touch-targets="accessible"] .shell-toolbar-btn.right-panel-close-butto
   align-items: center;
   gap: 7px;
   width: auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   min-height: 22px;
   padding: 2px 0;
   margin: 0;
@@ -8786,4 +8789,211 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
 .fox-settings-pill-tier1 {
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   color: var(--accent);
+}
+
+/* Primary FOX Talk Header, Clearable Briefing Rows & Mobile Chat Responsive Hardening */
+.chat-scroll-log {
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  max-width: 100%;
+}
+.chat-active-stage,
+.chat-active-extension-slot,
+.chat-hero-extension-slot {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.fox-primary-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg-panel) 94%, var(--bg));
+  box-sizing: border-box;
+}
+.fox-primary-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fox-primary-identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.fox-primary-titles {
+  min-width: 0;
+}
+.fox-primary-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fox-primary-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.fox-primary-status {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fox-primary-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fox-primary-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+.fox-starter-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.fox-starter-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.fox-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fox-starter-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  transition: background var(--dur-fast) var(--ease-out-warm), border-color var(--dur-fast) var(--ease-out-warm);
+}
+.fox-starter-chip:hover {
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.fox-briefing-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+.fox-briefing-row > .fox-briefing-item {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.fox-briefing-ack-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fox-briefing-ack-all:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.fox-briefing-ack-btn {
+  flex-shrink: 0;
+  width: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.fox-briefing-ack-btn:hover {
+  background: color-mix(in srgb, var(--status-success) 14%, transparent);
+  border-color: color-mix(in srgb, var(--status-success) 40%, transparent);
+  color: var(--status-success);
+}
+
+@media (max-width: 767px) {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+  main,
+  .chat-active-stage {
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+  }
+  .chat-active-extension-slot {
+    padding: 8px 12px 2px;
+  }
+  .markdown-body,
+  .message-markdown {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .markdown-body pre,
+  .markdown-body table {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .fox-briefing-card,
+  .fox-approval-card,
+  .fox-fleet-strip,
+  .fox-primary-header,
+  .fox-takeover-return-banner {
+    padding: 9px 10px;
+  }
+  .fox-briefing-item-top {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .fox-approval-path {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .fox-wb-budget-grid {
+    grid-template-columns: 1fr;
+  }
 }

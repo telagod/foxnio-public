@@ -3860,10 +3860,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </span>
             )}
 
-            {/* Active toolset badge (#356 item 2): what this session runs
-                with, next to the model/context gauge. Select it to change
-                the preset (applies to new sessions). */}
-            {onToolPresetChange && (
+            {/* Active toolset badge (#356 item 2): shown only when restricted
+                from full (default / none), avoiding noise on unrestricted full sessions. */}
+            {onToolPresetChange && activeToolPreset !== "full" && (
               <button
                 type="button"
                 onClick={() => { setPlusMenuOpen(true); setPlusExpanded("tools"); }}

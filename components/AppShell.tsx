@@ -75,7 +75,7 @@ import { isClusterTarget } from "@/lib/hosts/cluster";
 import { isLinkUp } from "@/lib/hosts/host";
 import { useLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { derivePrimaryFoxSummary, pickHighestPriorityFoxTarget } from "@/lib/fox/presence";
-import type { FoxApprovalRequest, FoxMissionLiveSummary, FoxWorkerLiveSummary } from "@/lib/fox/types";
+import type { FoxApprovalRequest, FoxBriefingItem, FoxMissionLiveSummary, FoxWorkerLiveSummary } from "@/lib/fox/types";
 import { useFoxBriefing } from "@/hooks/useFoxBriefing";
 import { useFoxState } from "@/hooks/useFoxState";
 import { useFoxWorkbench } from "@/hooks/useFoxWorkbench";
@@ -83,6 +83,7 @@ import { FoxApprovalCard } from "./FoxApprovalCard";
 import { FoxPresenceSection, formatFoxStatusLine } from "./FoxPresenceSection";
 import { FoxBriefingCard } from "./FoxBriefingCard";
 import { FoxFleetStrip } from "./FoxFleetStrip";
+import { FoxPrimaryHeader } from "./FoxPrimaryHeader";
 import { FoxArtifactsPanel, FoxLivePanel, FoxTasksPanel } from "./FoxRightWorkbench";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
@@ -274,6 +275,12 @@ export function AppShell({ appName }: { appName: string }) {
   const pendingFoxMissionIdRef = useRef<string | null>(null);
   const updateFoxMissionSessionRef = useRef<((missionId: string, sessionId: string, cwd?: string) => void) | null>(null);
   const rebindMovedFoxMissionRef = useRef<((oldId: string, newId: string) => void) | null>(null);
+  const [primaryFoxMode, setPrimaryFoxMode] = useState(false);
+  const pendingPrimaryFoxRef = useRef(false);
+  const bindPrimaryFoxSessionRef = useRef<((input: { sessionId: string | null; hostId?: string; cwd?: string | null; resetEpoch?: boolean }) => void) | null>(null);
+  const rebindMovedPrimaryFoxRef = useRef<((oldId: string, newId: string) => void) | null>(null);
+  const primaryFoxTargetRef = useRef<{ sessionId: string | null; hostId: string }>({ sessionId: null, hostId: LOCAL_HOST_ID });
+  const closeFoxOverlaysRef = useRef<(() => void) | null>(null);
   const [activeFoxMissionId, setActiveFoxMissionId] = useState<string | null>(null);
   const [settledFoxApprovals, setSettledFoxApprovals] = useState<FoxApprovalRequest[]>([]);
   const [takeOverReturn, setTakeOverReturn] = useState<FoxTakeOverReturn | null>(null);
@@ -1587,6 +1594,14 @@ export function AppShell({ appName }: { appName: string }) {
       requestAnimationFrame(() => chatInputRef.current?.focus());
     }
     if (!isRestore && selectedSession && sameSessionTarget(session, selectedSession)) return;
+    if (!isRestore) {
+      const primaryTarget = primaryFoxTargetRef.current;
+      if (primaryTarget.sessionId && sameSessionTarget(session, { id: primaryTarget.sessionId, hostId: primaryTarget.hostId })) {
+        setPrimaryFoxMode(true);
+      } else {
+        closeFoxOverlaysRef.current?.();
+      }
+    }
     setNewSessionCwd(null);
     setNewSessionPoolProject(null);
     setSelectedSession(session);
@@ -1619,6 +1634,8 @@ export function AppShell({ appName }: { appName: string }) {
 
   const handleNewSession = useCallback((creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) => {
     setSettingsTab(null);
+    pendingPrimaryFoxRef.current = false;
+    setPrimaryFoxMode(false);
     pendingFoxMissionIdRef.current = null;
     setActiveFoxMissionId(null);
     const hasExplicitTarget = cwd !== null || Boolean(project);
@@ -1845,6 +1862,14 @@ export function AppShell({ appName }: { appName: string }) {
     setNewSessionCwd(null);
     setNewSessionPoolProject(null);
     setSelectedSession(session);
+    if (pendingPrimaryFoxRef.current) {
+      pendingPrimaryFoxRef.current = false;
+      bindPrimaryFoxSessionRef.current?.({
+        sessionId: session.id,
+        hostId: session.hostId ?? LOCAL_HOST_ID,
+        cwd: session.cwd || null,
+      });
+    }
     if (pendingFoxMissionIdRef.current) {
       const boundMissionId = pendingFoxMissionIdRef.current;
       pendingFoxMissionIdRef.current = null;
@@ -1868,6 +1893,7 @@ export function AppShell({ appName }: { appName: string }) {
     }
     activeSessionIdRef.current = newId;
     activeSessionTargetRef.current = { id: newId, hostId };
+    rebindMovedPrimaryFoxRef.current?.(oldId, newId);
     rebindMovedFoxMissionRef.current?.(oldId, newId);
     setSelectedSession((current) => current && sameSessionTarget(current, { id: oldId, hostId }) ? { ...current, id: newId, path: "" } : current);
     setOpenSessionTabs((prev) => {
@@ -2590,12 +2616,25 @@ export function AppShell({ appName }: { appName: string }) {
   const foxState = useFoxState({ live: liveSessions });
   const {
     state: foxStateData,
+    bindPrimarySession: bindPrimaryFoxSessionRequest,
     createMission: createFoxMissionRequest,
     updateMission: updateFoxMissionRequest,
     archiveMission: archiveFoxMissionRequest,
     decideApproval: decideFoxApprovalRequest,
   } = foxState;
   useEffect(() => {
+    primaryFoxTargetRef.current = {
+      sessionId: foxStateData?.primary.sessionId ?? null,
+      hostId: foxStateData?.primary.hostId ?? LOCAL_HOST_ID,
+    };
+    bindPrimaryFoxSessionRef.current = (input) => {
+      void bindPrimaryFoxSessionRequest(input);
+    };
+    rebindMovedPrimaryFoxRef.current = (oldId, newId) => {
+      if (foxStateData?.primary.sessionId === oldId) {
+        void bindPrimaryFoxSessionRequest({ sessionId: newId });
+      }
+    };
     updateFoxMissionSessionRef.current = (missionId, sessionId, cwd) => {
       void updateFoxMissionRequest(missionId, { sessionId, ...(cwd ? { cwd } : {}) });
     };
@@ -2603,7 +2642,7 @@ export function AppShell({ appName }: { appName: string }) {
       const moved = foxStateData?.missions.find((mission) => mission.sessionId === oldId);
       if (moved) void updateFoxMissionRequest(moved.missionId, { sessionId: newId });
     };
-  }, [updateFoxMissionRequest, foxStateData]);
+  }, [bindPrimaryFoxSessionRequest, updateFoxMissionRequest, foxStateData]);
   const {
     briefing: foxBriefingData,
     loading: foxBriefingLoading,
@@ -2612,8 +2651,16 @@ export function AppShell({ appName }: { appName: string }) {
     dismissed: foxBriefingDismissed,
     setOpen: setFoxBriefingOpen,
     dismiss: dismissFoxBriefing,
+    acknowledgeItem: acknowledgeFoxBriefingItem,
+    acknowledgeAll: acknowledgeAllFoxBriefingItems,
     refresh: refreshFoxBriefing,
   } = foxBriefing;
+  useEffect(() => {
+    closeFoxOverlaysRef.current = () => {
+      setPrimaryFoxMode(false);
+      setFoxBriefingOpen(false);
+    };
+  }, [setFoxBriefingOpen]);
   const primaryFox = useMemo(
     () => derivePrimaryFoxSummary({
       live: liveSessions,
@@ -2654,28 +2701,85 @@ export function AppShell({ appName }: { appName: string }) {
     }
     return false;
   }, [liveSessions.sessions, fetchSessionForNavigation, handleSelectSession, setFoxBriefingOpen]);
-  const handleOpenPrimaryFox = useCallback(() => {
-    if (foxBriefingOpen) {
-      setFoxBriefingOpen(false);
-    } else {
-      setFoxBriefingOpen(true);
-      void refreshFoxBriefing();
-    }
+  const isViewingPrimaryFox = Boolean(
+    (selectedSession && foxStateData?.primary.sessionId && sameSessionTarget(selectedSession, { id: foxStateData.primary.sessionId, hostId: foxStateData.primary.hostId }))
+    || (selectedSession === null && primaryFoxMode),
+  );
+
+  const handleOpenPrimaryFox = useCallback(async () => {
     if (isMobile) setSidebarOpen(false);
-  }, [foxBriefingOpen, setFoxBriefingOpen, refreshFoxBriefing, isMobile, setSidebarOpen]);
+    setSettingsTab(null);
+    setActiveFoxMissionId(null);
+
+    const boundSessionId = foxStateData?.primary.sessionId ?? null;
+    const boundHostId = foxStateData?.primary.hostId ?? LOCAL_HOST_ID;
+    if (boundSessionId) {
+      const opened = await handleOpenFoxSession(boundSessionId, boundHostId);
+      if (opened) {
+        setPrimaryFoxMode(true);
+        return;
+      }
+      void bindPrimaryFoxSessionRequest({ sessionId: null });
+    }
+
+    const fallbackProject = workspaceOptions.projects[0];
+    const explicitCwd = foxStateData?.primary.cwd ?? activeCwd ?? selectedSession?.cwd ?? newSessionCwd ?? null;
+    const targetCwd = explicitCwd ?? (!fallbackProject?.poolId ? fallbackProject?.path : null) ?? null;
+    const targetHost = (boundSessionId ? null : foxStateData?.primary.hostId)
+      ?? activeHostId
+      ?? selectedSession?.hostId
+      ?? newSessionHostId
+      ?? fallbackProject?.hostId
+      ?? LOCAL_HOST_ID;
+
+    handleNewSession(
+      randomUUID(),
+      targetCwd,
+      targetHost,
+      explicitCwd ? undefined : fallbackProject,
+    );
+    pendingPrimaryFoxRef.current = true;
+    setPrimaryFoxMode(true);
+    setFoxBriefingOpen(true);
+    void refreshFoxBriefing();
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }, [
+    isMobile,
+    setSidebarOpen,
+    foxStateData?.primary.sessionId,
+    foxStateData?.primary.hostId,
+    foxStateData?.primary.cwd,
+    handleOpenFoxSession,
+    bindPrimaryFoxSessionRequest,
+    workspaceOptions.projects,
+    activeCwd,
+    selectedSession?.cwd,
+    selectedSession?.hostId,
+    newSessionCwd,
+    activeHostId,
+    newSessionHostId,
+    handleNewSession,
+    setFoxBriefingOpen,
+    refreshFoxBriefing,
+  ]);
   const handleFoxRailClick = useCallback(() => {
     const target = pickHighestPriorityFoxTarget(liveSessions, foxBriefingData);
     if (target && (!selectedSession || !sameSessionTarget(selectedSession, { id: target.sessionId, hostId: target.hostId }))) {
       void handleOpenFoxSession(target.sessionId, target.hostId);
       return;
     }
-    if (foxBriefingOpen) {
-      setFoxBriefingOpen(false);
-    } else {
-      setFoxBriefingOpen(true);
-      void refreshFoxBriefing();
+    void handleOpenPrimaryFox();
+  }, [liveSessions, foxBriefingData, selectedSession, handleOpenFoxSession, handleOpenPrimaryFox]);
+  const handleOpenFoxBriefingItem = useCallback(async (sessionId: string, hostId: string, item?: FoxBriefingItem) => {
+    if (item && item.kind !== "attention") {
+      void acknowledgeFoxBriefingItem(item.id);
     }
-  }, [liveSessions, foxBriefingData, selectedSession, handleOpenFoxSession, foxBriefingOpen, setFoxBriefingOpen, refreshFoxBriefing]);
+    const opened = await handleOpenFoxSession(sessionId, hostId);
+    if (!opened && item) {
+      void acknowledgeFoxBriefingItem(item.id);
+      toast.info(t("fox.briefingSessionUnavailable"));
+    }
+  }, [acknowledgeFoxBriefingItem, handleOpenFoxSession, t]);
   const handleCreateFoxMission = useCallback(async ({ title, objective }: { title: string; objective: string }) => {
     const targetCwd = activeCwd ?? selectedSession?.cwd ?? newSessionCwd;
     if (!targetCwd) {
@@ -2748,8 +2852,8 @@ export function AppShell({ appName }: { appName: string }) {
       attentionCount={primaryFox.attentionCount}
       deliverableCount={primaryFox.deliverableCount}
       offlineHostCount={primaryFox.offlineHostCount}
-      active={showFoxBriefingCard}
-      onOpenBriefing={handleOpenPrimaryFox}
+      active={isViewingPrimaryFox}
+      onOpenBriefing={() => { void handleOpenPrimaryFox(); }}
       missions={foxStateData?.missions}
       activeMissionId={resolvedActiveMissionId}
       canCreateMission={canCreateMission}
@@ -2767,9 +2871,9 @@ export function AppShell({ appName }: { appName: string }) {
     deliverableCount: primaryFox.deliverableCount,
     offlineHostCount: primaryFox.offlineHostCount,
     statusLine: foxStatusLine,
-    active: showFoxBriefingCard,
+    active: isViewingPrimaryFox,
     onClick: handleFoxRailClick,
-  }), [primaryFox, foxStatusLine, showFoxBriefingCard, handleFoxRailClick]);
+  }), [primaryFox, foxStatusLine, isViewingPrimaryFox, handleFoxRailClick]);
 
   const foxBriefingNode = showFoxBriefingCard ? (
     <FoxBriefingCard
@@ -2781,7 +2885,9 @@ export function AppShell({ appName }: { appName: string }) {
       agentToolsEnabled={foxStateData?.agentToolsEnabled}
       onRefresh={() => { void refreshFoxBriefing(); }}
       onClose={dismissFoxBriefing}
-      onSelectSession={(sessionId, hostId) => { void handleOpenFoxSession(sessionId, hostId); }}
+      onSelectSession={(sessionId, hostId, item) => { void handleOpenFoxBriefingItem(sessionId, hostId, item); }}
+      onAcknowledgeItem={(item) => { void acknowledgeFoxBriefingItem(item.id); }}
+      onAcknowledgeAll={() => { void acknowledgeAllFoxBriefingItems(); }}
     />
   ) : null;
 
@@ -2993,8 +3099,31 @@ export function AppShell({ appName }: { appName: string }) {
   ]);
 
   const showFoxFleetStrip = Boolean(resolvedActiveMissionId && foxWorkbenchData && foxWorkbenchData.workers.length > 0);
-  const foxTopExtensionNode = (viewingTakenOverWorker || showFoxFleetStrip || visibleFoxApprovals.length > 0 || foxBriefingNode) ? (
+  const foxTopExtensionNode = (isViewingPrimaryFox || viewingTakenOverWorker || showFoxFleetStrip || visibleFoxApprovals.length > 0 || foxBriefingNode) ? (
     <>
+      {isViewingPrimaryFox && (
+        <FoxPrimaryHeader
+          visualState={primaryFox.summary.visualState}
+          hasError={primaryFox.hasError}
+          statusLine={foxStatusLine}
+          briefingOpen={showFoxBriefingCard}
+          briefingBadgeCount={foxBriefingData?.items.length ?? 0}
+          isNewConversation={selectedSession === null}
+          onToggleBriefing={() => {
+            if (showFoxBriefingCard) {
+              dismissFoxBriefing();
+            } else {
+              setFoxBriefingOpen(true);
+              void refreshFoxBriefing();
+            }
+          }}
+          onOpenSettings={() => setSettingsTab("fox")}
+          onInsertStarter={(prompt) => {
+            chatInputRef.current?.insertText(prompt);
+            requestAnimationFrame(() => chatInputRef.current?.focus());
+          }}
+        />
+      )}
       {viewingTakenOverWorker && takeOverReturn && (
         <div className="fox-takeover-return-banner" data-testid="fox-takeover-return-banner">
           <span className="fox-takeover-return-text">

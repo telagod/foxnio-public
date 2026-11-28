@@ -2304,5 +2304,15 @@
   "fox.settings.usageToday": "今日已发 {sent}/{cap} · 静默拦截 {quietSuppressed} · 超额拦截 {budgetSuppressed}",
   "fox.settings.rosterTitle": "FOX 多角色队列（v2.5 预演）",
   "fox.settings.rosterDesc": "启用后可按角色分工协同审阅与节点健康监测，共享同一 FOX 治理边界。",
-  "fox.settings.rosterEnableMulti": "启用多角色 FOX Roster"
+  "fox.settings.rosterEnableMulti": "启用多角色 FOX Roster",
+  "fox.briefingMarkRead": "标为已阅并清除",
+  "fox.briefingMarkAllRead": "全部已阅",
+  "fox.briefingSessionUnavailable": "原会话已不存在，已从简报中清理。",
+  "fox.primary.badge": "主控对话",
+  "fox.primary.toggleBriefing": "全局简报",
+  "fox.primary.openSettings": "FOX 设置",
+  "fox.primary.starterPrompt1": "汇总所有节点在线状态、可验收产物与待审批事项",
+  "fox.primary.starterPrompt2": "只读排查近期会话报错或卡住的 Worker",
+  "fox.primary.starterPrompt3": "规划一个新的跨仓库 Topic Mission",
+  "fox.primary.starterHint": "直接向 Primary FOX 提问，或点选快捷开场："
 }

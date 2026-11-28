@@ -2349,5 +2349,15 @@
   "fox.settings.usageToday": "Today: {sent}/{cap} sent · {quietSuppressed} quiet · {budgetSuppressed} capped",
   "fox.settings.rosterTitle": "FOX Multi-Role Roster (v2.5 Preview)",
   "fox.settings.rosterDesc": "Opt-in specialized personas sharing FOX presence and verification contracts.",
-  "fox.settings.rosterEnableMulti": "Enable multi-role FOX Roster"
+  "fox.settings.rosterEnableMulti": "Enable multi-role FOX Roster",
+  "fox.briefingMarkRead": "Dismiss / mark checked",
+  "fox.briefingMarkAllRead": "Clear all",
+  "fox.briefingSessionUnavailable": "That session no longer exists and has been cleared.",
+  "fox.primary.badge": "Main Thread",
+  "fox.primary.toggleBriefing": "Briefing",
+  "fox.primary.openSettings": "FOX Settings",
+  "fox.primary.starterPrompt1": "Summarize all online hosts & pending deliverables",
+  "fox.primary.starterPrompt2": "Inspect recent session errors or stalled workers (read-only)",
+  "fox.primary.starterPrompt3": "Plan a cross-workspace Topic Mission",
+  "fox.primary.starterHint": "Ask Primary FOX directly or pick a starter:"
 }

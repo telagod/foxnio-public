@@ -2349,5 +2349,15 @@
   "fox.settings.usageToday": "今日已送 {sent}/{cap} · 靜默攔截 {quietSuppressed} · 超額攔截 {budgetSuppressed}",
   "fox.settings.rosterTitle": "FOX 多角色佇列（v2.5 預演）",
   "fox.settings.rosterDesc": "啟用後可依角色分工協同審閱與節點健康監測，共享同一 FOX 治理邊界。",
-  "fox.settings.rosterEnableMulti": "啟用多角色 FOX Roster"
+  "fox.settings.rosterEnableMulti": "啟用多角色 FOX Roster",
+  "fox.briefingMarkRead": "標為已閱並清除",
+  "fox.briefingMarkAllRead": "全部已閱",
+  "fox.briefingSessionUnavailable": "原會話已不存在，已從簡報中清理。",
+  "fox.primary.badge": "主控對話",
+  "fox.primary.toggleBriefing": "全域簡報",
+  "fox.primary.openSettings": "FOX 設定",
+  "fox.primary.starterPrompt1": "彙整所有節點線上狀態、可驗收產物與待審批事項",
+  "fox.primary.starterPrompt2": "唯讀排查近期會話錯誤或停滯的 Worker",
+  "fox.primary.starterPrompt3": "規劃一個新的跨倉庫 Topic Mission",
+  "fox.primary.starterHint": "直接向 Primary FOX 提問，或點選快捷開場："
 }

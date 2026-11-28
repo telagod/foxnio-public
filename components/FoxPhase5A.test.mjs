@@ -174,3 +174,87 @@ test("FoxBriefingCard shows partial warning, suppressed transient footnote, jump
   assert.equal(allButtons.length, 5);
   assert.equal(card.querySelectorAll("input, textarea, select").length, 0);
 });
+
+test("FoxBriefingCard supports per-item acknowledge and Mark-all-read dismissal when handlers provided", () => {
+  const acked = [];
+  let ackedAll = 0;
+
+  const briefing = {
+    generatedAt: 1_700_000_000_000,
+    partial: false,
+    offlineHosts: [],
+    hosts: [{ hostId: "local", label: "This machine", status: "online", online: true, sessionCount: 1 }],
+    counts: {
+      totalSessions: 1,
+      running: 0,
+      awaitingInput: 0,
+      deliverables: 1,
+      errors: 0,
+      suppressedTransientErrors: 0,
+    },
+    items: [
+      {
+        id: "done-9:completed",
+        kind: "deliverable",
+        sessionId: "s-9",
+        hostId: "local",
+        hostLabel: "This machine",
+        sessionName: "tmp",
+        cwd: "/tmp",
+        summary: "Turn completed",
+        at: 1_699_999_970_000,
+      },
+    ],
+  };
+
+  const view = render(
+    React.createElement(FoxBriefingCard, {
+      visualState: "done",
+      hasError: false,
+      briefing,
+      loading: false,
+      error: null,
+      onRefresh: () => {},
+      onClose: () => {},
+      onSelectSession: () => {},
+      onAcknowledgeItem: (item) => acked.push(item.id),
+      onAcknowledgeAll: () => { ackedAll += 1; },
+    }),
+  );
+
+  fireEvent.click(view.getByTestId("fox-briefing-ack-done-9:completed"));
+  fireEvent.click(view.getByTestId("fox-briefing-ack-all"));
+  assert.deepEqual(acked, ["done-9:completed"]);
+  assert.equal(ackedAll, 1);
+});
+
+test("FoxPrimaryHeader renders Primary FOX Talk bar with starter chips and action callbacks", async () => {
+  const { FoxPrimaryHeader } = await import("./FoxPrimaryHeader.tsx");
+  let toggled = 0;
+  let openedSettings = 0;
+  const inserted = [];
+
+  const view = render(
+    React.createElement(FoxPrimaryHeader, {
+      visualState: "idle",
+      hasError: false,
+      statusLine: "Standing by across nodes",
+      briefingOpen: false,
+      briefingBadgeCount: 2,
+      isNewConversation: true,
+      onToggleBriefing: () => { toggled += 1; },
+      onOpenSettings: () => { openedSettings += 1; },
+      onInsertStarter: (p) => inserted.push(p),
+    }),
+  );
+
+  assert.ok(view.getByTestId("fox-primary-header"));
+  assert.ok(view.getByTestId("fox-starter-chips"));
+  fireEvent.click(view.getByTestId("fox-primary-toggle-briefing"));
+  fireEvent.click(view.getByTestId("fox-primary-open-settings"));
+  fireEvent.click(view.getByText(translate("fox.primary.starterPrompt1")));
+
+  assert.equal(toggled, 1);
+  assert.equal(openedSettings, 1);
+  assert.deepEqual(inserted, [translate("fox.primary.starterPrompt1")]);
+});

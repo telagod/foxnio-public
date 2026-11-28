@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, MessageSquareWarning, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, MessageSquareWarning, RefreshCw, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { LOCAL_HOST_ID } from "@/lib/project-ordering";
 import type { FoxBriefingItem, FoxBriefingItemKind, FoxBriefingSnapshot, FoxDotVisualState } from "@/lib/fox/types";
@@ -18,7 +18,9 @@ export interface FoxBriefingCardProps {
   agentToolsEnabled?: boolean;
   onRefresh: () => void;
   onClose: () => void;
-  onSelectSession: (sessionId: string, hostId: string) => void;
+  onSelectSession: (sessionId: string, hostId: string, item?: FoxBriefingItem) => void;
+  onAcknowledgeItem?: (item: FoxBriefingItem) => void;
+  onAcknowledgeAll?: () => void;
 }
 
 function localizedHostLabel(
@@ -67,6 +69,8 @@ export function FoxBriefingCard({
   onRefresh,
   onClose,
   onSelectSession,
+  onAcknowledgeItem,
+  onAcknowledgeAll,
 }: FoxBriefingCardProps) {
   const { t, locale } = useI18n();
   const onlineHosts = briefing?.hosts.filter((h) => h.online).length ?? 0;
@@ -90,6 +94,18 @@ export function FoxBriefingCard({
           </div>
         </div>
         <div className="fox-briefing-actions">
+          {onAcknowledgeAll && briefing && briefing.items.length > 0 && (
+            <button
+              type="button"
+              className="fox-briefing-ack-all ui-focus-ring"
+              data-testid="fox-briefing-ack-all"
+              onClick={onAcknowledgeAll}
+              title={t("fox.briefingMarkAllRead")}
+            >
+              <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+              <span>{t("fox.briefingMarkAllRead")}</span>
+            </button>
+          )}
           <button
             type="button"
             className="fox-briefing-icon-btn ui-focus-ring"
@@ -175,13 +191,13 @@ export function FoxBriefingCard({
                 const relTime = formatRelativeTime(new Date(item.at).toISOString(), locale, briefing.generatedAt);
                 const hostLabel = localizedHostLabel(t, item.hostId, item.hostLabel);
                 return (
-                  <li key={item.id}>
+                  <li key={item.id} className="fox-briefing-row">
                     <button
                       type="button"
                       className={`fox-briefing-item fox-briefing-item-${item.kind} ui-focus-ring`}
                       data-briefing-kind={item.kind}
                       aria-label={`${kindLabel(t, item.kind)} · ${item.sessionName} · ${t("fox.briefingOpenSession")}`}
-                      onClick={() => onSelectSession(item.sessionId, item.hostId)}
+                      onClick={() => onSelectSession(item.sessionId, item.hostId, item)}
                     >
                       <span className="fox-briefing-item-icon">
                         <ItemKindIcon kind={item.kind} />
@@ -199,6 +215,18 @@ export function FoxBriefingCard({
                         )}
                       </span>
                     </button>
+                    {onAcknowledgeItem && (
+                      <button
+                        type="button"
+                        className="fox-briefing-ack-btn ui-focus-ring"
+                        data-testid={`fox-briefing-ack-${item.id}`}
+                        aria-label={`${t("fox.briefingMarkRead")}: ${item.sessionName}`}
+                        title={t("fox.briefingMarkRead")}
+                        onClick={() => onAcknowledgeItem(item)}
+                      >
+                        <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                      </button>
+                    )}
                   </li>
                 );
               })}
