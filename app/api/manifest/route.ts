@@ -12,12 +12,12 @@ const pngDataUrl = (filename: string) =>
   `data:image/png;base64,${readFileSync(join(process.env.OMP_WEB_PACKAGE_DIR ?? process.cwd(), "public", filename)).toString("base64")}`;
 
 const manifest = {
-  description: "Web UI for the oh-my-pi (omp) coding agent",
+  description: "FOXNIO AI Coding Workspace",
   start_url: "/",
   scope: "/",
   display: "standalone",
-  background_color: "#000000",
-  theme_color: "#000000",
+  background_color: "#141416",
+  theme_color: "#141416",
   icons: [
     { src: pngDataUrl("icon-192.png"), sizes: "192x192", type: "image/png" },
     { src: pngDataUrl("icon.png"), sizes: "512x512", type: "image/png" },

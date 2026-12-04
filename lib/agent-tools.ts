@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { HostToolDefinition } from "./pi-types";
 import { formatSessionOriginHeader, type MessageOrigin, type SessionOriginRef } from "./message-origin";
+import { listOmpMemoryBanks, queryOmpMemories, type OmpMemorySourceTable } from "./omp/memory-store";
+import {
+  collectMemoryDistillationDigest,
+  curateOmpMemories,
+  writeOmpKnowledge,
+  type DistillFocus,
+  type MemoryCurationOp,
+  type WriteOmpKnowledgeInput,
+} from "./omp/memory-distill";
 import type { AgentConfirmPayload } from "./types";
 import { isRecord } from "./type-guards";
 import { startsUnasked, type AgentToolHost } from "./agent-tool-hosts";
@@ -47,6 +56,8 @@ export const AGENT_TOOL_DEFINITIONS: HostToolDefinition[] = [
         name: { type: "string", description: "Display name for the new session." },
         host: { type: "string", description: "Explicit host id or label from list_sessions. Omit to place independent pooled work automatically; standalone projects stay on the calling session's host." },
         shareWorkspace: { type: "boolean", description: "Keep the new session on the calling session's host and exact directory when it depends on unpublished parent work. Defaults to false." },
+        worktree: { type: "boolean", description: "Create an isolated git worktree on a new branch for this standalone local session so parallel tasks never collide in the main checkout. Pooled projects provision worktrees automatically." },
+        branch: { type: "string", description: "Optional git branch name when worktree is true (defaults to an auto-generated fox/<slug> branch)." },
       },
     },
   },
@@ -115,6 +126,8 @@ export interface AgentToolCreateSessionInput {
   provider?: string;
   modelId?: string;
   name?: string;
+  worktree?: boolean;
+  branch?: string;
 }
 
 export interface AgentToolDeliverInput {
@@ -143,6 +156,7 @@ export interface AgentToolDeliverResult {
 export interface AgentToolCreateSessionResult {
   sessionId: string;
   sessionName: string | null;
+  worktreeBranch?: string;
   session: SessionOriginRef;
 }
 
@@ -386,7 +400,18 @@ export async function executeAgentTool(
     if (record.shareWorkspace !== undefined && typeof record.shareWorkspace !== "boolean") {
       throw new Error('Agent tool argument "shareWorkspace" must be a boolean.');
     }
+    if (record.worktree !== undefined && typeof record.worktree !== "boolean") {
+      throw new Error('Agent tool argument "worktree" must be a boolean.');
+    }
     const shareWorkspace = record.shareWorkspace === true;
+    const worktree = record.worktree === true;
+    const branch = optionalString(record, "branch");
+    if (branch && !worktree) {
+      throw new Error('Agent tool argument "branch" requires "worktree: true".');
+    }
+    if (shareWorkspace && worktree) {
+      throw new Error("shareWorkspace cannot be combined with worktree.");
+    }
     const cwd = optionalString(record, "cwd") ?? ctx.sourceCwd;
     if (shareWorkspace && cwd !== ctx.sourceCwd) throw new Error("shareWorkspace requires the calling session's directory.");
     if (!cwd) throw new Error("Agent tool argument \"cwd\" is required when the calling session has no directory.");
@@ -408,6 +433,8 @@ export async function executeAgentTool(
         hostId: host.id,
         explicitHost: requestedHost !== undefined,
         shareWorkspace,
+        ...(worktree ? { worktree: true } : {}),
+        ...(branch ? { branch } : {}),
         prompt: prompt && origin ? `${formatSessionOriginHeader(origin)}\n\n${prompt}` : null,
         ...(prompt && origin ? { clientMessageId: randomUUID(), origin } : {}),
         provider,
@@ -499,4 +526,322 @@ export async function executeAgentTool(
   });
   ctx.guard.setDepth(sessionId, depth);
   return { ...result, targetSessionName: targetSession?.name ?? null, targetSession: targetRef };
+}
+
+export const FOX_MEMORY_TOOL_NAMES = new Set(["list_memory_banks", "search_all_memories"]);
+
+export const FOX_MEMORY_TOOL_DEFINITIONS: HostToolDefinition[] = [
+  {
+    name: "list_memory_banks",
+    description:
+      "List all OMP Mnemopi memory banks across global ('default') and per-project repositories, with counts of working_memory, episodic_memory, facts, and triples.",
+    parameters: { type: "object", properties: {} },
+  },
+  {
+    name: "search_all_memories",
+    description:
+      "Search across all OMP Mnemopi memory banks (or a single named bank) covering working_memory, episodic_memory, and facts. Read-only; use OMP's native retain/memory_edit tools to persist or update global memories.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Keywords to search for (omit to browse recent entries)." },
+        bank: { type: "string", description: "Memory bank name ('all', 'default', or a specific repository bank name). Defaults to 'all'." },
+        sourceTable: {
+          type: "string",
+          enum: ["all", "working_memory", "episodic_memory", "facts"],
+          description: "Filter by Mnemopi table. Defaults to 'all'.",
+        },
+        limit: { type: "number", description: "Maximum number of entries to return (1-200). Defaults to 30." },
+      },
+    },
+  },
+];
+
+const VALID_MEMORY_TABLES = new Set(["all", "working_memory", "episodic_memory", "facts"]);
+
+export function executeFoxMemoryTool(toolName: string, args: unknown): unknown {
+  if (!FOX_MEMORY_TOOL_NAMES.has(toolName)) {
+    throw new Error(`Unknown FOX memory tool: ${toolName}.`);
+  }
+  const record = args == null ? {} : asRecord(args);
+
+  if (toolName === "list_memory_banks") {
+    const banks = listOmpMemoryBanks().map((entry) => ({
+      bank: entry.bank,
+      isDefault: entry.isDefault,
+      workingCount: entry.workingCount,
+      episodicCount: entry.episodicCount,
+      factsCount: entry.factsCount,
+      triplesCount: entry.triplesCount,
+      totalCount: entry.totalCount,
+      updatedAt: entry.updatedAt,
+    }));
+    return { banks };
+  }
+
+  const query = optionalString(record, "query");
+  const bank = optionalString(record, "bank") ?? "all";
+  const rawTable = optionalString(record, "sourceTable") ?? "all";
+  if (!VALID_MEMORY_TABLES.has(rawTable)) {
+    throw new Error(`Invalid sourceTable: ${rawTable}`);
+  }
+  const sourceTable = rawTable as "all" | OmpMemorySourceTable;
+  const rawLimit = record.limit;
+  if (rawLimit !== undefined && (typeof rawLimit !== "number" || !Number.isFinite(rawLimit))) {
+    throw new Error('Agent tool argument "limit" must be a finite number.');
+  }
+  const limit = typeof rawLimit === "number" ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 30;
+  const entries = queryOmpMemories({ query, bank, sourceTable, limit });
+  return { entries, totalReturned: entries.length };
+}
+
+export const FOX_DISTILL_READ_TOOL_NAMES = new Set(["extract_memory_signals"]);
+export const FOX_DISTILL_WRITE_TOOL_NAMES = new Set(["write_omp_knowledge", "curate_omp_memories"]);
+export const FOX_DISTILL_TOOL_NAMES = new Set([
+  ...FOX_DISTILL_READ_TOOL_NAMES,
+  ...FOX_DISTILL_WRITE_TOOL_NAMES,
+]);
+
+export const FOX_DISTILL_READ_TOOL_DEFINITIONS: HostToolDefinition[] = [
+  {
+    name: "extract_memory_signals",
+    description:
+      "Read-only cross-bank Mnemopi miner returning 4 structured buckets: reusable skillSignals, cross-project preferenceSignals, promptBaseline (global RULES.md, global AGENTS.md, project AGENTS.md, installed skills including managed-skills), and memoryHealth (duplicates, oversized transcripts, interrupted-session noise, tmp/fragment bank entries, stale zero-recall items, recent reversible batches).",
+    parameters: {
+      type: "object",
+      properties: {
+        banks: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of specific memory bank names to scan (omit to scan all banks).",
+        },
+        since: {
+          type: "string",
+          description: "Optional ISO timestamp filter, or 'all' to ignore the last distillation checkpoint.",
+        },
+        focus: {
+          type: "string",
+          enum: ["all", "skills", "preferences", "prompt_audit", "memory_health"],
+          description: "Which signal buckets to extract. Defaults to 'all'.",
+        },
+        limit: {
+          type: "number",
+          description: "Max entries per signal bucket (1-100). Defaults to 40.",
+        },
+        includeBaseline: {
+          type: "boolean",
+          description: "Whether to include RULES.md, AGENTS.md, and discovered skills baseline. Defaults to true.",
+        },
+      },
+    },
+  },
+];
+
+export const FOX_DISTILL_WRITE_TOOL_DEFINITIONS: HostToolDefinition[] = [
+  {
+    name: "write_omp_knowledge",
+    description:
+      "Guarded writer for OMP native skills (~/.omp/agent/skills/<slug>/SKILL.md or <repo>/.omp/skills/<slug>/SKILL.md) and system prompt context files (~/.omp/agent/RULES.md, ~/.omp/agent/AGENTS.md, <repo>/AGENTS.md). Validates YAML frontmatter, creates automatic .bak backups, blocks SYSTEM.md/managed-skills/configs, and prompts user confirmation before writing.",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["skill", "prompt"], description: "Knowledge artifact type." },
+        scope: { type: "string", enum: ["global", "project"], description: "Required for kind='skill'." },
+        slug: { type: "string", description: "Skill folder slug (a-z0-9-), required for kind='skill'." },
+        target: {
+          type: "string",
+          enum: ["global_rules", "global_agents", "project_agents"],
+          description: "Target file for kind='prompt'.",
+        },
+        projectPath: {
+          type: "string",
+          description: "Registered workspace root directory, required for project-scoped skills or project_agents.",
+        },
+        content: { type: "string", description: "Full markdown content to write atomically." },
+        overwrite: { type: "boolean", description: "Allow overwriting an existing skill SKILL.md (defaults to true)." },
+      },
+      required: ["kind", "content"],
+    },
+  },
+  {
+    name: "curate_omp_memories",
+    description:
+      "Reversible cross-bank Mnemopi memory curator supporting merge_supersede, promote (e.g. from tmp-* or repo banks into global 'default'), supersede (soft-remove conflicts/noise), reclassify, record_checkpoint, and rollback_batch. Defaults to non-destructive superseded_by soft-replacement; supports dryRun.",
+    parameters: {
+      type: "object",
+      properties: {
+        dryRun: { type: "boolean", description: "Validate and count projected changes without mutating any bank." },
+        allowHardDelete: { type: "boolean", description: "Must be true to allow hard_delete (discouraged; prefer supersede)." },
+        operations: {
+          type: "array",
+          description: "1 to 100 memory curation operations.",
+          items: {
+            type: "object",
+            properties: {
+              op: {
+                type: "string",
+                enum: ["merge_supersede", "promote", "supersede", "reclassify", "hard_delete", "record_checkpoint", "rollback_batch"],
+              },
+              targetBank: { type: "string" },
+              fromBank: { type: "string" },
+              toBank: { type: "string" },
+              bank: { type: "string" },
+              sourceTable: { type: "string", enum: ["working_memory", "episodic_memory", "facts"] },
+              id: { type: "string" },
+              content: { type: "string" },
+              contentOverride: { type: "string" },
+              memoryType: { type: "string" },
+              scope: { type: "string" },
+              importance: { type: "number" },
+              validUntil: { type: ["string", "null"] },
+              reason: { type: "string" },
+              batchId: { type: "string" },
+              dismissedFingerprints: { type: "array", items: { type: "string" } },
+              sourceEntries: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    bank: { type: "string" },
+                    sourceTable: { type: "string", enum: ["working_memory", "episodic_memory"] },
+                    id: { type: "string" },
+                  },
+                  required: ["bank", "sourceTable", "id"],
+                },
+              },
+            },
+            required: ["op"],
+          },
+        },
+      },
+      required: ["operations"],
+    },
+  },
+];
+
+const VALID_DISTILL_FOCUS = new Set<DistillFocus>(["all", "skills", "preferences", "prompt_audit", "memory_health"]);
+
+export interface FoxDistillToolContext {
+  confirm?: (title: string) => Promise<boolean>;
+  agentDir?: string;
+  allowedProjectRoots?: Set<string> | string[];
+  ompBin?: string | null;
+}
+
+function parseWriteOmpKnowledgeArgs(record: Record<string, unknown>): WriteOmpKnowledgeInput {
+  const kind = requiredString(record, "kind");
+  const content = requiredString(record, "content");
+  if (kind === "skill") {
+    const scope = requiredString(record, "scope");
+    if (scope !== "global" && scope !== "project") {
+      throw new Error('Argument "scope" must be "global" or "project".');
+    }
+    const slug = requiredString(record, "slug");
+    const projectPath = optionalString(record, "projectPath");
+    const overwrite = record.overwrite === undefined ? true : Boolean(record.overwrite);
+    return { kind: "skill", scope, slug, projectPath, content, overwrite };
+  }
+  if (kind === "prompt") {
+    const target = requiredString(record, "target");
+    if (target !== "global_rules" && target !== "global_agents" && target !== "project_agents") {
+      throw new Error('Argument "target" must be "global_rules", "global_agents", or "project_agents".');
+    }
+    const projectPath = optionalString(record, "projectPath");
+    return { kind: "prompt", target, projectPath, content };
+  }
+  throw new Error(`Unsupported write_omp_knowledge kind: ${kind}`);
+}
+
+function formatWriteConfirmTitle(input: WriteOmpKnowledgeInput): string {
+  if (input.kind === "skill") {
+    const where = input.scope === "global"
+      ? `~/.omp/agent/skills/${input.slug}/SKILL.md`
+      : `${input.projectPath ?? "<project>"}/.omp/skills/${input.slug}/SKILL.md`;
+    return `Write OMP skill "${input.slug}" to ${where}?`;
+  }
+  const targetLabel = input.target === "global_rules"
+    ? "~/.omp/agent/RULES.md"
+    : input.target === "global_agents"
+      ? "~/.omp/agent/AGENTS.md"
+      : `${input.projectPath ?? "<project>"}/AGENTS.md`;
+  return `Update ${targetLabel} (an automatic .bak backup will be created if it exists)?`;
+}
+
+export async function executeFoxDistillTool(
+  toolName: string,
+  args: unknown,
+  ctx?: FoxDistillToolContext,
+): Promise<unknown> {
+  if (!FOX_DISTILL_TOOL_NAMES.has(toolName)) {
+    throw new Error(`Unknown FOX distill tool: ${toolName}.`);
+  }
+  const record = args == null ? {} : asRecord(args);
+
+  if (toolName === "extract_memory_signals") {
+    const rawFocus = optionalString(record, "focus") ?? "all";
+    if (!VALID_DISTILL_FOCUS.has(rawFocus as DistillFocus)) {
+      throw new Error(`Invalid focus: ${rawFocus}`);
+    }
+    const rawBanks = record.banks;
+    if (rawBanks !== undefined && (!Array.isArray(rawBanks) || !rawBanks.every((b) => typeof b === "string" && b.trim()))) {
+      throw new Error('Argument "banks" must be an array of non-empty bank strings.');
+    }
+    const rawLimit = record.limit;
+    if (rawLimit !== undefined && (typeof rawLimit !== "number" || !Number.isFinite(rawLimit))) {
+      throw new Error('Argument "limit" must be a finite number.');
+    }
+    if (record.includeBaseline !== undefined && typeof record.includeBaseline !== "boolean") {
+      throw new Error('Argument "includeBaseline" must be a boolean.');
+    }
+    return collectMemoryDistillationDigest({
+      agentDir: ctx?.agentDir,
+      banks: rawBanks as string[] | undefined,
+      since: optionalString(record, "since"),
+      focus: rawFocus as DistillFocus,
+      limit: rawLimit as number | undefined,
+      includeBaseline: record.includeBaseline as boolean | undefined,
+      ompBin: ctx?.ompBin,
+    });
+  }
+
+  if (toolName === "write_omp_knowledge") {
+    const parsed = parseWriteOmpKnowledgeArgs(record);
+    if (ctx?.confirm) {
+      const allowed = await ctx.confirm(formatWriteConfirmTitle(parsed));
+      if (!allowed) {
+        return { written: false, declined: true, kind: parsed.kind };
+      }
+    }
+    return writeOmpKnowledge(parsed, {
+      agentDir: ctx?.agentDir,
+      allowedProjectRoots: ctx?.allowedProjectRoots,
+    });
+  }
+
+  // curate_omp_memories
+  if (!Array.isArray(record.operations) || record.operations.length === 0) {
+    throw new Error('Argument "operations" must be a non-empty array.');
+  }
+  const dryRun = record.dryRun === true;
+  const allowHardDelete = record.allowHardDelete === true;
+  const operations = record.operations as MemoryCurationOp[];
+  const needsConfirm = !dryRun && operations.some((op) => op?.op !== "record_checkpoint");
+  if (needsConfirm && ctx?.confirm) {
+    const counts = new Map<string, number>();
+    for (const op of operations) {
+      const key = typeof op?.op === "string" ? op.op : "unknown";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const parts = [...counts.entries()].map(([k, v]) => `${v} ${k}`);
+    const allowed = await ctx.confirm(
+      `Curate Mnemopi memories (${parts.join(", ")})? Non-destructive changes are grouped in a reversible batch.`,
+    );
+    if (!allowed) {
+      return { applied: false, dryRun: false, declined: true };
+    }
+  }
+  return curateOmpMemories(
+    { dryRun, allowHardDelete, operations },
+    ctx?.agentDir,
+  );
 }

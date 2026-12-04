@@ -75,6 +75,7 @@ export class DaemonLink {
   start(): void { this.runtime.start(); }
   stop(): Promise<void> { return this.runtime.stop(); }
   rekey(token: string): void { this.runtime.rekey(token); }
+  nudge(): void { this.runtime.nudge(); }
   isUp(): boolean { return this.runtime.isUp(); }
   busy(): boolean { return this.runtime.busy(); }
   /** An unsequenced report (`capacity`, `config_state`): sent now on an up link with room, never replayed. A
@@ -126,6 +127,7 @@ function linkRuntime(owner: DaemonLink, deps: LinkDeps) {
   /** `socket` once its welcome arrived: uplink frames go only here. */
   let linked: WebSocket | null = null;
   let redialDelay = FIRST_RETRY_MS;
+  let wakeController: AbortController | null = null;
   let flushTimer: NodeJS.Timeout | undefined;
   let stopped = false;
   const stopSignal = new AbortController();
@@ -483,17 +485,29 @@ function linkRuntime(owner: DaemonLink, deps: LinkDeps) {
       } catch (error) { if (stopped) return; log("link lost (" + reason(error) + "); redialing"); }
       deps.reload?.(owner);
       if (stopped) return;
-      await sleep(withJitter(redialDelay), undefined, { signal: stopSignal.signal }).catch(() => {});
-      redialDelay = nextRedialDelay(redialDelay, serverUrl, deps.primary);
+      const wake = new AbortController();
+      wakeController = wake;
+      await sleep(withJitter(redialDelay), undefined, {
+        signal: AbortSignal.any([stopSignal.signal, wake.signal]),
+      }).catch(() => {});
+      const woke = wake.signal.aborted && !stopped;
+      if (wakeController === wake) wakeController = null;
+      redialDelay = woke ? FIRST_RETRY_MS : nextRedialDelay(redialDelay, serverUrl, deps.primary);
     }
   }
-  function endLink(reason: "revoked" | "replaced" | "version"): void { stopped = true; stopSignal.abort(); deps.onEnd(owner, reason); }
+  function endLink(reason: "revoked" | "replaced" | "version"): void { stopped = true; stopSignal.abort(); wakeController?.abort(); wakeController = null; deps.onEnd(owner, reason); }
+  function nudge(): void {
+    if (stopped || linked !== null) return;
+    redialDelay = FIRST_RETRY_MS;
+    wakeController?.abort();
+  }
   async function stop(): Promise<void> {
     if (!stopped && linked && samples.length > 0) { sendStats(); flush(); }
-    stopped = true; stopSignal.abort(); socket?.close(); clearTimeout(flushTimer); clearTimeout(statsTimer);
+    stopped = true; stopSignal.abort(); wakeController?.abort(); wakeController = null; socket?.close(); clearTimeout(flushTimer); clearTimeout(statsTimer);
     await loop;
   }
   return { queue, output, discard, result, report, busy: () => !mismatched && reliablePending > 0, ackedDown: () => down.acked, isUp: () => linked !== null && !stopped,
     rekey: (token: string) => { owner.login.token = token; authorization = "Bearer " + token; socket?.close(1001, "credentials changed"); },
+    nudge,
     start: () => { if (!started && !stopped) { started = true; loop = keepLinked(); } }, stop };
 }

@@ -13,6 +13,8 @@ import type { AgentMessage, SessionInfo } from "../types";
 import { isRecord } from "../type-guards";
 import { readWebServerSettingsFromDisk } from "../web-settings";
 import { evaluateCompletionGate, evaluateEvidenceStaleness, probeGitRepoState } from "./evidence";
+import type { OmpMemoryDistillHealthSummary } from "../omp/memory-distill";
+import { getFoxWorkspaceDir } from "./workspace-path";
 import {
   canonicalizePhysicalPath,
   evaluateFoxActionPolicy,
@@ -31,6 +33,7 @@ import {
 } from "./routines";
 import {
   FOX_ACTION_KINDS,
+  FoxStoreError,
   type FoxActionKind,
   type FoxApprovalDecision,
   type FoxApprovalRequest,
@@ -67,19 +70,7 @@ const MAX_RESOLVED_APPROVALS = 80;
 const MAX_RECENT_SNAPSHOT_APPROVALS = 30;
 const MAX_DENY_REASON_CHARS = 500;
 
-export class FoxStoreError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly details?: Record<string, unknown>;
-
-  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
-    super(message);
-    this.name = "FoxStoreError";
-    this.status = status;
-    this.code = code;
-    if (details) this.details = details;
-  }
-}
+export { FoxStoreError };
 
 interface PersistedFoxState {
   version: 1;
@@ -165,10 +156,15 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
     : base.primary;
 
   const routines = Array.isArray(raw.routines) && raw.routines.length > 0
-    ? (raw.routines as FoxRoutineRecord[]).map((item) => ({
-        ...item,
-        tier: "tier1_readonly" as const,
-      }))
+    ? (() => {
+        const persisted = (raw.routines as FoxRoutineRecord[]).map((item) => ({
+          ...item,
+          tier: "tier1_readonly" as const,
+        }));
+        const existingIds = new Set(persisted.map((item) => item.id));
+        const missingBuiltins = base.routines.filter((item) => !existingIds.has(item.id));
+        return [...persisted, ...missingBuiltins];
+      })()
     : base.routines;
 
   const rawAttention = isRecord(raw.attention) ? raw.attention : null;
@@ -821,6 +817,7 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
 
   return {
     primary: state.primary,
+    workspaceDir: getFoxWorkspaceDir(),
     missions: summarizeMissionsWithLiveLineage(state, sessions, runningIds, awaitingIds),
     rules: state.rules,
     pendingApprovals,
@@ -1420,6 +1417,7 @@ export async function executeFoxRoutine(
     manual?: boolean;
     now?: Date;
     collectBriefing?: () => Promise<FoxBriefingSnapshot>;
+    collectMemoryHealth?: () => OmpMemoryDistillHealthSummary;
   },
 ): Promise<{
   routine: FoxRoutineRecord;
@@ -1439,6 +1437,7 @@ export async function executeFoxRoutine(
     manual: options?.manual,
     now,
     collectBriefing: options?.collectBriefing,
+    collectMemoryHealth: options?.collectMemoryHealth,
   });
 
   return withLockedFoxState((state) => {

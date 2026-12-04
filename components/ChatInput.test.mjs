@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -263,6 +264,7 @@ test("renders single queued prompt in compact bar", () => {
   assert.match(html, />(Edit|chatInput\.queuedEdit)</);
   assert.match(html, />(Delete|chatInput\.queuedDelete)</);
   assert.match(html, />(Steer|chatInput\.queuedSteerAction)</);
+  assert.doesNotMatch(html, /data-testid="queued-merge-btn"/);
 });
 
 test("keeps editing and deletion but hides Steer for a single queued steer", () => {
@@ -285,11 +287,12 @@ test("keeps editing and deletion but hides Steer for a single queued steer", () 
   assert.doesNotMatch(html, />(Steer|chatInput\.queuedSteerAction)</);
 });
 
-test("renders multiple queued prompts with count and expand action", () => {
+test("renders multiple queued prompts with count, nowrap layout, merge, and expand actions", () => {
   const html = renderToStaticMarkup(
     React.createElement(ChatInput, {
       async onSend() { return { status: "accepted" }; },
       onAbort() {},
+      async onMergeQueuedMessages() { return true; },
       isStreaming: true,
       queuedMessages: {
         followUp: ["First task", "Second task"],
@@ -299,7 +302,11 @@ test("renders multiple queued prompts with count and expand action", () => {
   );
 
   assert.match(html, /\(3\)/);
-  assert.match(html, />(Show all queued prompts|Show all|chatInput\.expandQueued)</);
+  assert.match(html, />(Show all queued prompts|Show all|展开|chatInput\.expandQueued)</);
+  assert.match(html, /data-testid="queued-merge-btn"/);
+  assert.match(html, /data-testid="queued-expand-btn"/);
+  assert.match(html, /white-space:nowrap;flex-shrink:0/);
+  assert.match(html, /min-width:0/);
   assert.match(html, /First task/);
 });
 
@@ -548,4 +555,12 @@ test("no restricted banner for full sessions, unknown sessions, or a new full ch
   } finally {
     fresh.dom.window.close();
   }
+});
+
+test(".composer-surface-stack keeps overflow visible so upward composer popovers are never clipped", () => {
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  const rule = css.match(/\.composer-surface-stack\s*\{[^}]*\}/);
+  assert.ok(rule, "expected .composer-surface-stack rule in app/globals.css");
+  assert.doesNotMatch(rule[0], /overflow\s*:\s*(?:hidden|clip)/);
+  assert.match(rule[0], /overflow\s*:\s*visible\s*;/);
 });

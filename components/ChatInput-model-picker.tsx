@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Plus, Search } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { VirtualList } from "@/components/ui/VirtualList";
 import { providerInitials } from "./ModelsConfig-types";
 import type { ModelOption } from "./ChatInput-model-options";
 
@@ -116,13 +117,58 @@ export function ModelPickerPanel({
       ? currentModel?.provider ?? null
       : groups[0]?.provider ?? null;
 
-  const leftModels = searching
-    ? filteredModelOptions
-    : (groups.find((group) => group.provider === activeProvider)?.options ?? []);
+  const rawLeftModels = useMemo(
+    () => (searching
+      ? filteredModelOptions
+      : (groups.find((group) => group.provider === activeProvider)?.options ?? [])),
+    [searching, filteredModelOptions, groups, activeProvider],
+  );
+
+  // Pin active model to the top inside single-provider view so it is always visible.
+  const leftModels = useMemo(() => {
+    if (searching || !currentModel) return rawLeftModels;
+    const activeIndex = rawLeftModels.findIndex(
+      (opt) => opt.provider === currentModel.provider && opt.modelId === currentModel.modelId,
+    );
+    if (activeIndex <= 0) return rawLeftModels;
+    const next = [...rawLeftModels];
+    const [active] = next.splice(activeIndex, 1);
+    next.unshift(active);
+    return next;
+  }, [searching, currentModel, rawLeftModels]);
 
   const leftGroups = searching ? filteredGroups : null;
   const showProviderRail = !searching && (!isMobile || selectedProvider === null);
   const showModelPane = searching || !isMobile || selectedProvider !== null;
+
+  type ModelPaneRow =
+    | { type: "back"; key: string; provider: string }
+    | { type: "group"; key: string; provider: string }
+    | { type: "model"; key: string; opt: ModelOption };
+
+  const modelPaneRows = useMemo<ModelPaneRow[]>(() => {
+    const rows: ModelPaneRow[] = [];
+    if (isMobile && !searching && selectedProvider !== null) {
+      rows.push({
+        type: "back",
+        key: `back:${activeProvider ?? ""}`,
+        provider: activeProvider ?? "",
+      });
+    }
+    if (searching) {
+      for (const group of leftGroups ?? []) {
+        rows.push({ type: "group", key: `group:${group.provider}`, provider: group.provider });
+        for (const opt of group.options) {
+          rows.push({ type: "model", key: `search:${opt.provider}:${opt.modelId}`, opt });
+        }
+      }
+      return rows;
+    }
+    for (const opt of leftModels) {
+      rows.push({ type: "model", key: `${opt.provider}:${opt.modelId}`, opt });
+    }
+    return rows;
+  }, [isMobile, searching, selectedProvider, activeProvider, leftGroups, leftModels]);
 
   const selectModel = (opt: ModelOption) => {
     onSelectModel(opt.provider, opt.modelId);
@@ -153,6 +199,10 @@ export function ModelPickerPanel({
     );
   };
 
+  const hasEmptyModels = searching
+    ? !leftGroups || leftGroups.length === 0
+    : leftModels.length === 0;
+
   return (
     <>
       <label className="picker-search">
@@ -177,69 +227,99 @@ export function ModelPickerPanel({
 
       <div className="picker-nested" data-searching={searching ? "true" : "false"}>
         {showProviderRail && (
-          <div className="picker-nested-providers" role="group" aria-label={t("chatInput.providersLabel")}>
-            {groups.length === 0 ? (
+          groups.length === 0 ? (
+            <div className="picker-nested-providers" role="group" aria-label={t("chatInput.providersLabel")}>
               <div className="picker-empty">
                 {showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noAvailableModels")}
               </div>
-            ) : groups.map((group) => {
-              const isCurrent = currentModel?.provider === group.provider;
-              const isActive = activeProvider === group.provider;
-              return (
-                <button
-                  key={group.provider}
-                  type="button"
-                  className="picker-row picker-provider-row"
-                  data-active={isActive}
-                  data-current={isCurrent}
-                  onClick={() => setSelectedProvider(group.provider)}
-                  aria-current={isCurrent ? "true" : undefined}
-                  aria-controls="model-picker-options"
-                >
-                  <ProviderBadge id={group.provider} size={15} />
-                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {group.provider}
-                  </span>
-                  <ChevronRight size={12} strokeWidth={1.8} style={{ marginLeft: "auto", flexShrink: 0, opacity: 0.55 }} aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
+            </div>
+          ) : (
+            <VirtualList
+              items={groups}
+              rowHeight={36}
+              defaultViewportHeight={288}
+              virtualizeThreshold={40}
+              className="picker-nested-providers"
+              role="group"
+              ariaLabel={t("chatInput.providersLabel")}
+              getItemKey={(group) => group.provider}
+              renderItem={(group) => {
+                const isCurrent = currentModel?.provider === group.provider;
+                const isActive = activeProvider === group.provider;
+                return (
+                  <button
+                    key={group.provider}
+                    type="button"
+                    className="picker-row picker-provider-row"
+                    data-active={isActive}
+                    data-current={isCurrent}
+                    onClick={() => setSelectedProvider(group.provider)}
+                    aria-current={isCurrent ? "true" : undefined}
+                    aria-controls="model-picker-options"
+                  >
+                    <ProviderBadge id={group.provider} size={15} />
+                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {group.provider}
+                    </span>
+                    <ChevronRight size={12} strokeWidth={1.8} style={{ marginLeft: "auto", flexShrink: 0, opacity: 0.55 }} aria-hidden="true" />
+                  </button>
+                );
+              }}
+            />
+          )
         )}
         {showModelPane && (
-          <div id="model-picker-options" className="picker-nested-models" role="group" aria-label={t("chatInput.modelsLabel")}>
-            {isMobile && !searching && selectedProvider !== null && (
-              <button
-                type="button"
-                className="picker-row"
-                onClick={() => setSelectedProvider(null)}
-                style={{ color: "var(--text-muted)" }}
-              >
-                <ChevronLeft size={13} strokeWidth={1.8} aria-hidden="true" />
-                <span>{activeProvider}</span>
-              </button>
-            )}
-            {searching ? (
-              leftGroups && leftGroups.length > 0 ? (
-                leftGroups.map((group) => (
-                  <div key={group.provider}>
-                    <div className="picker-group-label">{group.provider}</div>
-                    {group.options.map((opt) => renderModelRow(opt))}
-                  </div>
-                ))
-              ) : (
-                <div className="picker-empty">
-                  {showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noMatchingModels")}
-                </div>
-              )
-            ) : leftModels.length === 0 ? (
+          hasEmptyModels ? (
+            <div id="model-picker-options" className="picker-nested-models" role="group" aria-label={t("chatInput.modelsLabel")}>
+              {isMobile && !searching && selectedProvider !== null && (
+                <button
+                  type="button"
+                  className="picker-row"
+                  onClick={() => setSelectedProvider(null)}
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <ChevronLeft size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{activeProvider}</span>
+                </button>
+              )}
               <div className="picker-empty">
-                {showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noAvailableModels")}
+                {searching
+                  ? (showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noMatchingModels"))
+                  : (showModelsLoading ? t("chatInput.loadingModels") : t("chatInput.noAvailableModels"))}
               </div>
-            ) : (
-              leftModels.map((opt) => renderModelRow(opt))
-            )}
-          </div>
+            </div>
+          ) : (
+            <VirtualList
+              id="model-picker-options"
+              items={modelPaneRows}
+              rowHeight={36}
+              defaultViewportHeight={288}
+              virtualizeThreshold={40}
+              className="picker-nested-models"
+              role="group"
+              ariaLabel={t("chatInput.modelsLabel")}
+              getItemKey={(row) => row.key}
+              renderItem={(row) => {
+                if (row.type === "back") {
+                  return (
+                    <button
+                      type="button"
+                      className="picker-row"
+                      onClick={() => setSelectedProvider(null)}
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <ChevronLeft size={13} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{row.provider}</span>
+                    </button>
+                  );
+                }
+                if (row.type === "group") {
+                  return <div className="picker-group-label" style={{ width: "100%" }}>{row.provider}</div>;
+                }
+                return renderModelRow(row.opt);
+              }}
+            />
+          )
         )}
       </div>
 

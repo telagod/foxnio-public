@@ -1,3 +1,4 @@
+import { summarizeMemoryDistillationStatus, type OmpMemoryDistillHealthSummary } from "../omp/memory-distill";
 import { buildServerFoxBriefing } from "./briefing";
 import type {
   FoxAttentionSettings,
@@ -42,6 +43,17 @@ export function defaultFoxRoutines(now = Date.now()): FoxRoutineRecord[] {
       enabled: false,
       tier: "tier1_readonly",
       trigger: { kind: "event", event: "repo_changed" },
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "routine-memory-distill-watch",
+      template: "memory_distill_watch",
+      name: "Memory Health & Skill Distillation Watch",
+      instruction: "Read-only scan of Mnemopi banks for new skill/preference signals, duplicates, noisy transcripts, and fragmented tmp entries.",
+      enabled: false,
+      tier: "tier1_readonly",
+      trigger: { kind: "schedule", timeOfDay: "10:00", weekdaysOnly: true },
       createdAt: now,
       updatedAt: now,
     },
@@ -186,6 +198,21 @@ function summarizeBriefingForRoutine(
   };
 }
 
+function summarizeMemoryHealthForRoutine(health: OmpMemoryDistillHealthSummary): { summary: string; findingsCount: number } {
+  const issues = health.duplicateClusterCount + health.noiseTranscriptCount;
+  const findingsCount = health.newHighSignalSinceLastDistill + issues;
+  if (findingsCount === 0 && health.fragmentBankEntryCount === 0) {
+    return {
+      findingsCount: 0,
+      summary: `Mnemopi memory clean across ${health.totalBanks} bank(s).`,
+    };
+  }
+  return {
+    findingsCount,
+    summary: `Memory watch (${health.totalBanks} bank(s)): ${health.newHighSignalSinceLastDistill} new high-signal, ${health.duplicateClusterCount} duplicate cluster(s), ${health.noiseTranscriptCount} noisy transcript(s), ${health.fragmentBankEntryCount} fragmented tmp entry/entries.`,
+  };
+}
+
 /**
  * Execute an unattended or manual FOX Routine strictly inside Tier 1 Read-Only boundaries.
  * Zero file writes, zero command side effects, zero worker dispatch, zero quota charge on retries.
@@ -197,6 +224,7 @@ export async function executeReadOnlyRoutineScan(input: {
   manual?: boolean;
   now?: Date;
   collectBriefing?: () => Promise<FoxBriefingSnapshot>;
+  collectMemoryHealth?: () => OmpMemoryDistillHealthSummary;
 }): Promise<{
   result: FoxRoutineRunResult;
   consumedQuota: boolean;
@@ -237,12 +265,14 @@ export async function executeReadOnlyRoutineScan(input: {
 
   const maxRetries = Math.max(0, Math.min(5, Math.floor(input.attention.transientRetryCap)));
   const collect = input.collectBriefing ?? buildServerFoxBriefing;
+  const collectHealth = input.collectMemoryHealth ?? summarizeMemoryDistillationStatus;
   let lastError = "Routine read-only scan failed";
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      const snapshot = await collect();
-      const { summary, findingsCount } = summarizeBriefingForRoutine(input.routine, snapshot);
+      const { summary, findingsCount } = input.routine.template === "memory_distill_watch"
+        ? summarizeMemoryHealthForRoutine(collectHealth())
+        : summarizeBriefingForRoutine(input.routine, await collect());
       const consumedQuota = !input.manual;
       return {
         consumedQuota,

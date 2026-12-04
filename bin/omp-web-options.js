@@ -30,7 +30,7 @@ function legacyPassword(args, env) {
 }
 
 function printHelp() {
-  console.log(`Usage: ompweb [options]
+  console.log(`Usage: foxnio [options]
 
 Options:
   -p, --port <port>        Server port (default 30177, env PORT)
@@ -47,11 +47,11 @@ Commands:
                            OMP_WEB_PASSWORD_HASH
 
 Password:
-  ompweb hash-password                       # prompts, input hidden
-  echo "a-long-random-password" | ompweb hash-password
-  OMP_WEB_PASSWORD_HASH='scrypt$15$8$1$...' ompweb
+  foxnio hash-password                       # prompts, input hidden
+  echo "a-long-random-password" | foxnio hash-password
+  OMP_WEB_PASSWORD_HASH='scrypt$15$8$1$...' foxnio
 
-  ompweb never passes a plaintext password on: --password is rejected, and an
+  foxnio never passes a plaintext password on: --password is rejected, and an
   OMP_WEB_PASSWORD is hashed at startup with a warning that prints its hash
   (set alongside OMP_WEB_PASSWORD_HASH, it is rejected), because every omp
   session inherits the environment and an agent could print the password
@@ -136,8 +136,8 @@ function checkLaunchSecurity(launchOptions) {
     console.warn([
       "Warning: OMP_WEB_PASSWORD holds a plaintext password. This option has been deprecated and is marked for removal.",
       "",
-      "Every omp session inherits omp-web's environment, so an agent could print",
-      "the password into its transcript. ompweb hashed it and kept it out of the",
+      "Every omp session inherits FOXNIO's environment, so an agent could print",
+      "the password into its transcript. foxnio hashed it and kept it out of the",
       "server's environment, but agents can still read it from this launcher",
       "process, and a new hash is made on every start, which signs every browser",
       "out on each restart.",
@@ -151,28 +151,28 @@ function checkLaunchSecurity(launchOptions) {
     process.exit(1);
   } else if (launchOptions.legacyPassword !== undefined) {
     console.error([
-      "ompweb no longer accepts a plaintext password: the --password flag was removed.",
+      "foxnio no longer accepts a plaintext password: the --password flag was removed.",
       "Every omp session inherits this process's environment, so an agent could",
       "print the password into its transcript.",
       "",
       "Create a hash and use that instead:",
       "",
-      "  ompweb hash-password",
-      "  OMP_WEB_PASSWORD_HASH='scrypt$...' ompweb",
+      "  foxnio hash-password",
+      "  OMP_WEB_PASSWORD_HASH='scrypt$...' foxnio",
     ].join("\n"));
     process.exit(1);
   }
   if (passwordHash !== undefined && !isPasswordHash(passwordHash)) {
-    console.error(`OMP_WEB_PASSWORD_HASH is not a valid password hash.\n\nGenerate one with: ompweb hash-password`);
+    console.error(`OMP_WEB_PASSWORD_HASH is not a valid password hash.\n\nGenerate one with: foxnio hash-password`);
     process.exit(1);
   }
   const { hostname } = launchOptions;
   if (!isLoopbackHost(hostname)) {
     if (passwordHash === undefined) {
-      console.error(`Refusing to listen on ${hostname} without a password hash. Run: ompweb hash-password, then set OMP_WEB_PASSWORD_HASH. Or bind to 127.0.0.1.`);
+      console.error(`Refusing to listen on ${hostname} without a password hash. Run: foxnio hash-password, then set OMP_WEB_PASSWORD_HASH. Or bind to 127.0.0.1.`);
       process.exit(1);
     }
-    console.warn(`Warning: ompweb is listening on ${hostname} over HTTP. Use HTTPS or a trusted VPN to protect the password and session cookie in transit.`);
+    console.warn(`Warning: foxnio is listening on ${hostname} over HTTP. Use HTTPS or a trusted VPN to protect the password and session cookie in transit.`);
   }
   return passwordHash;
 }
@@ -182,7 +182,7 @@ function checkLaunchSecurity(launchOptions) {
 // (ERROR_SHARING_VIOLATION). The entry point and OMP_WEB_PACKAGE_DIR are absolute, so the
 // server does not need the installation as its directory.
 function serverWorkingDirectory(home = os.homedir()) {
-  if (!home) throw new Error("Cannot start ompweb: the home directory is empty, and the server must not run inside its installation.");
+  if (!home) throw new Error("Cannot start foxnio: the home directory is empty, and the server must not run inside its installation.");
   return home;
 }
 

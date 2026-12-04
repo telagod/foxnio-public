@@ -1,5 +1,6 @@
 // Starts this machine's host daemon for the web server unless one already answers its private control endpoint.
 // Pure Node: no Next or `@/` imports (instrumentation.node.ts loads it).
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isProcessAlive } from "../process-identity";
@@ -32,7 +33,7 @@ const START_TIMEOUT_MS = 30_000;
 const EXIT_SETTLE_MS = 3_000;
 const PROBE_INTERVAL_MS = 250;
 /** The server's secrets and paths stay out of the daemon, as the update worker's environment keeps them out. */
-const SERVER_ONLY: Record<string, true> = { PORT: true, NODE_ENV: true, OMP_WEB_PASSWORD: true, OMP_WEB_PASSWORD_HASH: true, OMP_WEB_TRUSTED_HEADER_SECRET: true, OMP_WEB_TRUSTED_HEADER_SHA256: true, OMP_WEB_PACKAGE_DIR: true, OMP_WEB_LAUNCHER_PID: true };
+const SERVER_ONLY: Record<string, true> = { PORT: true, NODE_ENV: true, OMP_WEB_PASSWORD: true, OMP_WEB_PASSWORD_HASH: true, OMP_WEB_TRUSTED_HEADER_SECRET: true, OMP_WEB_TRUSTED_HEADER_SHA256: true, OMP_WEB_PACKAGE_DIR: true, OMP_WEB_LAUNCHER_PID: true, OMP_WEB_DESKTOP_MANAGED: true };
 
 async function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -95,19 +96,74 @@ async function awaitHost(pid: number | undefined, described: string): Promise<Ho
   }
 }
 
+function isStaleDesktopHost(status: HostControlStatus, env: NodeJS.ProcessEnv, plan: UpgradeLaunch): boolean {
+  if (env.OMP_WEB_DESKTOP_MANAGED !== "1" || status.pid === process.pid) return false;
+  if (!status.executable || !existsSync(status.executable)) return true;
+  if (typeof Bun !== "undefined" && Bun.isStandaloneExecutable && resolve(status.executable) !== resolve(plan.command)) {
+    return true;
+  }
+  return false;
+}
+
+async function replaceStaleHost(running: HostControlStatus): Promise<boolean> {
+  const drainedHere = !running.drained;
+  if (drainedHere) {
+    try {
+      await requestHostControl("drain");
+    } catch {
+      return false;
+    }
+  }
+  try {
+    process.kill(running.pid, "SIGTERM");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH") {
+      if (drainedHere) await requestHostControl("resume").catch(() => {});
+      return false;
+    }
+  }
+  const deadline = Date.now() + 4_000;
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(running.pid) && (await probe()) === null) return true;
+    await sleep(150);
+  }
+  if ((await probe()) === null) return true;
+  if (drainedHere) await requestHostControl("resume").catch(() => {});
+  return false;
+}
+
 async function startLocalHostDaemon({ env = process.env, launch, inspectSupervisor }: LocalDaemonOptions): Promise<LocalDaemonResult> {
   if (env.NODE_ENV === "development") return { started: false, skipped: "the development server does not start the local daemon" };
   const target = localLinkUrl(env);
   if ("skip" in target) return { started: false, skipped: target.skip };
+  const targetUrl = target.url.replace(/\/+$/, "");
   // The daemon reads host.json as it starts, so the link is prepared before any probe or launch.
-  await ensureLocalHostLink({ url: target.url });
-  const running = await probe();
-  if (running) return { started: false, pid: running.pid };
+  await ensureLocalHostLink({
+    url: targetUrl,
+    promoteLoopbackPrimary: env.OMP_WEB_DESKTOP_MANAGED === "1",
+  });
+  const plan = launch ?? localHostLaunch(env);
+  let running = await probe();
+  if (running) {
+    if (isStaleDesktopHost(running, env, plan) && !updateInProgress()) {
+      if (await replaceStaleHost(running)) {
+        running = null;
+      }
+    }
+    if (running) {
+      if (!running.linkedServers?.includes(targetUrl)) {
+        await requestHostControl("reconnect").catch(() => {});
+      }
+      return { started: false, pid: running.pid };
+    }
+  }
   const busy = updateInProgress();
   if (busy) return { started: false, skipped: busy };
   const supervisor = inspectSupervisor
     ? await inspectSupervisor()
-    : await inspectInstalledHostSupervisor({ env });
+    : env.OMP_WEB_DESKTOP_MANAGED === "1"
+      ? null
+      : await inspectInstalledHostSupervisor({ env });
   const newlyBusy = updateInProgress();
   if (newlyBusy) return { started: false, skipped: newlyBusy };
   if (supervisor) {
@@ -119,7 +175,6 @@ async function startLocalHostDaemon({ env = process.env, launch, inspectSupervis
     const status = await awaitHost(undefined, supervisor.description);
     return { started: true, pid: status.pid };
   }
-  const plan = launch ?? localHostLaunch(env);
   let pid: number | undefined;
   try {
     pid = await launchDetachedUpgrade({ env: daemonEnvironment(env), ...plan });

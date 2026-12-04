@@ -71,7 +71,7 @@ test("the HOST breakdown lists every machine with its sync state", async (t) => 
   assert.deepEqual(rows, [
     "This machine",
     `laptopOffline · last synced ${new Date(syncedAt).toLocaleString()}`,
-    "buildUpdate ompweb on this host to include its usage",
+    "buildUpdate FOXNIO on this host to include its usage",
     "tabletNot synced yet",
     "nasSyncing…",
   ]);

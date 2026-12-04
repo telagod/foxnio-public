@@ -2,7 +2,7 @@
 import { sendAgentCommand } from "@/lib/agent-client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { ArrowDown, ChevronDown, ChevronUp, Paperclip, Square } from "lucide-react";
+import { ArrowDown, Bug, ChevronDown, ChevronUp, Compass, GitCompareArrows, Paperclip, Square } from "lucide-react";
 import type { AgentMessage, AssistantMessage, SessionInfo, SessionTreeNode, ToolResultMessage, UiCustomFrame } from "@/lib/types";
 import { translate, useI18n } from "@/lib/i18n";
 import { collectToolResults, isGroupAnchor, planTranscriptRows, type TranscriptRow } from "@/lib/chat-transcript-plan";
@@ -17,7 +17,7 @@ import { SubagentTranscriptDialog } from "./SubagentTranscriptDialog";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { ComposerPanels } from "./ComposerPanels";
 import { BtwHistoryDialog, type BtwPanelProps } from "./BtwPanel";
-import OmpWebLogo from "./OmpWebLogo";
+import FoxnioLogo from "./FoxnioLogo";
 import { CHAT_COLUMN_MAX_WIDTH, MINIMAP_WIDTH } from "@/lib/chat-layout";
 import { WorkspaceState } from "./AppShell-layout";
 import { useAgentSession, type AgentPhase, type NoticeItem, type SubagentInfo } from "@/hooks/useAgentSession";
@@ -133,10 +133,7 @@ function phaseLabel(phase: AgentPhase): string {
 }
 
 const CHAT_COLUMN_PADDING = 16;
-// Symmetric centering halves maxWidth reduction across both sides; compensate
-// so the right clearance (padding + half-reduction) equals the minimap width.
-const MINIMAP_CLEARANCE = 2 * (MINIMAP_WIDTH - CHAT_COLUMN_PADDING);
-const CHAT_COLUMN_MAX_WIDTH_DESKTOP = `min(${CHAT_COLUMN_MAX_WIDTH}px, calc(100% - ${MINIMAP_CLEARANCE}px))`;
+const CHAT_COLUMN_MAX_WIDTH_DESKTOP = `min(${CHAT_COLUMN_MAX_WIDTH}px, calc(100% - ${MINIMAP_WIDTH + CHAT_COLUMN_PADDING}px))`;
 // Trigger the next history page while the sentinel is still this far below
 // the top edge, so a normal upward scroll seamlessly continues into the newly
 // loaded messages. Triggering only at the very top made the load invisible:
@@ -199,7 +196,7 @@ function assistantSpeech(
 // Retain the last successful value across welcome-screen remounts, not reloads.
 let lastKnownOmpVersion: string | undefined;
 
-export function OmpRuntimeVersion() {
+export function OmpRuntimeVersion({ compact = false }: { compact?: boolean } = {}) {
   const { t } = useI18n();
   const [version, setVersion] = useState<string | null | undefined>(lastKnownOmpVersion);
   useEffect(() => {
@@ -224,9 +221,17 @@ export function OmpRuntimeVersion() {
       cancelled = true;
     };
   }, []);
+  const shownVersion = version && compact ? version.replace(/-int\..*$/, "") : version;
   return (
-    <span aria-busy={version === undefined} style={{ fontSize: 11, color: "var(--text-muted)" }}>
-      omp <span style={{ color: "var(--text)" }}>{version === undefined ? t("appShell.loading") : version ? `v${version}` : t("chatWindow.versionNotFound")}</span>
+    <span
+      aria-busy={version === undefined}
+      title={version ? `omp v${version}` : undefined}
+      style={{ fontSize: 11, color: "var(--text-muted)" }}
+    >
+      omp{" "}
+      <span style={{ color: "var(--text)" }}>
+        {version === undefined ? t("appShell.loading") : shownVersion ? `v${shownVersion}` : t("chatWindow.versionNotFound")}
+      </span>
     </span>
   );
 }
@@ -289,6 +294,31 @@ const CommittedTranscript = memo(function CommittedTranscript({
   // omp's `branch` command accepts a user entry only; see lib/chat-fork.ts.
   const forkTargets = useMemo(() => resolveForkTargets(messages, entryIds), [messages, entryIds]);
 
+  const prevSessionKeyRef = useRef<string | undefined>(sessionId);
+  const hydratedRef = useRef(messages.length > 0);
+  const initialCountRef = useRef(sessionBusy && messages.length <= 2 ? 0 : messages.length);
+  const prevSessionKey = prevSessionKeyRef.current;
+  const switchedSession =
+    (prevSessionKey !== undefined && sessionId !== undefined && prevSessionKey !== sessionId)
+    || (prevSessionKey !== undefined && sessionId === undefined);
+  if (switchedSession) {
+    hydratedRef.current = messages.length > 0;
+    initialCountRef.current = sessionBusy && messages.length <= 2 ? 0 : messages.length;
+  } else if (!hydratedRef.current && messages.length > 0) {
+    hydratedRef.current = true;
+    initialCountRef.current = sessionBusy && messages.length <= 2 ? 0 : messages.length;
+  } else if (messages.length < initialCountRef.current) {
+    initialCountRef.current = messages.length;
+  }
+  prevSessionKeyRef.current = sessionId;
+
+  const latestAssistantIdx = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "assistant") return i;
+    }
+    return -1;
+  }, [messages]);
+
   const attachVisibleRef = (idx: number, refIndex: number) => (el: HTMLDivElement | null) => {
     messageRefs.current[refIndex] = el;
   };
@@ -344,6 +374,8 @@ const CommittedTranscript = memo(function CommittedTranscript({
         expandThinkingByDefault={expandThinkingByDefault}
         hideThinking={hideThinkingBlock}
         sourceBlockIndices={options.sourceBlockIndices}
+        isFresh={idx >= initialCountRef.current}
+        isLatest={!isStreaming && idx === latestAssistantIdx}
       />
     );
     if (!isVisible || options.attachRef === false || currentRefIdx === undefined) return view;
@@ -504,7 +536,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
     handleSend, handleAbort, handleFork, handleEdit, handleModelChange, retrySession,
     handleSteer, handleFollowUp, handleAbortCompaction, handleCompact,
     heldMessages, deleteHeldMessage, retryHeldMessage,
-    removeQueuedMessage, promoteQueuedToSteer,
+    removeQueuedMessage, promoteQueuedToSteer, mergeQueuedMessages,
     handleBuiltinSlashCommand, togglePreCompactionHistory,
     handleThinkingLevelChange, handleFastModeChange, handleSlowModeChange, handleCycleModel, handleCycleThinkingLevel, handleAbortRetry, loadSlashCommands,
     handleToolPresetChange,
@@ -1127,6 +1159,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       generationSpeed={generationSpeed}
       onRemoveQueuedMessage={removeQueuedMessage}
       onPromoteQueuedToSteer={promoteQueuedToSteer}
+      onMergeQueuedMessages={mergeQueuedMessages}
       slashCommands={slashCommands}
       slashCommandsLoading={slashCommandsLoading}
       onLoadSlashCommands={loadSlashCommands}
@@ -1142,6 +1175,8 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       onMinimize={isEmptyNew ? undefined : handleMinimize}
       statusText={hasStatusHostRow ? null : composerStatusText}
       onOpenProviders={onOpenProviders}
+      leadingToolbarSlot={isEmptyNew ? newSessionWorkspace : undefined}
+      hero={isEmptyNew}
     />
   );
 
@@ -1246,34 +1281,14 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
           <div className="w-full chat-hero-inner" style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, marginInline: "auto", marginTop: "auto" }}>
             {!hideDefaultHeroIntro && (
               <>
-                <div
-                  className="mb-3 empty-chat-brand"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    rowGap: 4,
-                    gap: 12,
-                    marginLeft: 8,
-                    marginRight: 8,
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1, lineHeight: 1.4, overflow: "hidden" }}>
-                    <OmpWebLogo size={26} />
-                    <span className="omp-wordmark" style={{ fontSize: 18, color: "var(--text)", fontWeight: 600, letterSpacing: "0.02em", flexShrink: 0, whiteSpace: "nowrap", fontFamily: "var(--font-mono)" }}>omp web</span>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2, flexShrink: 0 }}>
-                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      web <span style={{ color: "var(--text)" }}>v{process.env.OMP_WEB_PUBLIC_APP_VERSION ?? "0.0.0"}</span>
-                    </span>
-                    <OmpRuntimeVersion />
+                <div className="empty-chat-brand">
+                  <div className="empty-chat-brand-mark">
+                    <FoxnioLogo size={36} />
                   </div>
                 </div>
                 <div className="empty-session-intro">
-                  <h1 className="display-serif">{t("appShell.newSessionTitle")}</h1>
-                  <p>{t("appShell.newSessionDescription")}</p>
+                  <h1>{t("appShell.newSessionTitle")}</h1>
+                  <p className="empty-session-subtitle">{t("chatWindow.heroSubtitle")}</p>
                 </div>
               </>
             )}
@@ -1282,7 +1297,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
                 {topExtension}
               </div>
             )}
-            {newSessionWorkspace}
             {!newSessionWorkspace && onOpenWorkspacePicker && (
               <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}>
                 <button
@@ -1339,7 +1353,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
         {/* Hide the Firefox scrollbar on desktop only: ChatMinimap provides the
             position indicator there, but on mobile there is no minimap and
             users need the scrollbar (Chrome's overlay scrollbar still shows). */}
-        <div ref={scrollContainerRef} data-selection-scope="chat" tabIndex={-1} role="log" aria-live={streamState.isStreaming ? "off" : "polite"} aria-busy={streamState.isStreaming || undefined} aria-relevant="additions text" aria-label={t("chatWindow.conversation")} className={`flex-1 overflow-y-auto overflow-x-hidden chat-scroll-log pt-6` + (isMobile ? "" : " scrollbar-none [&::-webkit-scrollbar]:hidden")} style={{ minHeight: 0, minWidth: 0, maxWidth: "100%" }}>
+        <div ref={scrollContainerRef} data-selection-scope="chat" tabIndex={-1} role="log" aria-live={streamState.isStreaming ? "off" : "polite"} aria-busy={streamState.isStreaming || undefined} aria-relevant="additions text" aria-label={t("chatWindow.conversation")} className={`flex-1 overflow-y-auto overflow-x-hidden chat-scroll-log pt-6` + (isMobile ? "" : " scrollbar-none [&::-webkit-scrollbar]:hidden")} style={{ minHeight: 0, minWidth: 0, maxWidth: "100%", scrollbarWidth: isMobile ? undefined : "none" }}>
           <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, minWidth: 0, maxWidth: "100%", boxSizing: "border-box" }}>
             <div style={{ maxWidth: isMobile ? CHAT_COLUMN_MAX_WIDTH : CHAT_COLUMN_MAX_WIDTH_DESKTOP, margin: "0 auto", minWidth: 0 }}>
               <ExtensionStatusBar statuses={extensionStatuses} />
@@ -1424,6 +1438,8 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               expandThinkingByDefault={expandThinkingByDefault}
               hideThinking={hideThinkingBlock}
+              agentRunning={agentRunning}
+              liveStatusText={composerStatusText}
             />
 
             {/* After the live turn, in submission order: what omp does not have yet. */}
@@ -1442,9 +1458,15 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
             title={t("chatWindow.scrollToBottom")}
             aria-label={t("chatWindow.scrollToBottom")}
             className="chat-scroll-bottom ui-focus-ring"
-            style={{ position: "absolute", right: isMobile ? 16 : 48, bottom: 16, zIndex: 35, display: "flex", alignItems: "center", justifyContent: "center", width: 36, height: 36, padding: 0, border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text-muted)", cursor: "pointer", boxShadow: "var(--shadow-pop)" }}
+            data-streaming={streamState.isStreaming || agentRunning ? "true" : undefined}
           >
-            <ArrowDown size={15} strokeWidth={1.8} aria-hidden="true" />
+            {(streamState.isStreaming || agentRunning) && (
+              <>
+                <span className="chat-scroll-bottom-dot" aria-hidden="true" />
+                <span className="chat-scroll-bottom-label">{t("chatWindow.streamingFollow")}</span>
+              </>
+            )}
+            <ArrowDown size={14} strokeWidth={1.9} aria-hidden="true" />
           </button>
         )}
         {isMobile ? null : (
@@ -1487,7 +1509,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       >
         {!isEmptyNew && (
           <div key="resident-composer-chrome">
-            {/* Minimize chevron above the composer area */}
+            {/* Ultra-low-profile minimize handle above the composer area */}
             <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px`, flexShrink: 0 }}>
               <div style={{ maxWidth: CHAT_COLUMN_MAX_WIDTH, margin: "0 auto", display: "flex", justifyContent: "center" }}>
                 <button
@@ -1495,19 +1517,10 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
                   onClick={handleMinimize}
                   title={t("chatWindow.minimizeComposer")}
                   aria-label={t("chatWindow.minimizeComposer")}
-                  style={{
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    width: 44, height: 24,
-                    background: "none", border: "none",
-                    color: "var(--text-dim)",
-                    cursor: "pointer", padding: 0,
-                    borderRadius: 4,
-                    transition: "color var(--dur-fast) var(--ease-out-warm), background var(--dur-fast) var(--ease-out-warm)",
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text-muted)"; e.currentTarget.style.background = "var(--bg-hover)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
+                  className="composer-minimize-handle ui-focus-ring"
                 >
-                  <ChevronDown size={14} strokeWidth={1.8} />
+                  <span className="composer-minimize-bar" aria-hidden="true" />
+                  <ChevronDown size={13} strokeWidth={1.8} className="composer-minimize-chevron" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -1549,7 +1562,45 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       </div>
 
       {isEmptyNew && (
-        <div key="hero-bottom-spacer" className="chat-hero-bottom-spacer" aria-hidden="true" style={{ flex: "1 1 0%", minHeight: 0 }} />
+        <div key="hero-bottom-spacer" className="chat-hero-bottom-spacer" style={{ flex: "1 1 0%", minHeight: 0 }}>
+          {!hideDefaultHeroIntro && (
+            <div className="hero-starter-chips">
+              {[
+                {
+                  key: "explore",
+                  icon: <Compass size={13} strokeWidth={1.8} aria-hidden="true" />,
+                  title: t("chatWindow.starterExploreTitle"),
+                  prompt: t("chatWindow.starterExplorePrompt"),
+                },
+                {
+                  key: "review",
+                  icon: <GitCompareArrows size={13} strokeWidth={1.8} aria-hidden="true" />,
+                  title: t("chatWindow.starterReviewTitle"),
+                  prompt: t("chatWindow.starterReviewPrompt"),
+                },
+                {
+                  key: "debug",
+                  icon: <Bug size={13} strokeWidth={1.8} aria-hidden="true" />,
+                  title: t("chatWindow.starterDebugTitle"),
+                  prompt: t("chatWindow.starterDebugPrompt"),
+                },
+              ].map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className="hero-starter-chip ui-focus-ring"
+                  onClick={() => {
+                    composerRef.current?.insertText(item.prompt);
+                    composerRef.current?.focus();
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
       </div>
     </WorkspaceFileContext.Provider>

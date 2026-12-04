@@ -114,6 +114,7 @@ export function orderProjects(
   mode: ProjectSortMode,
   sessions: SessionInfo[],
   labelOf: (project: ManagedProject) => string,
+  activeSessionIds?: ReadonlySet<string>,
 ): ManagedProject[] {
   const manual = sortManagedProjects(projects);
   if (mode === "none") return manual;
@@ -123,14 +124,23 @@ export function orderProjects(
     rest.sort((a, b) => labelOf(a).localeCompare(labelOf(b), undefined, { sensitivity: "base", numeric: true }));
   } else {
     const updated = new Map<string, number>();
+    const activeProjects = new Set<string>();
     for (const session of sessions) {
       const key = workspaceKeyOf(session);
       if (!key) continue;
       const folded = foldedHostProjectKey(session.hostId, key);
-      const time = Date.parse(session.lastMessageAt ?? session.modified);
+      if (activeSessionIds?.has(session.id)) activeProjects.add(folded);
+      const time = Date.parse(session.lastMessageAt ?? session.modified) || 0;
       if (time > (updated.get(folded) ?? 0)) updated.set(folded, time);
     }
-    rest.sort((a, b) => (updated.get(foldedHostProjectKey(b.hostId, workspaceKeyOf(b))) ?? 0) - (updated.get(foldedHostProjectKey(a.hostId, workspaceKeyOf(a))) ?? 0));
+    rest.sort((a, b) => {
+      const keyA = foldedHostProjectKey(a.hostId, workspaceKeyOf(a));
+      const keyB = foldedHostProjectKey(b.hostId, workspaceKeyOf(b));
+      const activeA = activeProjects.has(keyA) ? 1 : 0;
+      const activeB = activeProjects.has(keyB) ? 1 : 0;
+      if (activeB !== activeA) return activeB - activeA;
+      return (updated.get(keyB) ?? 0) - (updated.get(keyA) ?? 0);
+    });
   }
   return [...pinned, ...rest];
 }

@@ -3,6 +3,7 @@
 // No `next/*` or `@/` imports.
 import { createHash } from "node:crypto";
 import { comparableProjectPath } from "../comparable-path";
+import { isFoxWorkspacePath } from "../fox/workspace-path";
 import { mergeProjects, type ProjectRegistryEntry } from "../project-registry";
 import { isValidSessionId } from "../session-file-references-core";
 import type { ManagedProject, SessionInfo } from "../types";
@@ -202,9 +203,15 @@ export async function listProjectsAllHosts(): Promise<ManagedProject[]> {
         // Keep the last registry.
       }
     }
-    const discovered = (await hostSessions(id)).map((session) => session.projectRoot ?? session.cwd).filter(Boolean);
+    const rawDiscovered = (await hostSessions(id)).map((session) => session.projectRoot ?? session.cwd).filter(Boolean);
+    const registryProjects = id === LOCAL_HOST_ID
+      ? lists.projects.filter((project) => !isFoxWorkspacePath(project.path))
+      : lists.projects;
+    const discovered = id === LOCAL_HOST_ID
+      ? rawDiscovered.filter((projectPath) => !isFoxWorkspacePath(projectPath))
+      : rawDiscovered;
     // Only this machine's paths resolve here; another host's are never resolved on this machine.
-    return mergeProjects({ version: 1, projects: lists.projects }, discovered, id === LOCAL_HOST_ID ? undefined : (path) => path).map((project) => ({ ...project, hostId: id }));
+    return mergeProjects({ version: 1, projects: registryProjects }, discovered, id === LOCAL_HOST_ID ? undefined : (path) => path).map((project) => ({ ...project, hostId: id }));
   }));
   const standalone = perHost.flat().filter((project) =>
     !bindings.get(project.hostId!)?.has(comparableProjectPath(project.path)),

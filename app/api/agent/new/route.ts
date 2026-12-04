@@ -6,6 +6,8 @@ import { MAX_AGENT_COMMAND_REQUEST_BYTES } from "@/lib/image-attachments";
 import { validateAgentImages } from "@/lib/image-attachments";
 import { PoolStartError, startPooledSession } from "@/lib/hosts/pool-starts";
 import { HostOpError } from "@/lib/hosts/link-protocol";
+import { LOCAL_HOST_ID } from "@/lib/hosts/registry";
+import { isFoxWorkspacePath, syncFoxWorkspaceContext } from "@/lib/fox/workspace";
 import { isRecord } from "@/lib/type-guards";
 
 function newSessionErrorResponse(error: unknown) {
@@ -86,6 +88,9 @@ export async function POST(req: Request) {
     }
     const target = resolveHostOrError(hostId);
     if ("response" in target) return target.response;
+    if (target.host.id === LOCAL_HOST_ID && isFoxWorkspacePath(requestedCwd)) {
+      await syncFoxWorkspaceContext();
+    }
     const started = await startNewRpcSession(target.host, requestedCwd, toolNames, advisor === true, preparing);
     if (!started.ok) return opErrorResponse(started);
     const { session, realSessionId } = started.value;

@@ -1,12 +1,11 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useDeferredValue, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useDeferredValue, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { DirectoryPicker } from "./DirectoryPicker";
-import { ProjectLaunchConfigDialog } from "./ProjectLaunchConfigDialog";
-import { ProviderUsageBar } from "./ProviderUsageBar";
+import { WorkspaceRenameDialog } from "./WorkspaceRenameDialog";
 import { Tooltip } from "./ui/primitives";
 import { toast } from "./ui/toast";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
@@ -18,7 +17,7 @@ import { comparableProjectPath } from "@/lib/comparable-path";
 import { initialSessionMatches } from "@/lib/initial-navigation";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
-import { Archive, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, Filter, Loader2, PanelLeftClose, Plus, RefreshCw, RotateCcw, Search, Settings2, SlidersHorizontal, SquarePen, X } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, FolderPlus, ListFilter, Loader2, PanelLeftClose, RefreshCw, RotateCcw, Search, Settings2, X } from "lucide-react";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 import { acquireLiveSessionsOwner, publishLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { openEventStream } from "@/lib/event-stream";
@@ -43,6 +42,7 @@ import {
   loadProjectSortMode,
   loadUnreadSessionIds,
   normalizeProjectKey,
+  pickInitialLocalProject,
   projectLabel,
   saveExpandedProjects,
   saveProjectSortMode,
@@ -107,7 +107,7 @@ interface Props {
   selectedHostId?: string | null;
   selectedLogicalProjectKey?: string | null;
   onCwdChange?: (cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject) => void;
-  onWorkspaceOptionsChange?: (projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string) => void;
+  onWorkspaceOptionsChange?: (projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string, ready?: boolean) => void;
   /** The active Git workspace's worktrees and actions (null when the active
    *  workspace is not a Git top-level repo); rendered by the file panel. */
   onWorktreeContextChange?: (ctx: WorktreeContext | null) => void;
@@ -158,6 +158,10 @@ interface Props {
   foxPresence?: ReactNode;
   /** Phase 5A: Living Fox Dot rail button + HoverCard snapshot. */
   foxRail?: SessionSidebarRailFoxConfig;
+  /** Desktop unified topbar: chrome utilities move to top/bottom edges so sidebar stays clean. */
+  unifiedTopBar?: boolean;
+  /** Called after a local workspace directory is renamed on disk so AppShell can update active session/tab paths. */
+  onProjectRenamed?: (oldPath: string, newPath: string, project: ManagedProject) => void;
 }
 
 
@@ -182,12 +186,26 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, usageVisible = true, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch, activeBlankProjectKey = null, onFocusBlankSession, foxPresence, foxRail }: Props) {
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch, activeBlankProjectKey = null, onFocusBlankSession, foxPresence, foxRail, unifiedTopBar = false, onProjectRenamed }: Props) {
 
 
   const { t, locale } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [localSyncPending, setLocalSyncPending] = useState(false);
+  const [localSyncEpoch, setLocalSyncEpoch] = useState(0);
+  const [provisioningDefaultWorkspace, setProvisioningDefaultWorkspace] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const pendingLocalSyncRef = useRef<{ sessions: boolean; projects: boolean } | null>(null);
+  const defaultWorkspaceProvisionedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
   // Host of selectedCwd: the same path can be a workspace on several hosts.
@@ -226,7 +244,20 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Managed + session-discovered projects (server-merged, hidden excluded).
   const [projects, setProjects] = useState<ManagedProject[]>([]);
   const selectedPoolProject = projects.find((project) => project.poolId && projectIdentity(project) === selectedPoolKey);
-  const [draggedProject, setDraggedProject] = useState<ManagedProject | null>(null);
+  const [dragState, setDragState] = useState<{
+    sourceKey: string;
+    groupKey: string;
+    targetKey: string | null;
+    position: "before" | "after" | null;
+  } | null>(null);
+  const [optimisticGroupOrder, setOptimisticGroupOrder] = useState<Record<string, string[]>>({});
+  const suppressDragClickRef = useRef(false);
+  const suppressDragClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+    if (suppressDragClickTimerRef.current) clearTimeout(suppressDragClickTimerRef.current);
+  }, []);
   const [projectsError, setProjectsError] = useState<string | null>(null);
   // Add-project picker state.
   const [addProjectBusy, setAddProjectBusy] = useState(false);
@@ -235,7 +266,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const [expandedProjects, setExpandedProjects] = useState<Set<string> | null>(() => loadExpandedProjects());
   // Project currently being removed (hide) — serializes remove requests.
   const [removeProjectKey, setRemoveProjectKey] = useState<string | null>(null);
-  const [launchConfigProject, setLaunchConfigProject] = useState<ManagedProject | null>(null);
+  const [renameProject, setRenameProject] = useState<ManagedProject | null>(null);
   // Worktree/branch/Git state is scoped per repository. It is cached in a
   // map keyed by the normalized repository root so switching workspaces never
   // leaks one project's branch/worktree data into another's UI (each project
@@ -290,8 +321,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   const [runningOnly, setRunningOnly] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   // Workspace sort (per browser). Pins apply only while a sort is active.
-  // The sidebar is server-rendered: start at "none" and read storage after mount.
-  const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("none");
+  // The sidebar is server-rendered: start at "updated" and read storage after mount.
+  const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("updated");
   useEffect(() => setProjectSortMode(loadProjectSortMode()), []);
 
   // DSH Phase 1C state: 150ms no-reflow collapse choreography & 2s quiet scrollbar
@@ -305,7 +336,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     return () => window.clearTimeout(timer);
   }, [collapsed]);
   const wide = !collapsed || !collapseSettled;
-  const lastWideWidthRef = useRef(columnWidth && columnWidth > 56 ? columnWidth : 280);
+  const lastWideWidthRef = useRef(columnWidth && columnWidth > 56 ? columnWidth : 216);
   if (!collapsed && columnWidth && columnWidth > 56) lastWideWidthRef.current = columnWidth;
   const everWideRef = useRef(!collapsed);
   if (!collapsed) everWideRef.current = true;
@@ -478,6 +509,17 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     } finally {
       clearTimeout(timeout);
       initialLoadedRef.current = true;
+      if (sessionsAbortRef.current === controller) {
+        if (pendingLocalSyncRef.current) {
+          pendingLocalSyncRef.current.sessions = false;
+          if (!pendingLocalSyncRef.current.projects) {
+            pendingLocalSyncRef.current = null;
+            setLocalSyncPending(false);
+            setLocalSyncEpoch((n) => n + 1);
+          }
+        }
+        setSessionsLoaded(true);
+      }
       if (showLoading) setLoading(false);
     }
   }, [t]);
@@ -504,6 +546,18 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     } catch (e) {
       if (seq !== projectsLoadSeqRef.current) return;
       setProjectsError(t("projects.loadFailed", { detail: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      if (seq === projectsLoadSeqRef.current) {
+        if (pendingLocalSyncRef.current) {
+          pendingLocalSyncRef.current.projects = false;
+          if (!pendingLocalSyncRef.current.sessions) {
+            pendingLocalSyncRef.current = null;
+            setLocalSyncPending(false);
+            setLocalSyncEpoch((n) => n + 1);
+          }
+        }
+        setProjectsLoaded(true);
+      }
     }
   }, [t]);
 
@@ -566,12 +620,23 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // up, and nothing else tells the list so: refetch both when a host comes online.
   const prevHostsRef = useRef<typeof hosts>(null);
   useEffect(() => {
-    if (hosts && hostsCameOnline(prevHostsRef.current, hosts)) {
+    if (!hosts) return;
+    const prevHosts = prevHostsRef.current;
+    const prevLocalUp = prevHosts?.some((host) => host.id === LOCAL_HOST_ID && isLinkUp(host.status)) ?? false;
+    const nowLocalUp = hosts.some((host) => host.id === LOCAL_HOST_ID && isLinkUp(host.status));
+    const localBecameOnline = Boolean(prevHosts) && !prevLocalUp && nowLocalUp;
+
+    if (localBecameOnline) {
+      pendingLocalSyncRef.current = { sessions: true, projects: true };
+      setLocalSyncPending(true);
+      void loadSessions(false);
+      void loadProjects();
+    } else if (hostsCameOnline(prevHosts, hosts)) {
       scheduleRefresh();
       void loadProjects();
     }
-    if (hosts) prevHostsRef.current = hosts;
-  }, [hosts, loadProjects, scheduleRefresh]);
+    prevHostsRef.current = hosts;
+  }, [hosts, loadProjects, loadSessions, scheduleRefresh]);
 
   // A join or leave changes which projects the server lists and which project its sessions belong to (it tags them
   // with the bindings when they are fetched), not only their grouping. Frames repeat unchanged pools, and the first
@@ -1028,8 +1093,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Only "Last updated" reads sessions; other modes must not re-sort on every session refresh.
   const orderingSessions = projectSortMode === "updated" ? visibleSessions : NO_SESSIONS;
   const sortedProjectsBase = useMemo(
-    () => orderProjects(visibleProjects, projectSortMode, orderingSessions, (project) => project.alias ?? project.name ?? projectLabel(project.path)),
-    [visibleProjects, projectSortMode, orderingSessions],
+    () => orderProjects(visibleProjects, projectSortMode, orderingSessions, (project) => project.alias ?? project.name ?? projectLabel(project.path), runningSessionIds),
+    [visibleProjects, projectSortMode, orderingSessions, runningSessionIds],
   );
   const orderingKey = useMemo(
     () => [projectSortMode, ...projects.map((p) => `${projectIdentity(p)}\t${p.sortOrder ?? ""}\t${p.pinOrder ?? ""}`)].join("\n"),
@@ -1055,8 +1120,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [hasPendingNewSession, orderingKey, sortedProjectsBase]);
   useEffect(() => {
-    onWorkspaceOptionsChange?.(sortedProjects, selectedProject, selectedCwd, selectedHostId);
-  }, [onWorkspaceOptionsChange, sortedProjects, selectedProject, selectedCwd, selectedHostId]);
+    const ready = sessionsLoaded && projectsLoaded && !localSyncPending && !provisioningDefaultWorkspace && !pendingLocalSyncRef.current;
+    onWorkspaceOptionsChange?.(sortedProjects, selectedProject, selectedCwd, selectedHostId, ready);
+  }, [onWorkspaceOptionsChange, sortedProjects, selectedProject, selectedCwd, selectedHostId, sessionsLoaded, projectsLoaded, localSyncPending, localSyncEpoch, provisioningDefaultWorkspace]);
   const sessionsByProject = useMemo(
     () => groupSessionsByProject(sortedProjects, visibleSessions),
     [sortedProjects, visibleSessions],
@@ -1221,12 +1287,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     if (smartAutoExpandedRef.current || expandedProjects !== null || visibleProjectEntries.length === 0) return;
     smartAutoExpandedRef.current = true;
     const autoKeys = new Set<string>();
+    let recentExpanded = 0;
     for (const { project, sessions } of visibleProjectEntries) {
       const pKey = foldedHostProjectKey(project.hostId, workspaceKeyOf(project));
       const containsSelected = selectedProject !== null
         && (project.poolId ? selectedProject === projectIdentity(project) : !selectedPoolKey && selectedHostId === hostOf(project) && comparableProjectPath(selectedProject) === comparableProjectPath(project.path));
       const containsActive = sessions.some((s) => activeWatermarkIds.has(s.id) || s.id === selectedSessionId);
-      if (containsSelected || containsActive) autoKeys.add(pKey);
+      const isTopRecent = sessions.length > 0 && recentExpanded < 5;
+      if (isTopRecent) recentExpanded += 1;
+      if (containsSelected || containsActive || isTopRecent) autoKeys.add(pKey);
     }
     if (autoKeys.size > 0) setExpandedProjects(autoKeys);
   }, [expandedProjects, visibleProjectEntries, selectedProject, selectedPoolKey, selectedHostId, activeWatermarkIds, selectedSessionId]);
@@ -1363,7 +1432,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     // already activated a project by hand.
     if ((selectedCwd !== null || selectedPoolKey !== null) && !provisionalSelectionRef.current) return;
     // Only this machine's projects: a remote host may be offline.
-    const top = sortedProjects.find((project) => project.poolId || hostOf(project) === LOCAL_HOST_ID);
+    const top = pickInitialLocalProject(sortedProjects, allSessions);
     if (!top) return;
     setSelectedPoolKey(top.poolId ? projectIdentity(top) : null);
     setSelectedCwd(top.poolId ? null : top.path);
@@ -1371,6 +1440,43 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     expandProject(workspaceKeyOf(top), projectTargetId(top));
     provisionalSelectionRef.current = allSessions.length === 0;
   }, [allSessions, selectedCwd, selectedPoolKey, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, sortedProjects, expandProject, loadSessions]);
+
+  // First-run default workspace: when no workspaces or OMP sessions exist on a linked
+  // local host, auto-create and select a persistent ~/foxnio-workspace directory.
+  useEffect(() => {
+    if (skipInitialProjectSelection) return;
+    if (localSyncPending || pendingLocalSyncRef.current) return;
+    if (!sessionsLoaded || !projectsLoaded) return;
+    if (error || projectsError) return;
+    if (sortedProjects.length > 0 || allSessions.length > 0) return;
+    if (selectedCwd !== null || selectedPoolKey !== null) return;
+    if (!hosts || !hosts.some((host) => host.id === LOCAL_HOST_ID && isLinkUp(host.status))) return;
+    if (defaultWorkspaceProvisionedRef.current) return;
+
+    defaultWorkspaceProvisionedRef.current = true;
+    setProvisioningDefaultWorkspace(true);
+    void (async () => {
+      try {
+        const res = await fetch("/api/default-cwd?register=1", { method: "POST" });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({})) as { cwd?: string; project?: ManagedProject };
+        if (!mountedRef.current || !data.cwd) return;
+        if (data.project) {
+          const createdProject = data.project;
+          setProjects((prev) => (prev.length === 0 ? [createdProject] : prev));
+        }
+        setSelectedPoolKey(null);
+        setSelectedCwd(data.cwd);
+        setSelectedHostId(LOCAL_HOST_ID);
+        expandProject(data.cwd, LOCAL_HOST_ID);
+        void loadProjects();
+      } catch {
+        // Best-effort: fallback to manual workspace picker on failure.
+      } finally {
+        if (mountedRef.current) setProvisioningDefaultWorkspace(false);
+      }
+    })();
+  }, [skipInitialProjectSelection, localSyncPending, localSyncEpoch, sessionsLoaded, projectsLoaded, error, projectsError, sortedProjects.length, allSessions.length, selectedCwd, selectedPoolKey, hosts, expandProject, loadProjects]);
 
   // Default expansion: when the user has never stored an expansion choice,
   // expand only the active project.
@@ -1487,20 +1593,202 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [hostUnavailableReason, loadProjects, pinsActive, t]);
 
-  const handleProjectDrop = useCallback(async (target: ManagedProject) => {
-    const source = draggedProject;
-    setDraggedProject(null);
-    // Order is per host: a drop onto another host's project means nothing.
-    if (!source || projectTargetId(source, pools) !== projectTargetId(target, pools)) return;
-    const next = [...reorderableProjects(projectTargetId(target, pools))];
-    const from = next.findIndex((project) => projectIdentity(project) === projectIdentity(source));
-    const to = next.findIndex((project) => projectIdentity(project) === projectIdentity(target));
-    if (from < 0 || to < 0 || from === to) return;
-    const [moved] = next.splice(from, 1);
-    if (!moved) return;
-    next.splice(to, 0, moved);
-    await persistProjectOrder(next);
-  }, [draggedProject, pools, reorderableProjects, persistProjectOrder]);
+  const handleToggleAdvisor = useCallback(async (project: ManagedProject) => {
+    const nextAdvisor = !project.launchConfig?.advisor;
+    const existing = project.launchConfig;
+    const nextConfig: ProjectLaunchConfig | null = (existing?.profile || nextAdvisor || (existing?.extraArgs?.length ?? 0) > 0)
+      ? {
+        ...(existing?.profile ? { profile: existing.profile } : {}),
+        ...(nextAdvisor ? { advisor: true } : {}),
+        ...(existing?.extraArgs?.length ? { extraArgs: existing.extraArgs } : {}),
+      }
+      : null;
+    try {
+      await handleUpdateProjectPresentation(project, { launchConfig: nextConfig });
+      const label = project.alias ?? project.name ?? projectLabel(project.path);
+      toast.info(t(nextAdvisor ? "projects.advisorEnabledToast" : "projects.advisorDisabledToast", { name: label }));
+    } catch {
+      // handleUpdateProjectPresentation already reported the failure via toast.
+    }
+  }, [handleUpdateProjectPresentation, t]);
+
+  const handleRenameProjectDirectory = useCallback(async (project: ManagedProject, newName: string) => {
+    const response = await fetch("/api/projects/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cwd: project.path, newName, hostId: remoteHostId(project.hostId) }),
+    });
+    const body = await response.json().catch(() => ({})) as { project?: ManagedProject; oldPath?: string; newPath?: string; error?: string; code?: string };
+    if (!response.ok || body.error || !body.newPath || !body.project) {
+      throw new Error(body.error || body.code ? formatApiError({ ...body, error: body.error ?? `HTTP ${response.status}` }) : t("projects.updateFailed"));
+    }
+    const oldPath = body.oldPath ?? project.path;
+    const newPath = body.newPath;
+    const oldExpandedKey = foldedHostProjectKey(project.hostId, oldPath);
+    const newExpandedKey = foldedHostProjectKey(project.hostId, newPath);
+    setExpandedProjects((prev) => {
+      if (!prev || !prev.has(oldExpandedKey)) return prev;
+      const next = new Set(prev);
+      next.delete(oldExpandedKey);
+      next.add(newExpandedKey);
+      return next;
+    });
+    if (selectedCwd && comparableProjectPath(selectedCwd) === comparableProjectPath(oldPath)) {
+      setSelectedCwd(newPath);
+    }
+    onProjectRenamed?.(oldPath, newPath, body.project);
+    await Promise.all([loadProjects(), loadSessions(false)]);
+    toast.info(t("projects.renameSuccess", { name: projectLabel(newPath) }));
+  }, [loadProjects, loadSessions, onProjectRenamed, selectedCwd, t]);
+
+  const handlePointerDragStart = useCallback((project: ManagedProject, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(".sidebar-project-actions, .sidebar-project-toggle, input, textarea, [role='menu']")) return;
+    dragCleanupRef.current?.();
+
+    const sourceKey = projectIdentity(project);
+    const groupKey = projectTargetId(project, pools);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let activated = false;
+    let latestTarget: { targetKey: string | null; position: "before" | "after" | null } = { targetKey: null, position: null };
+
+    const activateDrag = () => {
+      if (activated) return;
+      activated = true;
+      document.body.style.cursor = "grabbing";
+      document.body.style.userSelect = "none";
+      setDragState({ sourceKey, groupKey, targetKey: null, position: null });
+    };
+
+    const holdTimer = setTimeout(activateDrag, 180);
+
+    const updateDropTarget = (clientY: number) => {
+      const elements = [...(columnRef.current?.querySelectorAll<HTMLElement>("[data-project-drag-key][data-project-reorderable='true']") ?? [])]
+        .filter((el) => el.getAttribute("data-project-group") === groupKey);
+      const rows = elements
+        .map((el) => ({ key: el.getAttribute("data-project-drag-key") ?? "", rect: el.getBoundingClientRect() }))
+        .filter((item) => item.key.length > 0);
+
+      let nextTarget: { targetKey: string | null; position: "before" | "after" | null } = { targetKey: null, position: null };
+      if (rows.length > 0) {
+        let chosen = rows[0]!;
+        let pos: "before" | "after" = "before";
+        if (clientY < rows[0]!.rect.top) {
+          chosen = rows[0]!;
+          pos = "before";
+        } else if (clientY > rows[rows.length - 1]!.rect.bottom) {
+          chosen = rows[rows.length - 1]!;
+          pos = "after";
+        } else {
+          const hit = rows.find((item) => clientY >= item.rect.top && clientY <= item.rect.bottom);
+          if (hit) {
+            chosen = hit;
+          } else {
+            let bestDist = Number.POSITIVE_INFINITY;
+            for (const item of rows) {
+              const dist = Math.abs(clientY - (item.rect.top + item.rect.height / 2));
+              if (dist < bestDist) {
+                bestDist = dist;
+                chosen = item;
+              }
+            }
+          }
+          pos = clientY < chosen.rect.top + chosen.rect.height / 2 ? "before" : "after";
+        }
+        const keys = rows.map((item) => item.key);
+        const fromIdx = keys.indexOf(sourceKey);
+        const toIdx = keys.indexOf(chosen.key);
+        const adjusted = fromIdx >= 0 && toIdx > fromIdx ? toIdx - 1 : toIdx;
+        const insertAt = pos === "after" ? adjusted + 1 : adjusted;
+        if (chosen.key !== sourceKey && (fromIdx < 0 || insertAt !== fromIdx)) {
+          nextTarget = { targetKey: chosen.key, position: pos };
+        }
+      }
+
+      if (nextTarget.targetKey !== latestTarget.targetKey || nextTarget.position !== latestTarget.position) {
+        latestTarget = nextTarget;
+        setDragState({ sourceKey, groupKey, targetKey: nextTarget.targetKey, position: nextTarget.position });
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (!activated) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 6) {
+          clearTimeout(holdTimer);
+          activateDrag();
+        } else {
+          return;
+        }
+      }
+      updateDropTarget(ev.clientY);
+    };
+
+    const cleanup = () => {
+      clearTimeout(holdTimer);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      dragCleanupRef.current = null;
+      setDragState(null);
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cleanup();
+      }
+    };
+
+    const onPointerUp = () => {
+      const wasActivated = activated;
+      const dropTarget = latestTarget;
+      cleanup();
+      if (!wasActivated) return;
+
+      suppressDragClickRef.current = true;
+      if (suppressDragClickTimerRef.current) clearTimeout(suppressDragClickTimerRef.current);
+      suppressDragClickTimerRef.current = setTimeout(() => {
+        suppressDragClickRef.current = false;
+      }, 0);
+
+      if (!dropTarget.targetKey || !dropTarget.position) return;
+      const next = [...reorderableProjects(groupKey)];
+      const from = next.findIndex((candidate) => projectIdentity(candidate) === sourceKey);
+      const toRaw = next.findIndex((candidate) => projectIdentity(candidate) === dropTarget.targetKey);
+      if (from < 0 || toRaw < 0) return;
+      const [moved] = next.splice(from, 1);
+      if (!moved) return;
+      const adjustedTarget = toRaw > from ? toRaw - 1 : toRaw;
+      const insertAt = dropTarget.position === "after" ? adjustedTarget + 1 : adjustedTarget;
+      if (insertAt === from) return;
+      next.splice(insertAt, 0, moved);
+      const orderedKeys = next.map(projectIdentity);
+      setOptimisticGroupOrder((prev) => ({ ...prev, [groupKey]: orderedKeys }));
+      void persistProjectOrder(next).finally(() => {
+        setOptimisticGroupOrder((prev) => {
+          const copy = { ...prev };
+          delete copy[groupKey];
+          return copy;
+        });
+      });
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+    dragCleanupRef.current = cleanup;
+  }, [pools, reorderableProjects, persistProjectOrder]);
 
   /** Keyboard-accessible reorder: move one project up/down the list. */
   const handleMoveProject = useCallback(async (project: ManagedProject, delta: -1 | 1) => {
@@ -1675,16 +1963,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     if (!hostUnavailableReason(hostOf(s))) onOpenSearchMatch?.(target);
   }, [handleSelectSessionFromList, onOpenSearchMatch, hostUnavailableReason]);
 
-  const handleNewSession = useCallback(() => {
-    if ((!selectedCwd && !selectedPoolProject) || (!selectedPoolProject && hostUnavailableReason(selectedHostId))) return;
-    // Generate a temporary UUID client-side — no backend call needed.
-    // Pi will be spawned lazily when the user sends the first message.
-    const tempId = typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-    onNewSession?.(tempId, selectedPoolProject ? null : selectedCwd, selectedPoolProject ? undefined : selectedHostId, selectedPoolProject);
-  }, [selectedCwd, selectedHostId, selectedPoolProject, onNewSession, hostUnavailableReason]);
-
   const handleNewSessionForProject = useCallback((project: ManagedProject) => {
     if (!project.poolId && hostUnavailableReason(hostOf(project))) return;
     activateProject(project);
@@ -1693,8 +1971,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, project.poolId ? null : project.path, project.poolId ? undefined : projectTargetId(project), project.poolId ? project : undefined);
   }, [activateProject, hostUnavailableReason, onNewSession]);
-  const newSessionBlockedReason = selectedPoolProject ? null : hostUnavailableReason(selectedHostId);
-  const newSessionEnabled = Boolean(selectedCwd || selectedPoolProject) && newSessionBlockedReason === null;
 
   const [importing, setImporting] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -1884,14 +2160,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           onSelect={(path, launchConfig) => void commitAddProject(path, launchConfig)}
         />
       )}
-      {launchConfigProject && (
-        <ProjectLaunchConfigDialog
-          projectPath={launchConfigProject.poolId ? launchConfigProject.name ?? launchConfigProject.origin ?? "" : launchConfigProject.path}
-          initialConfig={launchConfigProject.launchConfig}
-          onClose={() => setLaunchConfigProject(null)}
-          onSave={async (launchConfig) => {
-            await handleUpdateProjectPresentation(launchConfigProject, { launchConfig });
-            toast.info(t("sessionSidebar.launchConfigSaved"));
+      {renameProject && (
+        <WorkspaceRenameDialog
+          project={renameProject}
+          onClose={() => setRenameProject(null)}
+          onRenameAlias={async (alias) => {
+            await handleUpdateProjectPresentation(renameProject, { alias });
+          }}
+          onRenameDirectory={async (newName) => {
+            await handleRenameProjectDirectory(renameProject, newName);
           }}
         />
       )}
@@ -1899,7 +2176,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         <SessionSidebarRail
           railIn={everWideRef.current}
           onExpandSidebar={() => onToggleSidebar?.()}
-          onNewSession={newSessionEnabled ? handleNewSession : undefined}
           onExpandAndSearch={() => {
             if (onExpandAndSearch) onExpandAndSearch();
             else {
@@ -1917,157 +2193,120 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           settingsOpen={settingsOpen}
           updateAvailable={updateAvailable}
           foxRail={foxRail}
+          hideTopToggle={unifiedTopBar}
         />
       ) : (
       <>
-      {/* Header: branding + quiet utilities + New Session */}
-      <div
-        className="sidebar-wide-header"
-        style={{
-          padding: "10px 10px 8px",
-          flexShrink: 0,
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".jsonl,.json,application/json,application/jsonl"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          void handleImportSession(file);
         }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                title={t("appShell.hideSidebar")}
-                aria-label={t("appShell.hideSidebar")}
-                className="shell-toolbar-btn ui-focus-ring"
-              >
-                <X size={16} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            )}
-            <OmpWebTitle />
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-            {navigation && (
-              <span className="sidebar-nav-buttons">
-                <Tooltip content={`${t("sessionSidebar.navigateBack")} (${navigation.backShortcut})`} side="bottom">
-                  <SidebarIconButton
-                    label={t("sessionSidebar.navigateBack")}
-                    onClick={navigation.onBack}
-                    disabled={!navigation.canBack}
-                  >
-                    <ArrowLeft size={15} strokeWidth={1.9} aria-hidden="true" />
-                  </SidebarIconButton>
-                </Tooltip>
-                <Tooltip content={`${t("sessionSidebar.navigateForward")} (${navigation.forwardShortcut})`} side="bottom">
-                  <SidebarIconButton
-                    label={t("sessionSidebar.navigateForward")}
-                    onClick={navigation.onForward}
-                    disabled={!navigation.canForward}
-                  >
-                    <ArrowRight size={15} strokeWidth={1.9} aria-hidden="true" />
-                  </SidebarIconButton>
-                </Tooltip>
-              </span>
-            )}
-            {onOpenArchive && (
-              <Tooltip content={t("sessionSidebar.archiveBrowserTitle")} side="bottom">
-                <SidebarIconButton
-                  label={t("sessionSidebar.archiveBrowser")}
-                  onClick={onOpenArchive}
-                >
-                  <Archive size={14} strokeWidth={1.9} aria-hidden="true" />
-                </SidebarIconButton>
-              </Tooltip>
-            )}
-            <Tooltip content={t("sessionSidebar.importTitle")} side="bottom">
-              <SidebarIconButton
-                label={t("sessionSidebar.import")}
-                onClick={() => importInputRef.current?.click()}
-                disabled={importing}
-              >
-                <FileUp size={14} strokeWidth={1.9} aria-hidden="true" />
-              </SidebarIconButton>
-            </Tooltip>
-            <Tooltip content={t("sessionSidebar.refresh")} side="bottom">
-              <SidebarIconButton
-                label={t("sessionSidebar.refresh")}
-                active={sessionRefreshDone}
-                onClick={() => {
-                  loadSessions(false);
-                  void loadProjects();
-                }}
-              >
-                {sessionRefreshDone ? (
-                  <Check size={14} strokeWidth={2.2} aria-hidden="true" />
-                ) : (
-                  <RefreshCw size={14} strokeWidth={1.9} aria-hidden="true" />
-                )}
-              </SidebarIconButton>
-            </Tooltip>
-            {!onClose && onToggleSidebar && (
-              <Tooltip content={t("sessionSidebar.collapseSidebar")} side="bottom">
-                <SidebarIconButton
-                  label={t("sessionSidebar.collapseSidebar")}
-                  onClick={onToggleSidebar}
-                >
-                  <PanelLeftClose size={15} strokeWidth={1.9} aria-hidden="true" />
-                </SidebarIconButton>
-              </Tooltip>
-            )}
-          </div>
-        </div>
-        <input
-          ref={importInputRef}
-          type="file"
-          accept=".jsonl,.json,application/json,application/jsonl"
-          style={{ display: "none" }}
-          onChange={(e) => {
-            const file = e.target.files?.[0] ?? null;
-            e.target.value = "";
-            void handleImportSession(file);
-          }}
-        />
-        <button
-          onClick={handleNewSession}
-          disabled={!selectedCwd && !selectedPoolProject}
-          aria-disabled={newSessionEnabled ? undefined : true}
-          aria-describedby={newSessionBlockedReason ? "sidebar-new-session-reason" : undefined}
-          className="sidebar-new-session"
-          title={newSessionBlockedReason ?? (selectedPoolProject ? t("sessionSidebar.newSessionIn", { cwd: selectedPoolProject.alias ?? selectedPoolProject.name ?? selectedPoolProject.origin ?? "" }) : selectedCwd ? t("sessionSidebar.newSessionIn", { cwd: selectedCwd }) : t("sessionSidebar.selectProjectFirst"))}
+      />
+      {/* Header: branding + quiet utilities (omitted when unified desktop topbar hosts them) */}
+      {!unifiedTopBar && (
+        <div
+          className="sidebar-wide-header"
           style={{
-            width: "100%",
-            height: 38,
-            boxSizing: "border-box",
+            padding: "8px 8px 6px",
+            flexShrink: 0,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 7,
-            background: "var(--bg-hover)",
-            border: "1px solid var(--border)",
-            borderRadius: 12,
-            color: newSessionEnabled ? "var(--text)" : "var(--text-dim)",
-            cursor: newSessionEnabled ? "pointer" : "not-allowed",
-            fontSize: 13,
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            opacity: newSessionEnabled ? 1 : 0.65,
-            transition: SIDEBAR_BUTTON_TRANSITION,
-          }}
-          onMouseEnter={(e) => {
-            if (!newSessionEnabled) return;
-            e.currentTarget.style.background = "var(--bg-selected)";
-            e.currentTarget.style.borderColor = "color-mix(in srgb, var(--accent) 30%, transparent)";
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.background = "var(--bg-hover)";
-            e.currentTarget.style.borderColor = "var(--border)";
+            flexDirection: "column",
+            gap: 6,
           }}
         >
-          <SquarePen size={14} strokeWidth={2} style={{ color: "var(--accent)", flexShrink: 0 }} aria-hidden="true" />
-          <span>{t("sessionSidebar.new")}</span>
-          {newSessionBlockedReason && <span id="sidebar-new-session-reason" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0, 0, 0, 0)", whiteSpace: "nowrap" }}>{newSessionBlockedReason}</span>}
-        </button>
-      </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  title={t("appShell.hideSidebar")}
+                  aria-label={t("appShell.hideSidebar")}
+                  className="shell-toolbar-btn ui-focus-ring"
+                >
+                  <X size={16} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+              )}
+              <OmpWebTitle />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+              {navigation && (
+                <span className="sidebar-nav-buttons">
+                  <Tooltip content={`${t("sessionSidebar.navigateBack")} (${navigation.backShortcut})`} side="bottom">
+                    <SidebarIconButton
+                      label={t("sessionSidebar.navigateBack")}
+                      onClick={navigation.onBack}
+                      disabled={!navigation.canBack}
+                    >
+                      <ArrowLeft size={15} strokeWidth={1.9} aria-hidden="true" />
+                    </SidebarIconButton>
+                  </Tooltip>
+                  <Tooltip content={`${t("sessionSidebar.navigateForward")} (${navigation.forwardShortcut})`} side="bottom">
+                    <SidebarIconButton
+                      label={t("sessionSidebar.navigateForward")}
+                      onClick={navigation.onForward}
+                      disabled={!navigation.canForward}
+                    >
+                      <ArrowRight size={15} strokeWidth={1.9} aria-hidden="true" />
+                    </SidebarIconButton>
+                  </Tooltip>
+                </span>
+              )}
+              {onOpenArchive && (
+                <Tooltip content={t("sessionSidebar.archiveBrowserTitle")} side="bottom">
+                  <SidebarIconButton
+                    label={t("sessionSidebar.archiveBrowser")}
+                    onClick={onOpenArchive}
+                  >
+                    <Archive size={14} strokeWidth={1.9} aria-hidden="true" />
+                  </SidebarIconButton>
+                </Tooltip>
+              )}
+              <Tooltip content={t("sessionSidebar.importTitle")} side="bottom">
+                <SidebarIconButton
+                  label={t("sessionSidebar.import")}
+                  onClick={() => importInputRef.current?.click()}
+                  disabled={importing}
+                >
+                  <FileUp size={14} strokeWidth={1.9} aria-hidden="true" />
+                </SidebarIconButton>
+              </Tooltip>
+              <Tooltip content={t("sessionSidebar.refresh")} side="bottom">
+                <SidebarIconButton
+                  label={t("sessionSidebar.refresh")}
+                  active={sessionRefreshDone}
+                  onClick={() => {
+                    loadSessions(false);
+                    void loadProjects();
+                  }}
+                >
+                  {sessionRefreshDone ? (
+                    <Check size={14} strokeWidth={2.2} aria-hidden="true" />
+                  ) : (
+                    <RefreshCw size={14} strokeWidth={1.9} aria-hidden="true" />
+                  )}
+                </SidebarIconButton>
+              </Tooltip>
+              {!onClose && onToggleSidebar && (
+                <Tooltip content={t("sessionSidebar.collapseSidebar")} side="bottom">
+                  <SidebarIconButton
+                    label={t("sessionSidebar.collapseSidebar")}
+                    onClick={onToggleSidebar}
+                  >
+                    <PanelLeftClose size={15} strokeWidth={1.9} aria-hidden="true" />
+                  </SidebarIconButton>
+                </Tooltip>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Reserved slot for future FOX entry card */}
       <div className="sidebar-extension-slot" data-slot="sidebar.top-extension">
@@ -2075,7 +2314,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       </div>
 
       {/* Section header: label + inline 180ms expanding search + running filter + View Options + Add workspace */}
-      <div className="sidebar-section-header">
+      <div className="sidebar-section-header" style={unifiedTopBar ? { marginTop: 4 } : undefined}>
         <span className={`sidebar-section-label${searchOpen ? " hidden" : ""}`}>
           {groupMode === "flat" ? t("sessionSidebar.flatSessionsTitle") : t("projects.heading")}
         </span>
@@ -2140,24 +2379,28 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         </div>
         <div className={`sidebar-section-actions${searchOpen ? " hidden" : ""}`}>
           <SidebarIconButton
-            label={t("sessionSidebar.filterRunning")}
-            title={t("sessionSidebar.filterRunningTitle", { count: recentRunsLimit })}
-            active={runningOnly}
-            onClick={() => setRunningOnly((v) => !v)}
-          >
-            <Filter size={14} strokeWidth={1.9} aria-hidden="true" />
-          </SidebarIconButton>
-          <SidebarIconButton
             ref={viewMenuButtonRef}
             label={t("sessionSidebar.viewOptions")}
             title={t("sessionSidebar.viewOptions")}
-            active={viewMenuOpen || groupMode !== "workspace" || archiveFilter !== "hide" || sessionOrder !== "updated" || pinsActive}
+            active={viewMenuOpen || runningOnly || groupMode !== "workspace" || archiveFilter !== "hide" || sessionOrder !== "updated" || projectSortMode !== "updated"}
             menuExpanded={viewMenuOpen}
             onClick={() => setViewMenuOpen((open) => !open)}
           >
-            <SlidersHorizontal size={14} strokeWidth={1.9} aria-hidden="true" />
+            <ListFilter size={14} strokeWidth={1.9} aria-hidden="true" />
           </SidebarIconButton>
           <SidebarPortalMenu anchor={viewMenuButtonRef} open={viewMenuOpen} onClose={closeViewMenu} placement="below" minWidth={184}>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={runningOnly}
+              className="sidebar-menu-item"
+              onClick={() => { setRunningOnly((v) => !v); closeViewMenu(); }}
+              style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "5px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+            >
+              <Check size={12} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, visibility: runningOnly ? "visible" : "hidden" }} />
+              {t("sessionSidebar.filterRunning")}
+            </button>
+            <div style={{ height: 1, margin: "4px 6px", background: "var(--border)" }} role="separator" />
             <div style={{ padding: "4px 9px 2px", fontSize: 10, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-dim)" }}>
               {t("sessionSidebar.groupByLabel")}
             </div>
@@ -2205,9 +2448,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               {t("projects.sort")}
             </div>
             {([
-              ["none", t("projects.sortNone")],
-              ["alphabetical", t("projects.sortAlphabetical")],
               ["updated", t("projects.sortUpdated")],
+              ["alphabetical", t("projects.sortAlphabetical")],
+              ["none", t("projects.sortNone")],
             ] as const).map(([mode, label]) => (
               <button
                 key={mode}
@@ -2253,7 +2496,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               setAddProjectError(null);
             }}
           >
-            <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
+            <FolderPlus size={15} strokeWidth={1.85} aria-hidden="true" />
           </SidebarIconButton>
         </div>
       </div>
@@ -2418,9 +2661,17 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             </>
           ) : (
             <>
-              {groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: entries }) => {
+              {groupProjectsByHost(visibleProjectEntries, hostList, pools).map(({ host, projects: rawEntries }) => {
                 // A search or running filter hides hosts that have no match.
-                if (showHostGroups && filtersActive && entries.length === 0) return null;
+                if (showHostGroups && filtersActive && rawEntries.length === 0) return null;
+                const optimisticOrder = optimisticGroupOrder[host.id];
+                const entries = optimisticOrder && optimisticOrder.length > 0
+                  ? [...rawEntries].sort((a, b) => {
+                      const aIdx = optimisticOrder.indexOf(projectIdentity(a.project));
+                      const bIdx = optimisticOrder.indexOf(projectIdentity(b.project));
+                      return (aIdx < 0 ? Number.MAX_SAFE_INTEGER : aIdx) - (bIdx < 0 ? Number.MAX_SAFE_INTEGER : bIdx);
+                    })
+                  : rawEntries;
 
                 const renderArchivedForProject = (archivedList: ArchivedSessionInfo[]) => (
                   archivedList.length > 0 ? (
@@ -2480,8 +2731,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   const canCollapse = !filtersActive && watermark > SIDEBAR_DEFAULT_VISIBLE_SESSIONS && slicedTree.length > SIDEBAR_DEFAULT_VISIBLE_SESSIONS;
                   const isActive = selectedProject !== null && (project.poolId ? selectedProject === projectKey : !selectedPoolKey && selectedHostId === hostOf(project) && comparableProjectPath(selectedProject) === comparableProjectPath(project.path));
                   const showBlankSessionRow = Boolean(activeBlankProjectKey && (foldedKey === activeBlankProjectKey || projectKey === activeBlankProjectKey));
+                  const dragGroup = projectTargetId(project, pools);
+                  const isDraggingRow = dragState?.sourceKey === projectKey;
+                  const dropPos = dragState?.targetKey === projectKey ? dragState.position : null;
                   const isRowExpanded = archiveFilter === "only"
-                    || showBlankSessionRow
                     || (groupMode === "tree" && trimmedSearchQuery.length > 0)
                     || expandedProjectKeys.has(foldedKey);
 
@@ -2511,14 +2764,17 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                         onActivate={activateProject}
                         onToggleExpand={toggleProjectExpanded}
                         onRemoveProject={handleRemoveProject}
-                        onEditLaunchConfig={setLaunchConfigProject}
-                        onUpdatePresentation={handleUpdateProjectPresentation}
-                        onDragProjectChange={setDraggedProject}
-                        onDropProject={(target) => void handleProjectDrop(target)}
+                        onOpenRename={setRenameProject}
+                        onToggleAdvisor={handleToggleAdvisor}
                         onMoveProject={(target, delta) => void handleMoveProject(target, delta)}
                         pinnable={pinsActive}
                         onTogglePin={handleTogglePin}
-                        isDragTarget={draggedProject !== null && projectTargetId(draggedProject, pools) === projectTargetId(project, pools) && projectIdentity(draggedProject) !== projectKey && (!pinsActive || project.pinOrder !== undefined)}
+                        dragKey={projectKey}
+                        dragGroup={dragGroup}
+                        isDragging={isDraggingRow}
+                        dropPosition={dropPos}
+                        onPointerDragStart={handlePointerDragStart}
+                        suppressClickRef={suppressDragClickRef}
                         removeBusy={removeProjectKey === projectKey}
                         onSelectSession={handleSelectSessionFromList}
                         searchQuery={trimmedSearchQuery || undefined}
@@ -2585,10 +2841,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           )}
         </div>
 
-      {/* Provider usage bar — pinned above Settings */}
-      {usageVisible && <ProviderUsageBar />}
-      {/* Pinned footer: Settings (DSH pill) */}
-      <div style={{ padding: "4px 8px 8px", flexShrink: 0 }}>
+      {/* Pinned footer: Settings + quiet sidebar utilities when unified desktop topbar is active */}
+      <div style={{ padding: "4px 8px 6px", flexShrink: 0, display: unifiedTopBar ? "flex" : undefined, alignItems: unifiedTopBar ? "center" : undefined, gap: unifiedTopBar ? 4 : undefined }}>
         <button
           className="sidebar-settings-row"
           data-active={settingsOpen}
@@ -2598,14 +2852,16 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           aria-haspopup="dialog"
           aria-expanded={settingsOpen}
           style={{
-            width: "100%",
-            height: 40,
+            width: unifiedTopBar ? undefined : "100%",
+            flex: unifiedTopBar ? "1 1 0%" : undefined,
+            minWidth: 0,
+            height: 32,
             boxSizing: "border-box",
             display: "flex",
             alignItems: "center",
-            gap: 9,
-            padding: "0 10px",
-            borderRadius: 10,
+            gap: 8,
+            padding: "0 8px",
+            borderRadius: 7,
             background: settingsOpen ? "var(--bg-selected)" : "none",
             border: "none",
             color: settingsOpen ? "var(--text)" : "var(--text-muted)",
@@ -2617,7 +2873,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           onMouseLeave={(e) => { e.currentTarget.style.background = settingsOpen ? "var(--bg-selected)" : "none"; e.currentTarget.style.color = settingsOpen ? "var(--text)" : "var(--text-muted)"; }}
         >
           <span style={{ position: "relative", display: "inline-flex", flexShrink: 0, color: settingsOpen ? "var(--accent)" : "currentColor" }}>
-            <Settings2 size={16} strokeWidth={1.9} aria-hidden="true" />
+            <Settings2 size={15} strokeWidth={1.9} aria-hidden="true" />
             {updateAvailable && (
               <span
                 aria-label={t("skillsConfig.updateAvailable")}
@@ -2626,11 +2882,55 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               />
             )}
           </span>
-          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13.5, fontWeight: 500 }}>
+          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5, fontWeight: 500 }}>
             {t("chatInput.settings")}
           </span>
-          <ChevronRight size={13} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />
+          {!unifiedTopBar && process.env.OMP_WEB_PUBLIC_APP_VERSION ? (
+            <span style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", color: "var(--text-dim)", flexShrink: 0 }}>
+              v{process.env.OMP_WEB_PUBLIC_APP_VERSION}
+            </span>
+          ) : null}
+          {!unifiedTopBar && <ChevronRight size={13} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />}
         </button>
+        {unifiedTopBar && (
+          <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+            {onOpenArchive && (
+              <Tooltip content={t("sessionSidebar.archiveBrowserTitle")} side="top">
+                <SidebarIconButton
+                  label={t("sessionSidebar.archiveBrowser")}
+                  onClick={onOpenArchive}
+                >
+                  <Archive size={14} strokeWidth={1.9} aria-hidden="true" />
+                </SidebarIconButton>
+              </Tooltip>
+            )}
+            <Tooltip content={t("sessionSidebar.importTitle")} side="top">
+              <SidebarIconButton
+                label={t("sessionSidebar.import")}
+                onClick={() => importInputRef.current?.click()}
+                disabled={importing}
+              >
+                <FileUp size={14} strokeWidth={1.9} aria-hidden="true" />
+              </SidebarIconButton>
+            </Tooltip>
+            <Tooltip content={t("sessionSidebar.refresh")} side="top">
+              <SidebarIconButton
+                label={t("sessionSidebar.refresh")}
+                active={sessionRefreshDone}
+                onClick={() => {
+                  loadSessions(false);
+                  void loadProjects();
+                }}
+              >
+                {sessionRefreshDone ? (
+                  <Check size={14} strokeWidth={2.2} aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={14} strokeWidth={1.9} aria-hidden="true" />
+                )}
+              </SidebarIconButton>
+            </Tooltip>
+          </div>
+        )}
       </div>
       </>
       )}

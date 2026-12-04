@@ -1,0 +1,281 @@
+name: Release Foxnio Apps (5 Platforms)
+
+on:
+  push:
+    tags:
+      - "app-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-core:
+    name: Test Web Auth, Shell & Rust Gateway
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/foxnio/src-tauri
+
+      - name: Install Linux WebKitGTK / Tauri deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+
+      - name: Install npm deps & run ompweb checks
+        run: |
+          npm ci
+          npm run typecheck
+          bun test ./lib/app-auth.test.mjs ./lib/web-auth.test.mjs ./lib/app-info-route.test.mjs ./server/routes.test.ts ./lib/i18n.test.mjs
+          npm run build
+
+      - name: Typecheck shell & sync web-dist
+        working-directory: apps/foxnio
+        run: |
+          npm run typecheck:shell
+          node scripts/sync-web-dist.mjs
+
+      - name: Run Rust gateway & config tests
+        run: cargo test --manifest-path apps/foxnio/src-tauri/Cargo.toml
+
+  build-desktop:
+    name: Desktop (${{ matrix.label }})
+    needs: test-core
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            artifact_glob: apps/foxnio/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/{deb/*.deb,rpm/*.rpm,appimage/*.AppImage}
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_glob: apps/foxnio/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/{msi/*.msi,nsis/*.exe}
+          - label: macOS Apple Silicon
+            os: macos-14
+            target: aarch64-apple-darwin
+            artifact_glob: apps/foxnio/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          - label: macOS Intel
+            os: macos-14
+            target: x86_64-apple-darwin
+            artifact_glob: apps/foxnio/src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/foxnio/src-tauri
+
+      - name: Install Linux Tauri build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build ompweb SPA, sync app web-dist, & bundle desktop omp runtime
+        run: |
+          npm ci
+          npm run build
+          node apps/foxnio/scripts/sync-web-dist.mjs
+          node apps/foxnio/scripts/prepare-desktop-runtime.mjs --target ${{ matrix.target }}
+
+      - name: Build All-in-One Desktop Bundle
+        working-directory: apps/foxnio
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: cargo tauri build --target ${{ matrix.target }} --config src-tauri/tauri.desktop.conf.json
+
+      - name: Upload Desktop Installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: foxnio-desktop-${{ matrix.target }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: error
+
+  build-android:
+    name: Mobile (Android APK)
+    needs: test-core
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/foxnio/src-tauri
+
+      - name: Install Android SDK platforms & NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build ompweb SPA & init Android project
+        run: |
+          npm ci
+          npm run build
+          node apps/foxnio/scripts/sync-web-dist.mjs
+          cd apps/foxnio
+          cargo tauri android init --ci
+          node scripts/configure-mobile.mjs --android
+
+      - name: Build Android APK
+        working-directory: apps/foxnio
+        run: cargo tauri android build --apk
+
+      - name: Sign Release APK (when ANDROID_KEYSTORE_BASE64 secret is set)
+        if: secrets.ANDROID_KEYSTORE_BASE64 != ''
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          for apk in apps/foxnio/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk; do
+            "$APKSIGNER" sign --ks /tmp/release.keystore \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              "$apk"
+          done
+          rm -f /tmp/release.keystore
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: foxnio-android
+          path: apps/foxnio/src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk
+          if-no-files-found: error
+
+  build-ios:
+    name: Mobile (iOS)
+    needs: test-core
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/foxnio/src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build ompweb SPA & init iOS project
+        run: |
+          npm ci
+          npm run build
+          node apps/foxnio/scripts/sync-web-dist.mjs
+          cd apps/foxnio
+          cargo tauri ios init --ci
+          node scripts/configure-mobile.mjs --ios
+
+      - name: Build Signed iOS IPA (when Apple secrets are configured)
+        if: secrets.APPLE_CERTIFICATE != ''
+        working-directory: apps/foxnio
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cargo tauri ios build --export-method app-store
+
+      - name: Build Unsigned iOS Simulator Bundle (CI fallback without Apple cert)
+        if: secrets.APPLE_CERTIFICATE == ''
+        working-directory: apps/foxnio
+        run: |
+          cargo tauri ios build --target aarch64-sim --debug
+          mkdir -p dist-ios
+          APP_PATH="$(find src-tauri/gen/apple -name 'Foxnio.app' -type d | head -n 1)"
+          if [ -n "$APP_PATH" ]; then
+            ditto -c -k --keepParent "$APP_PATH" dist-ios/Foxnio-ios-simulator.app.zip
+          fi
+
+      - name: Upload iOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: foxnio-ios
+          path: |
+            apps/foxnio/src-tauri/gen/apple/build/**/*.ipa
+            apps/foxnio/dist-ios/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish Open-Source Multi-Platform Release
+    needs: [build-desktop, build-android, build-ios]
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Flatten artifacts & compute SHA256SUMS
+        run: |
+          mkdir -p release-upload
+          find release-artifacts -type f -exec mv -t release-upload {} +
+          cd release-upload
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" release-upload/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Foxnio App $TAG" \
+            --notes "Cross-platform Foxnio App installers and mobile packages (Windows, macOS, Linux, Android, iOS)." \
+            --draft=false

@@ -32,6 +32,7 @@ export interface OmpModel {
   name: string;
   provider: string;
   api?: string;
+  kind?: string;
   reasoning?: boolean;
   thinking?: {
     mode?: string;
@@ -40,6 +41,8 @@ export interface OmpModel {
     effortMap?: Record<string, string>;
   };
   input?: string[];
+  transport?: string;
+  compat?: { stripImageInput?: boolean; [key: string]: unknown };
   contextWindow?: number | null;
   maxTokens?: number | null;
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };

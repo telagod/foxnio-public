@@ -47,7 +47,7 @@ test("System keeps web-server updates but never checks or updates the host runti
     appUpdate: { currentVersion: "0.6.0", availableVersion: "0.7.0", updateAvailable: true, selfUpdateSupported: true },
     onRequestAppUpdate: () => { requested = true; },
   });
-  assert.ok(container.querySelector("h2")?.textContent === "System");
+  assert.ok(container.querySelector("h2")?.textContent === "System & Hosts");
   const updateButton = [...container.querySelectorAll("button")].find((button) => button.textContent.trim() === "Update and restart");
   assert.ok(updateButton);
   act(() => updateButton.click());
@@ -108,6 +108,6 @@ test("a host's omp row shows the omp its ompweb shipped and offers no update of 
   });
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.ok(container.textContent.includes("18.20.0-int.202611130355.gd2c2eff"), container.textContent);
-  assert.ok(container.textContent.includes("Updated with ompweb"), container.textContent);
+  assert.ok(container.textContent.includes("Updated with FOXNIO"), container.textContent);
   assert.deepEqual(buttonLabels(container).filter((label) => label === "Update"), ["Update"], "only ompweb has an update button");
 });

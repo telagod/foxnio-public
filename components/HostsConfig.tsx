@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { Copy, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Copy, Pencil, Plus, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/field";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/primitives";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
@@ -15,15 +15,16 @@ import { LOCAL_HOST_ID } from "@/lib/project-ordering";
 import { useHostRows } from "@/hooks/useHostRows";
 import { HOST_STATUS_COLOR, hostName, hostStatusText, isLocalRow, localInstallCommand } from "./host-status";
 import { HostUpdates } from "./HostUpdates";
+import { SettingsPageHeader, SettingsStatusStrip } from "./settings/SettingsPrimitives";
 
 type Dialogs = { kind: "add" } | { kind: "rename"; host: HostRow } | { kind: "renameCluster"; pool: HostPool } | null;
 
-const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", font: "13px var(--font-mono)" } as const;
-const buttonStyle = { padding: "6px 14px", background: "none", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", color: "var(--text-muted)", cursor: "pointer", fontSize: 13 } as const;
-const primaryStyle = { ...buttonStyle, background: "var(--accent-strong)", border: "none", color: "var(--on-accent)", fontWeight: 600 } as const;
-
 async function call(method: string, url: string, body?: unknown): Promise<Record<string, unknown>> {
-  const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : `HTTP ${response.status}`);
   return data;
@@ -34,17 +35,22 @@ const failure = (error: unknown) => toast.error(error instanceof Error ? error.m
 export function CopyField({ label, value }: { label: string; value: string }) {
   const { t } = useI18n();
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <span style={{ fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>{label}</span>
-      <div style={{ display: "flex", gap: 6, alignItems: "stretch" }}>
-        <code style={{ ...inputStyle, flex: 1, minWidth: 0, overflowWrap: "anywhere", userSelect: "all" }}>{value}</code>
+    <div className="hosts-copy-field">
+      <span className="hosts-copy-field-label">{label}</span>
+      <div className="hosts-copy-field-row">
+        <code className="hosts-input hosts-copy-field-code">{value}</code>
         <button
           type="button"
-          className="ui-focus-ring"
-          style={{ ...buttonStyle, display: "inline-flex", alignItems: "center", gap: 5 }}
-          onClick={() => void copyText(value).then(() => toast.success(t("hostsConfig.copied")), () => toast.error(t("hostsConfig.copyFailed")))}
+          className="system-action-btn ui-focus-ring"
+          onClick={() =>
+            void copyText(value).then(
+              () => toast.success(t("hostsConfig.copied")),
+              () => toast.error(t("hostsConfig.copyFailed")),
+            )
+          }
         >
-          <Copy size={13} aria-hidden="true" />{t("hostsConfig.copy")}
+          <Copy size={13} aria-hidden="true" />
+          <span>{t("hostsConfig.copy")}</span>
         </button>
       </div>
     </div>
@@ -56,7 +62,9 @@ function HostDialog({ dialog, onClose }: { dialog: NonNullable<Dialogs>; onClose
   const { t } = useI18n();
   const adding = dialog.kind === "add";
   const local = dialog.kind === "rename" && dialog.host.id === "local";
-  const [label, setLabel] = useState(dialog.kind === "rename" ? dialog.host.label : dialog.kind === "renameCluster" ? dialog.pool.label : "");
+  const [label, setLabel] = useState(
+    dialog.kind === "rename" ? dialog.host.label : dialog.kind === "renameCluster" ? dialog.pool.label : "",
+  );
   const [busy, setBusy] = useState(false);
   const hintId = useId();
   const [created, setCreated] = useState<{ token: string; command: string } | null>(null);
@@ -82,31 +90,61 @@ function HostDialog({ dialog, onClose }: { dialog: NonNullable<Dialogs>; onClose
     }
   };
 
-  const title = created || adding ? t("hostsConfig.addTitle") : dialog.kind === "renameCluster" ? t("hostsConfig.renameClusterTitle") : t("hostsConfig.renameTitle");
+  const title =
+    created || adding
+      ? t("hostsConfig.addTitle")
+      : dialog.kind === "renameCluster"
+        ? t("hostsConfig.renameClusterTitle")
+        : t("hostsConfig.renameTitle");
+
   return (
     // The token is shown once: only Done may close it, never Escape or an outside press.
     <Dialog open onOpenChange={(open) => { if (!open && !created) onClose(); }}>
       <DialogContent ariaLabel={title} style={{ width: 520, maxWidth: "min(92vw, 520px)", padding: 22 }}>
         <DialogTitle>{title}</DialogTitle>
         {created ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: "var(--text-muted)" }}>{t("hostsConfig.tokenIntro")}</p>
+          <div className="hosts-dialog-form">
+            <p className="hosts-dialog-note">{t("hostsConfig.tokenIntro")}</p>
             <CopyField label={t("hostsConfig.command")} value={created.command} />
             <CopyField label={t("hostsConfig.token")} value={created.token} />
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button type="button" className="ui-focus-ring" style={primaryStyle} onClick={onClose}>{t("hostsConfig.done")}</button>
+            <div className="hosts-dialog-actions">
+              <button
+                type="button"
+                className="system-action-btn system-action-btn--primary ui-focus-ring"
+                onClick={onClose}
+              >
+                {t("hostsConfig.done")}
+              </button>
             </div>
           </div>
         ) : (
-          <form onSubmit={(event) => void submit(event)} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>
+          <form onSubmit={(event) => void submit(event)} className="hosts-dialog-form">
+            <label className="hosts-dialog-label">
               {t("hostsConfig.name")}
-              <input autoFocus aria-describedby={local ? hintId : undefined} value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={local ? t("hostsConfig.thisMachine") : t("hostsConfig.namePlaceholder")} style={inputStyle} />
+              <input
+                autoFocus
+                aria-describedby={local ? hintId : undefined}
+                value={label}
+                maxLength={100}
+                onChange={(event) => setLabel(event.target.value)}
+                placeholder={local ? t("hostsConfig.thisMachine") : t("hostsConfig.namePlaceholder")}
+                className="hosts-input ui-focus-ring"
+              />
             </label>
-            {local && <span id={hintId} style={{ marginTop: -8, fontSize: 11, color: "var(--text-dim)" }}>{t("hostsConfig.localNameHint")}</span>}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="ui-focus-ring" style={buttonStyle} onClick={onClose}>{t("hostsConfig.cancel")}</button>
-              <button type="submit" className="ui-focus-ring" style={{ ...primaryStyle, opacity: busy || (!local && !label.trim()) ? 0.7 : 1 }} disabled={busy || (!local && !label.trim())}>
+            {local && (
+              <span id={hintId} className="hosts-dialog-hint">
+                {t("hostsConfig.localNameHint")}
+              </span>
+            )}
+            <div className="hosts-dialog-actions">
+              <button type="button" className="system-action-btn ui-focus-ring" onClick={onClose}>
+                {t("hostsConfig.cancel")}
+              </button>
+              <button
+                type="submit"
+                className="system-action-btn system-action-btn--primary ui-focus-ring"
+                disabled={busy || (!local && !label.trim())}
+              >
                 {adding ? t(busy ? "hostsConfig.creating" : "hostsConfig.create") : t(busy ? "hostsConfig.saving" : "hostsConfig.save")}
               </button>
             </div>
@@ -118,7 +156,17 @@ function HostDialog({ dialog, onClose }: { dialog: NonNullable<Dialogs>; onClose
 }
 
 /** The folder on the joining host where the cluster keeps the checkouts it creates. Without a home folder it starts empty and stays required. */
-function JoinDialog({ host, localJoins, reload, onClose }: { host: HostRow; localJoins: boolean; reload: () => Promise<HostPool[] | null>; onClose: () => void }) {
+function JoinDialog({
+  host,
+  localJoins,
+  reload,
+  onClose,
+}: {
+  host: HostRow;
+  localJoins: boolean;
+  reload: () => Promise<HostPool[] | null>;
+  onClose: () => void;
+}) {
   const { t } = useI18n();
   const name = hostName(t, host);
   const [folder, setFolder] = useState("");
@@ -130,7 +178,9 @@ function JoinDialog({ host, localJoins, reload, onClose }: { host: HostRow; loca
     let current = true;
     void call("GET", `/api/home?hostId=${encodeURIComponent(host.id)}`)
       .then(({ home }) => {
-        if (current && typeof home === "string" && home) setFolder((typed) => typed || `${home}${home.includes("\\") ? "\\" : "/"}${CLUSTER_PROJECTS_DIR}`);
+        if (current && typeof home === "string" && home) {
+          setFolder((typed) => typed || `${home}${home.includes("\\") ? "\\" : "/"}${CLUSTER_PROJECTS_DIR}`);
+        }
       })
       .catch(() => {});
     return () => { current = false; };
@@ -157,24 +207,43 @@ function JoinDialog({ host, localJoins, reload, onClose }: { host: HostRow; loca
   };
 
   const title = t("hostsConfig.joinTitle", { name });
-  const noteStyle = { margin: 0, fontSize: 13, lineHeight: 1.5, color: "var(--text-muted)" } as const;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent ariaLabel={title} style={{ width: 520, maxWidth: "min(92vw, 520px)", padding: 22 }}>
         <DialogTitle>{title}</DialogTitle>
-        <form onSubmit={(event) => void submit(event)} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11, fontWeight: 500, color: "var(--text-muted)" }}>
+        <form onSubmit={(event) => void submit(event)} className="hosts-dialog-form">
+          <label className="hosts-dialog-label">
             {t("hostsConfig.joinFolder", { name })}
-            <input autoFocus required value={folder} aria-invalid={error !== null} aria-describedby={error ? errorId : undefined} onChange={(event) => setFolder(event.target.value)} style={inputStyle} />
+            <input
+              autoFocus
+              required
+              value={folder}
+              aria-invalid={error !== null}
+              aria-describedby={error ? errorId : undefined}
+              onChange={(event) => setFolder(event.target.value)}
+              className="hosts-input ui-focus-ring"
+            />
           </label>
-          <p style={noteStyle}>{t("hostsConfig.joinProjectsNote", { name })}</p>
-          {localJoins && <p style={noteStyle}>{t("hostsConfig.joinLocalNote")}</p>}
-          <p style={noteStyle}>{t("hostsConfig.joinCredentialsNote", { name })}</p>
-          <p style={noteStyle}>{t("hostsConfig.joinConfigNote")}</p>
-          {error && <div id={errorId} role="alert" style={{ fontSize: 12, color: "var(--status-error)" }}>{error}</div>}
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className="ui-focus-ring" style={buttonStyle} disabled={busy} onClick={onClose}>{t("hostsConfig.cancel")}</button>
-            <button type="submit" className="ui-focus-ring" style={{ ...primaryStyle, opacity: busy || !folder.trim() ? 0.7 : 1 }} disabled={busy || !folder.trim()}>{t("hostsConfig.joinConfirm")}</button>
+          <p className="hosts-dialog-note">{t("hostsConfig.joinProjectsNote", { name })}</p>
+          {localJoins && <p className="hosts-dialog-note">{t("hostsConfig.joinLocalNote")}</p>}
+          <p className="hosts-dialog-note">{t("hostsConfig.joinCredentialsNote", { name })}</p>
+          <p className="hosts-dialog-note">{t("hostsConfig.joinConfigNote")}</p>
+          {error && (
+            <div id={errorId} role="alert" className="hosts-dialog-error">
+              {error}
+            </div>
+          )}
+          <div className="hosts-dialog-actions">
+            <button type="button" className="system-action-btn ui-focus-ring" disabled={busy} onClick={onClose}>
+              {t("hostsConfig.cancel")}
+            </button>
+            <button
+              type="submit"
+              className="system-action-btn system-action-btn--primary ui-focus-ring"
+              disabled={busy || !folder.trim()}
+            >
+              {t("hostsConfig.joinConfirm")}
+            </button>
           </div>
         </form>
       </DialogContent>
@@ -183,70 +252,153 @@ function JoinDialog({ host, localJoins, reload, onClose }: { host: HostRow; loca
 }
 
 /** `localReason`: this machine is not a member yet, so a join adds it too, and why its own daemon is not ready for that. */
-type ClusterState = { pools: HostPool[]; poolsLoaded: boolean; poolsFailed: boolean; localReason: string | null; masterFailed: boolean };
+type ClusterState = {
+  pools: HostPool[];
+  poolsLoaded: boolean;
+  poolsFailed: boolean;
+  localReason: string | null;
+  masterFailed: boolean;
+};
 
-const joinBlock = (row: HostRow) => clusterJoinBlock({ status: row.status, ompVersion: row.ompVersion, supports: (operation) => row.workspaceOps.includes(operation) });
+const joinBlock = (row: HostRow) =>
+  clusterJoinBlock({
+    status: row.status,
+    ompVersion: row.ompVersion,
+    supports: (operation) => row.workspaceOps.includes(operation),
+  });
 
-function HostCard({ host, cluster, onRename, onRevoke, onShare, onJoin, onLeave }: { host: HostRow; cluster: ClusterState; onRename: () => void; onRevoke: () => void; onShare: () => void; onJoin: () => void; onLeave: () => void }) {
+function HostCard({
+  host,
+  cluster,
+  onRename,
+  onRevoke,
+  onShare,
+  onJoin,
+  onLeave,
+}: {
+  host: HostRow;
+  cluster: ClusterState;
+  onRename: () => void;
+  onRevoke: () => void;
+  onShare: () => void;
+  onJoin: () => void;
+  onLeave: () => void;
+}) {
   const { t } = useI18n();
   const name = hostName(t, host);
   const linked = "allowAgentStart" in host ? host : null;
   const member = isClusterMember(cluster.pools, host.id);
-  // Unknown membership (pools not loaded) disables every switch and every share toggle; the reason is only shown once the load failed.
-  // Otherwise only a non-member needs a ready host, and this machine too while it is not a member: leaving always works.
   const unavailable = !cluster.poolsLoaded && cluster.poolsFailed ? t("hostsConfig.poolsUnavailable") : null;
   const block = cluster.poolsLoaded && !member && linked ? joinBlock(host) : null;
-  const joinReason = unavailable ?? (block === "upgrade" || block === "needs-upgrade" ? t("hostsConfig.joinUpgrade")
-    : block === "omp-old" ? t("hostsConfig.joinOmpOld", { name })
-      : block === "omp-missing" ? hostStatusText(t, host)
-        : block !== null ? t("hostsConfig.joinOffline")
-          : !member ? cluster.localReason : null);
+  const joinReason =
+    unavailable ??
+    (block === "upgrade" || block === "needs-upgrade"
+      ? t("hostsConfig.joinUpgrade")
+      : block === "omp-old"
+        ? t("hostsConfig.joinOmpOld", { name })
+        : block === "omp-missing"
+          ? hostStatusText(t, host)
+          : block !== null
+            ? t("hostsConfig.joinOffline")
+            : !member
+              ? cluster.localReason
+              : null);
   const reasonId = useId();
   const forcedId = useId();
   const details = [
     host.platform,
     host.hostVersion !== null && host.status !== "needs-upgrade" && t("hostsConfig.protocol", { version: host.hostVersion }),
-    linked && (host.lastSeenAt ? t("hostsConfig.lastSeen", { time: new Date(host.lastSeenAt).toLocaleString() }) : t("hostsConfig.neverSeen")),
-  ].filter(Boolean).join(" · ");
-  // A member's configuration (spec K4): no line while it is offline; a daemon below link protocol 10 never applies it,
-  // so it needs an update; a member without a report yet is still being brought up to date, unless this machine cannot
-  // serve its configuration, which the message above the rows says once.
+    linked &&
+      (host.lastSeenAt
+        ? t("hostsConfig.lastSeen", { time: new Date(host.lastSeenAt).toLocaleString() })
+        : t("hostsConfig.neverSeen")),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   const memberBlock = member && linked ? joinBlock(host) : null;
   const outdated = memberBlock === "upgrade" || memberBlock === "needs-upgrade";
   const config = member && !outdated ? linked?.clusterConfig : undefined;
   const updating = cluster.masterFailed ? null : t("hostsConfig.configUpdating");
-  const configLine = !member || !linked || host.status === "offline" ? null
-    : outdated ? t("hostsConfig.joinUpgrade")
-      : !config ? updating
-        : config.version !== null && !config.owned ? t("hostsConfig.configHeldElsewhere")
-          : config.error ? t("hostsConfig.configFailed", { reason: config.error })
-            : config.current ? t("hostsConfig.configCurrent") : updating;
+  const configLine =
+    !member || !linked || host.status === "offline"
+      ? null
+      : outdated
+        ? t("hostsConfig.joinUpgrade")
+        : !config
+          ? updating
+          : config.version !== null && !config.owned
+            ? t("hostsConfig.configHeldElsewhere")
+            : config.error
+              ? t("hostsConfig.configFailed", { reason: config.error })
+              : config.current
+                ? t("hostsConfig.configCurrent")
+                : updating;
 
   return (
-    <li className="settings-card" style={{ flexWrap: "wrap", listStyle: "none" }}>
-      <div className="settings-card-text">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: HOST_STATUS_COLOR[host.status] }} />
-          <strong style={{ fontSize: 14, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</strong>
-          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{hostStatusText(t, host)}</span>
-        </div>
-        {details && <div style={{ marginTop: 4, fontSize: 11, color: "var(--text-dim)", overflowWrap: "anywhere" }}>{details}</div>}
-        {configLine && <div style={{ marginTop: 4, fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>{configLine}</div>}
-        {configLine && config?.missingCommands.length ? <div style={{ marginTop: 2, fontSize: 11, color: "var(--text-muted)", overflowWrap: "anywhere" }}>{t("hostsConfig.configMissing", { commands: config.missingCommands.join(", ") })}</div> : null}
-        {isLocalRow(host) && host.daemonManaged && host.status === "offline" && (
-          <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: "var(--text-muted)" }}>
-            {t("hostsConfig.localOfflineHint")}
-            <CopyField label={t("hostsConfig.command")} value={localInstallCommand(host.serverPlatform)} />
-            {t("hostsConfig.localForegroundHint")}
-            <CopyField label={t("hostsConfig.command")} value="ompweb host" />
+    <li className="hosts-card">
+      <div className="hosts-card-header">
+        <div className="hosts-card-identity">
+          <div className="hosts-card-title-row">
+            <span aria-hidden="true" className="hosts-status-dot" style={{ background: HOST_STATUS_COLOR[host.status] }} />
+            <strong className="hosts-card-name">{name}</strong>
+            <span className="hosts-card-status">{hostStatusText(t, host)}</span>
+            {isLocalRow(host) && member && (
+              <span className="hosts-master-badge">{t("hostsConfig.clusterMaster")}</span>
+            )}
           </div>
-        )}
+          {details && <div className="hosts-card-meta">{details}</div>}
+          {configLine && <div className="hosts-card-config-line">{configLine}</div>}
+          {configLine && config?.missingCommands.length ? (
+            <div className="hosts-card-config-line">
+              {t("hostsConfig.configMissing", { commands: config.missingCommands.join(", ") })}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="hosts-card-actions">
+          <button
+            type="button"
+            className="settings-header-btn ui-focus-ring"
+            aria-label={t("hostsConfig.renameAria", { name })}
+            onClick={onRename}
+          >
+            <Pencil size={12} aria-hidden="true" />
+            <span>{t("hostsConfig.rename")}</span>
+          </button>
+          {linked && (
+            <button
+              type="button"
+              className="hosts-danger-btn ui-focus-ring"
+              onClick={onRevoke}
+            >
+              <Trash2 size={12} aria-hidden="true" />
+              <span>{t("hostsConfig.revoke")}</span>
+            </button>
+          )}
+        </div>
       </div>
-      <div className="settings-card-control" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", flexShrink: 1, maxWidth: "100%" }}>
-        {isLocalRow(host) && member && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{t("hostsConfig.clusterMaster")}</span>}
-        {linked && (
-          <div style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "100%", flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: 200 }}>{t("hostsConfig.inCluster")}</span>
+
+      {isLocalRow(host) && host.daemonManaged && host.status === "offline" && (
+        <div className="hosts-offline-hint">
+          <span>{t("hostsConfig.localOfflineHint")}</span>
+          <CopyField label={t("hostsConfig.command")} value={localInstallCommand(host.serverPlatform)} />
+          <span>{t("hostsConfig.localForegroundHint")}</span>
+          <CopyField label={t("hostsConfig.command")} value="foxnio host" />
+        </div>
+      )}
+
+      {linked && (
+        <div className="hosts-card-settings">
+          <div className="hosts-setting-row">
+            <div className="hosts-setting-copy">
+              <span className="hosts-setting-label">{t("hostsConfig.inCluster")}</span>
+              {joinReason && (
+                <span id={reasonId} className="hosts-setting-note">
+                  {joinReason}
+                </span>
+              )}
+            </div>
             <ToggleSwitch
               checked={member}
               disabled={!cluster.poolsLoaded || joinReason !== null}
@@ -254,47 +406,50 @@ function HostCard({ host, cluster, onRename, onRevoke, onShare, onJoin, onLeave 
               aria-describedby={joinReason ? reasonId : undefined}
               onChange={(joining) => (joining ? onJoin() : onLeave())}
             />
-            {joinReason && <span id={reasonId} style={{ fontSize: 11, color: "var(--text-dim)", maxWidth: 200 }}>{joinReason}</span>}
           </div>
-        )}
-        {linked && (
-          <div style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "100%" }}>
-            <span style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: 200 }}>{t("hostsConfig.allowAgentStart")}</span>
+
+          <div className="hosts-setting-row">
+            <div className="hosts-setting-copy">
+              <span className="hosts-setting-label">{t("hostsConfig.allowAgentStart")}</span>
+            </div>
             <ToggleSwitch
               checked={linked.allowAgentStart}
               aria-label={t("hostsConfig.allowAgentStartAria", { name })}
-              onChange={(allowAgentStart) => void call("PATCH", "/api/hosts", { id: host.id, allowAgentStart }).catch(failure)}
+              onChange={(allowAgentStart) =>
+                void call("PATCH", "/api/hosts", { id: host.id, allowAgentStart }).catch(failure)
+              }
             />
           </div>
-        )}
-        {linked && (
-          <div style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "100%", flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, color: "var(--text-muted)", maxWidth: 200 }}>{t("hostsConfig.shareCredentials")}</span>
+
+          <div className="hosts-setting-row">
+            <div className="hosts-setting-copy">
+              <span className="hosts-setting-label">{t("hostsConfig.shareCredentials")}</span>
+              {member && (
+                <span id={forcedId} className="hosts-setting-note">
+                  {t("hostsConfig.shareForced")}
+                </span>
+              )}
+            </div>
             <ToggleSwitch
               checked={linked.shareCredentials || member}
               disabled={member || !cluster.poolsLoaded}
               aria-label={t("hostsConfig.shareCredentialsAria", { name })}
               aria-describedby={member ? forcedId : unavailable ? reasonId : undefined}
-              onChange={(shareCredentials) => { if (shareCredentials) onShare(); else void call("PATCH", "/api/hosts", { id: host.id, shareCredentials }).catch(failure); }}
+              onChange={(shareCredentials) => {
+                if (shareCredentials) onShare();
+                else void call("PATCH", "/api/hosts", { id: host.id, shareCredentials }).catch(failure);
+              }}
             />
-            {member && <span id={forcedId} style={{ fontSize: 11, color: "var(--text-dim)", maxWidth: 200 }}>{t("hostsConfig.shareForced")}</span>}
           </div>
-        )}
-        <button type="button" className="ui-focus-ring" aria-label={t("hostsConfig.renameAria", { name })} style={{ ...buttonStyle, display: "inline-flex", alignItems: "center", gap: 5 }} onClick={onRename}>
-          <Pencil size={13} aria-hidden="true" />{t("hostsConfig.rename")}
-        </button>
-        {linked && (
-          <button type="button" className="ui-focus-ring" style={{ ...buttonStyle, display: "inline-flex", alignItems: "center", gap: 5 }} onClick={onRevoke}>
-            <Trash2 size={13} aria-hidden="true" />{t("hostsConfig.revoke")}
-          </button>
-        )}
-      </div>
+        </div>
+      )}
+
       <HostUpdates host={host} />
     </li>
   );
 }
 
-export function HostsConfig() {
+export function HostsConfig({ embedded = false }: { embedded?: boolean }) {
   const { t } = useI18n();
   const { hosts, pools, poolsLoaded, poolsFailed, failed: loadFailed, masterConfigError, reload } = useHostRows();
   const [dialog, setDialog] = useState<Dialogs>(null);
@@ -303,11 +458,16 @@ export function HostsConfig() {
   const [joining, setJoining] = useState<HostRow | null>(null);
   const [leaving, setLeaving] = useState<HostRow | null>(null);
   const [busy, setBusy] = useState(false);
+
   const local = hosts?.find(isLocalRow);
   const localJoins = !isClusterMember(pools, LOCAL_HOST_ID);
   const localBlock = poolsLoaded && localJoins && local ? joinBlock(local) : null;
-  const localReason = !local || localBlock === null ? null
-    : localBlock === "omp-old" ? t("hostsConfig.joinOmpOld", { name: hostName(t, local) }) : t("hostsConfig.joinLocalRestart");
+  const localReason =
+    !local || localBlock === null
+      ? null
+      : localBlock === "omp-old"
+        ? t("hostsConfig.joinOmpOld", { name: hostName(t, local) })
+        : t("hostsConfig.joinLocalRestart");
   const cluster = clusterOf(pools);
   const linkedMembers = cluster?.members.some((member) => member.hostId !== LOCAL_HOST_ID) ?? false;
 
@@ -329,14 +489,14 @@ export function HostsConfig() {
     setBusy(true);
     try {
       const { restoreError } = await call("DELETE", `/api/hosts/${encodeURIComponent(leaving.id)}/cluster`);
-      // It left; only putting its own configuration back failed (spec K6), which the server retries while the host is linked.
-      if (typeof restoreError === "string") toast.error(t("hostsConfig.leaveRestoreFailed", { name: leaving.label, reason: restoreError }));
+      if (typeof restoreError === "string") {
+        toast.error(t("hostsConfig.leaveRestoreFailed", { name: leaving.label, reason: restoreError }));
+      }
       setLeaving(null);
     } catch (error) {
-      // As for a join: the leave may have been saved before its answer was lost.
-      const pools = await reload();
-      if (pools && !isClusterMember(pools, leaving.id)) setLeaving(null);
-      else if (pools) failure(error);
+      const nextPools = await reload();
+      if (nextPools && !isClusterMember(nextPools, leaving.id)) setLeaving(null);
+      else if (nextPools) failure(error);
       else toast.error(t("hostsConfig.clusterOutcomeUnknown", { error: error instanceof Error ? error.message : String(error) }));
     } finally {
       setBusy(false);
@@ -357,40 +517,103 @@ export function HostsConfig() {
     }
   };
 
+  const addHostButton = (
+    <button
+      type="button"
+      className="system-action-btn system-action-btn--primary ui-focus-ring"
+      onClick={() => setDialog({ kind: "add" })}
+    >
+      <Plus size={14} aria-hidden="true" />
+      <span>{t("hostsConfig.add")}</span>
+    </button>
+  );
+
+  const hostsSubtitle = (
+    <>
+      {t("hostsConfig.subtitle")}
+      {hosts?.[0] && (
+        <span style={{ display: "block" }}>{t("hostsConfig.serverProtocol", { version: hosts[0].serverVersion })}</span>
+      )}
+    </>
+  );
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, width: "100%" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-        <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)", lineHeight: 1.45 }}>
-          {t("hostsConfig.subtitle")}
-          {hosts?.[0] && <span style={{ display: "block" }}>{t("hostsConfig.serverProtocol", { version: hosts[0].serverVersion })}</span>}
-        </p>
-        <button type="button" className="ui-focus-ring" style={{ ...primaryStyle, display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }} onClick={() => setDialog({ kind: "add" })}>
-          <Plus size={14} aria-hidden="true" />{t("hostsConfig.add")}
-        </button>
-      </div>
+    <div className="hosts-root">
+      {embedded ? (
+        <div className="hosts-embedded-bar" data-search-id="linked-hosts">
+          <div className="hosts-embedded-copy">
+            <h3 className="hosts-embedded-title">{t("hostsConfig.title")}</h3>
+            <p className="settings-page-subtitle">{hostsSubtitle}</p>
+          </div>
+          {addHostButton}
+        </div>
+      ) : (
+        <SettingsPageHeader
+          title={t("hostsConfig.title")}
+          subtitle={hostsSubtitle}
+          action={addHostButton}
+        />
+      )}
+
       {cluster && (
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <span style={{ fontSize: 13, color: "var(--text)", fontWeight: 500, overflowWrap: "anywhere" }}>{t("hostsConfig.clusterName", { name: cluster.label })}</span>
-          <button type="button" className="ui-focus-ring" style={{ ...buttonStyle, display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }} onClick={() => setDialog({ kind: "renameCluster", pool: cluster })}>
-            <Pencil size={13} aria-hidden="true" />{t("hostsConfig.renameCluster")}
+        <div className="hosts-cluster-bar">
+          <span className="hosts-cluster-name">{t("hostsConfig.clusterName", { name: cluster.label })}</span>
+          <button
+            type="button"
+            className="settings-header-btn ui-focus-ring"
+            onClick={() => setDialog({ kind: "renameCluster", pool: cluster })}
+          >
+            <Pencil size={12} aria-hidden="true" />
+            <span>{t("hostsConfig.renameCluster")}</span>
           </button>
         </div>
       )}
-      {loadFailed && <div role="alert" style={{ fontSize: 12, color: "var(--status-error)" }}>{t("hostsConfig.loadFailed")}</div>}
-      {/* Once for every member: none of them can get this machine's configuration (spec K1). */}
-      {masterConfigError && linkedMembers && <div role="alert" style={{ fontSize: 12, color: "var(--status-error)", overflowWrap: "anywhere" }}>{t("hostsConfig.masterConfigFailed", { reason: masterConfigError.message })}</div>}
+
+      {loadFailed && (
+        <SettingsStatusStrip tone="danger" icon={<AlertTriangle size={14} strokeWidth={1.85} />}>
+          {t("hostsConfig.loadFailed")}
+        </SettingsStatusStrip>
+      )}
+
+      {masterConfigError && linkedMembers && (
+        <SettingsStatusStrip tone="danger" icon={<AlertTriangle size={14} strokeWidth={1.85} />}>
+          {t("hostsConfig.masterConfigFailed", { reason: masterConfigError.message })}
+        </SettingsStatusStrip>
+      )}
+
       {hosts === null ? (
-        !loadFailed && <div role="status" style={{ fontSize: 12, color: "var(--text-dim)" }}>{t("hostsConfig.loading")}</div>
+        !loadFailed && (
+          <div role="status" className="hosts-loading-state">
+            {t("hostsConfig.loading")}
+          </div>
+        )
       ) : (
-        <ul aria-label={t("hostsConfig.title")} style={{ margin: 0, padding: 0 }}>
+        <ul aria-label={t("hostsConfig.title")} className="hosts-card-list">
           {hosts.map((host) => (
-            <HostCard key={host.id} host={host} cluster={{ pools, poolsLoaded, poolsFailed, localReason, masterFailed: masterConfigError !== null }} onRename={() => setDialog({ kind: "rename", host })} onRevoke={() => setRevoking(host)} onShare={() => setSharing(host)} onJoin={() => setJoining(host)} onLeave={() => setLeaving(host)} />
+            <HostCard
+              key={host.id}
+              host={host}
+              cluster={{
+                pools,
+                poolsLoaded,
+                poolsFailed,
+                localReason,
+                masterFailed: masterConfigError !== null,
+              }}
+              onRename={() => setDialog({ kind: "rename", host })}
+              onRevoke={() => setRevoking(host)}
+              onShare={() => setSharing(host)}
+              onJoin={() => setJoining(host)}
+              onLeave={() => setLeaving(host)}
+            />
           ))}
-          {hosts.length === 1 && <li style={{ listStyle: "none", fontSize: 12, color: "var(--text-dim)" }}>{t("hostsConfig.empty")}</li>}
+          {hosts.length === 1 && <li className="hosts-empty-hint">{t("hostsConfig.empty")}</li>}
         </ul>
       )}
+
       {dialog && <HostDialog dialog={dialog} onClose={() => setDialog(null)} />}
       {joining && <JoinDialog host={joining} localJoins={localJoins} reload={reload} onClose={() => setJoining(null)} />}
+
       <ConfirmDialog
         open={leaving !== null}
         onOpenChange={(open) => { if (!open) setLeaving(null); }}

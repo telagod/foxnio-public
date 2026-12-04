@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { extractAppBearerToken, verifyAppDeviceToken } from "./app-auth";
 import { deriveSessionSigningKey } from "./web-auth-secret";
 import { isPasswordHash, verifyPassword } from "./web-password-hash";
 
@@ -49,6 +50,10 @@ export function isTrustedProxyRequest(
 export function requestOwner(request: Request): string {
   const cookie = new Bun.CookieMap(request.headers.get("cookie") ?? "").get(OMP_WEB_SESSION_COOKIE);
   if (cookie) return `session:${createHash("sha256").update(cookie).digest("base64url")}`;
+  const appToken = extractAppBearerToken(request);
+  if (appToken && verifyAppDeviceToken(appToken)) {
+    return `app:${createHash("sha256").update(appToken).digest("base64url")}`;
+  }
   return isTrustedProxyRequest(request.headers.get(OMP_WEB_TRUSTED_HEADER)) ? "trusted" : "open";
 }
 

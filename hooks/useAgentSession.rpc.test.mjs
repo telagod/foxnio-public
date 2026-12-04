@@ -924,6 +924,115 @@ test("a promotion answered after navigation does not notify the new session", as
   assert.deepEqual(current.latest.notices, []);
 });
 
+test("mergeQueuedMessages withdraws all queued follow-ups with images and re-enqueues one combined follow_up", async () => {
+  resetWorld();
+  primeSession("merge-followup", [userMsg("u0", "q")]);
+  const { w, es } = await startRun("merge-followup", "run");
+  const imgA = { data: "AAAA", mimeType: "image/png" };
+  const imgB = { data: "BBBB", mimeType: "image/jpeg" };
+  await act(() => es.emit({ type: "queue_update", steering: [], followUp: ["first task", "[Image]"] }));
+  world.holds.push(
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "first task",
+      produce: async () => ({ value: { success: true, data: { removed: true, images: [imgA] } } }),
+    },
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "[Image]",
+      produce: async () => ({ value: { success: true, data: { removed: true, images: [imgB] } } }),
+    },
+  );
+
+  let ok;
+  await act(async () => {
+    ok = await w.latest.mergeQueuedMessages();
+    await sleep(30);
+  });
+  assert.equal(ok, true);
+  const sent = callsTo("POST", "/api/agent/").find((c) => c.body?.type === "follow_up");
+  assert.equal(sent?.body.message, "first task");
+  assert.deepEqual(sent?.body.images, [
+    { type: "image", ...imgA },
+    { type: "image", ...imgB },
+  ]);
+  assert.deepEqual(w.latest.notices, []);
+});
+
+test("mergeQueuedMessages orders mixed steering and followUp items as a single steer", async () => {
+  resetWorld();
+  primeSession("merge-mixed", [userMsg("u0", "q")]);
+  const { w, es } = await startRun("merge-mixed", "run");
+  await act(() => es.emit({ type: "queue_update", steering: ["urgent check"], followUp: ["later step"] }));
+  world.holds.push(
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "urgent check",
+      produce: async () => ({ value: { success: true, data: { removed: true, images: [] } } }),
+    },
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "later step",
+      produce: async () => ({ value: { success: true, data: { removed: true, images: [] } } }),
+    },
+  );
+
+  let ok;
+  await act(async () => {
+    ok = await w.latest.mergeQueuedMessages();
+    await sleep(30);
+  });
+  assert.equal(ok, true);
+  const sent = callsTo("POST", "/api/agent/").find((c) => c.body?.type === "steer");
+  assert.equal(sent?.body.message, "urgent check\n\nlater step");
+});
+
+test("mergeQueuedMessages preserves remaining withdrawn items under partial race and warns when none remain", async () => {
+  resetWorld();
+  primeSession("merge-race", [userMsg("u0", "q")]);
+  const { w, es } = await startRun("merge-race", "run");
+  await act(() => es.emit({ type: "queue_update", steering: [], followUp: ["already taken", "still queued"] }));
+  world.holds.push(
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "already taken",
+      produce: async () => ({ value: { success: true, data: { removed: false } } }),
+    },
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "still queued",
+      produce: async () => ({ value: { success: true, data: { removed: true, images: [] } } }),
+    },
+  );
+
+  let ok;
+  await act(async () => {
+    ok = await w.latest.mergeQueuedMessages();
+    await sleep(30);
+  });
+  assert.equal(ok, true);
+  const reheld = callsTo("POST", "/api/agent/").find((c) => c.body?.type === "follow_up");
+  assert.equal(reheld?.body.message, "still queued");
+
+  // When every entry was already delivered before withdrawal, warns and skips enqueue
+  resetWorld();
+  primeSession("merge-empty", [userMsg("u0", "q")]);
+  const run2 = await startRun("merge-empty", "run");
+  await act(() => run2.es.emit({ type: "queue_update", steering: [], followUp: ["one", "two"] }));
+  world.holds.push(
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "one",
+      produce: async () => ({ value: { success: true, data: { removed: false } } }),
+    },
+    {
+      match: (method, _url, body) => method === "POST" && body?.type === "remove_queued_message" && body.message === "two",
+      produce: async () => ({ value: { success: true, data: { removed: false } } }),
+    },
+  );
+  let ok2;
+  await act(async () => {
+    ok2 = await run2.w.latest.mergeQueuedMessages();
+    await sleep(30);
+  });
+  assert.equal(ok2, false);
+  assert.deepEqual(callsTo("POST", "/api/agent/").filter((c) => c.body?.type === "follow_up" || c.body?.type === "steer"), []);
+  assert.deepEqual(run2.w.latest.notices.map((n) => n.type), ["warning"]);
+});
+
 // Stop must neither lose a queued message nor let omp run it: omp starts a
 // queued steer as soon as an abort lands (#130 saw follow-ups replay after the
 // next reply). Withdraw first, like the TUI's Esc, and hand the text back.

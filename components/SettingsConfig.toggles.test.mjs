@@ -45,13 +45,13 @@ function fakeSettings(t, get) {
 // Two overlapping PUTs can resolve out of order and leave the UI showing the
 // opposite of the server value — for the agent-tools toggle, a security
 // boundary. Each switch must take no second change until its save lands.
-for (const [label, body] of [
-  ["Resume running sessions after a restart", '{"autoResumeSessions":true}'],
-  ["Agent tools (cross-session)", '{"agentToolsEnabled":true}'],
+for (const [tab, label, body] of [
+  ["system", "Resume running sessions after a restart", '{"autoResumeSessions":true}'],
+  ["safety", "Agent tools (cross-session)", '{"agentToolsEnabled":true}'],
 ]) {
   test(`${label}: the switch takes no second change until its save lands`, async (t) => {
     const puts = fakeSettings(t, () => Response.json({ autoResumeSessions: false, agentToolsEnabled: false }));
-    const { container } = render(createElement(SettingsConfig, settingsProps));
+    const { container } = render(createElement(SettingsConfig, { ...settingsProps, activeTab: tab }));
     await settle();
     const toggle = within(container).getByRole("switch", { name: label });
     assert.equal(toggle.disabled, false);

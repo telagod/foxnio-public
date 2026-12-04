@@ -17,6 +17,8 @@ interface Props {
   open?: boolean;
   /** Called when the button is clicked in inline mode */
   onToggle?: () => void;
+  /** When true, omits the inline button and renders only the anchored dropdown panel. */
+  hideTrigger?: boolean;
   /** Whether a session is currently active (used to show appropriate empty reason) */
   hasSession?: boolean;
 }
@@ -254,7 +256,7 @@ const TreeNodeView = memo(function TreeNodeView({ node, activePathIds, depth, is
   return true;
 });
 
-export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, containerRef, open: openProp, onToggle, hasSession }: Props) {
+export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, containerRef, open: openProp, onToggle, hideTrigger = false, hasSession }: Props) {
   const { t } = useI18n();
   const [openInternal, setOpenInternal] = useState(false);
   const open = openProp !== undefined ? openProp : openInternal;
@@ -353,22 +355,24 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
 
   if (inline) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "center" }}>
-        <button
-          ref={btnRef}
-          onClick={() => onToggle ? onToggle() : setOpenInternal((v) => !v)}
-          className="shell-toolbar-btn ui-focus-ring"
-          style={{
-            background: open ? "var(--bg-selected)" : undefined,
-            color: open ? "var(--text)" : undefined,
-          }}
-          title={t("branchNavigator.branches")}
-          aria-label={t("branchNavigator.branches")}
-          aria-haspopup="menu"
-          aria-expanded={open}
-        >
-          {branchIcon}
-        </button>
+      <div style={{ height: hideTrigger ? 0 : "100%", display: "flex", alignItems: "center" }}>
+        {!hideTrigger && (
+          <button
+            ref={btnRef}
+            onClick={() => onToggle ? onToggle() : setOpenInternal((v) => !v)}
+            className="shell-toolbar-btn ui-focus-ring"
+            style={{
+              background: open ? "var(--bg-selected)" : undefined,
+              color: open ? "var(--text)" : undefined,
+            }}
+            title={t("branchNavigator.branches")}
+            aria-label={t("branchNavigator.branches")}
+            aria-haspopup="menu"
+            aria-expanded={open}
+          >
+            {branchIcon}
+          </button>
+        )}
         {open && dropdownPos && (
           <div data-branch-panel className="dropdown-surface" style={{
             position: "fixed",

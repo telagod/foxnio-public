@@ -3,77 +3,208 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { manifestHref, THEME_COLOR_COOKIE } from "@/lib/manifest-theme";
 
-export type LightTheme = "light" | "one-light" | "catppuccin-latte" | "rose-pine-dawn";
-export type DarkTheme =
-  | "dark"
-  | "omp"
-  | "dracula"
-  | "harbor"
-  | "one-dark-pro"
-  | "rose-pine"
-  | "catppuccin-mocha"
-  | "gruvbox-dark"
-  | "nord"
-  | "tokyo-night";
-
-export type Theme = LightTheme | DarkTheme;
+export type AppearanceMode = "light" | "dark" | "system";
+export type ResolvedMode = "light" | "dark";
+export type ColorScheme = "foxnio" | "warm" | "midnight" | "slate";
+export type Theme = `${ColorScheme}-${ResolvedMode}`;
 export type ThemePreference = Theme | "system";
+
+export type ColorSchemeVariant = {
+  bg: string;
+  /** `--bg-panel`, the top bar's color: browser and Android system bars blend into it. */
+  panel: string;
+  composer: string;
+  userBg: string;
+  border: string;
+  accent: string;
+  text: string;
+};
+
+export type ColorSchemeDefinition = {
+  id: ColorScheme;
+  nameKey: string;
+  descKey: string;
+  fallbackName: string;
+  fallbackDesc: string;
+  light: ColorSchemeVariant;
+  dark: ColorSchemeVariant;
+};
 
 export type ThemeDefinition = {
   id: Theme;
+  scheme: ColorScheme;
   name: string;
-  mode: "light" | "dark";
+  mode: ResolvedMode;
   bg: string;
-  /** `--bg-panel`, the top bar's color: browser and Android system bars blend into it. */
   panel: string;
   accent: string;
 };
 
-export const LIGHT_THEMES: ReadonlyArray<ThemeDefinition> = [
-  { id: "light", name: "Light (default)", mode: "light", bg: "#FAF9F6", panel: "#F2F0EA", accent: "#B03E22" },
-  { id: "one-light", name: "One Light", mode: "light", bg: "#FAFAFA", panel: "#F0F0F0", accent: "#2F65D9" },
-  { id: "catppuccin-latte", name: "Catppuccin Latte", mode: "light", bg: "#EFF1F5", panel: "#E6E9EF", accent: "#1E66F5" },
-  { id: "rose-pine-dawn", name: "Rosé Pine Dawn", mode: "light", bg: "#FAF4ED", panel: "#FFFAF3", accent: "#286983" },
+export const COLOR_SCHEMES: ReadonlyArray<ColorSchemeDefinition> = [
+  {
+    id: "foxnio",
+    nameKey: "themeScheme.foxnio.name",
+    descKey: "themeScheme.foxnio.desc",
+    fallbackName: "FOXNIO Graphite",
+    fallbackDesc: "Neutral graphite & crisp frost with coral accent",
+    dark: {
+      bg: "#17171B",
+      panel: "#141416",
+      composer: "#202026",
+      userBg: "#23232A",
+      border: "#27272E",
+      accent: "#F2845C",
+      text: "#ECECEF",
+    },
+    light: {
+      bg: "#FFFFFF",
+      panel: "#F4F4F6",
+      composer: "#FFFFFF",
+      userBg: "#F3F3F6",
+      border: "#E4E4E9",
+      accent: "#C24E2A",
+      text: "#18181B",
+    },
+  },
+  {
+    id: "warm",
+    nameKey: "themeScheme.warm.name",
+    descKey: "themeScheme.warm.desc",
+    fallbackName: "Warm Paper",
+    fallbackDesc: "Editorial paper & warm ember for long reading",
+    dark: {
+      bg: "#1A1815",
+      panel: "#141210",
+      composer: "#211E1A",
+      userBg: "#28241F",
+      border: "#332E27",
+      accent: "#E48259",
+      text: "#ECE6DC",
+    },
+    light: {
+      bg: "#FAF8F4",
+      panel: "#F2EFE9",
+      composer: "#FDFBF8",
+      userBg: "#F2EAE0",
+      border: "#E2DCD2",
+      accent: "#B03E22",
+      text: "#292520",
+    },
+  },
+  {
+    id: "midnight",
+    nameKey: "themeScheme.midnight.name",
+    descKey: "themeScheme.midnight.desc",
+    fallbackName: "Midnight OLED",
+    fallbackDesc: "True-black OLED contrast & crisp daylight",
+    dark: {
+      bg: "#050507",
+      panel: "#000000",
+      composer: "#0D0D11",
+      userBg: "#14141A",
+      border: "#22222A",
+      accent: "#6ED6E8",
+      text: "#F4F4F7",
+    },
+    light: {
+      bg: "#FFFFFF",
+      panel: "#F3F5F8",
+      composer: "#FFFFFF",
+      userBg: "#EFF3F8",
+      border: "#DFE5EE",
+      accent: "#1D5FD6",
+      text: "#0F172A",
+    },
+  },
+  {
+    id: "slate",
+    nameKey: "themeScheme.slate.name",
+    descKey: "themeScheme.slate.desc",
+    fallbackName: "Nordic Slate",
+    fallbackDesc: "Low-fatigue cool slate tuned for code & diffs",
+    dark: {
+      bg: "#151922",
+      panel: "#10131A",
+      composer: "#1B202C",
+      userBg: "#212736",
+      border: "#2A3244",
+      accent: "#74A9FF",
+      text: "#E6ECF5",
+    },
+    light: {
+      bg: "#F9FBFD",
+      panel: "#EFF3F8",
+      composer: "#FFFFFF",
+      userBg: "#EBF1F8",
+      border: "#DCE4EF",
+      accent: "#255FD1",
+      text: "#1A2230",
+    },
+  },
 ];
 
-export const DARK_THEMES: ReadonlyArray<ThemeDefinition> = [
-  { id: "omp", name: "OMP Midnight", mode: "dark", bg: "#000000", panel: "#0A0A0C", accent: "#EC5BAB" },
-  { id: "dark", name: "Dark", mode: "dark", bg: "#1B1916", panel: "#231F1B", accent: "#E07B54" },
-  { id: "dracula", name: "Dracula", mode: "dark", bg: "#282A36", panel: "#21222C", accent: "#FF79C6" },
-  { id: "harbor", name: "Harbor", mode: "dark", bg: "#1B1B1B", panel: "#242424", accent: "#E75A50" },
-  { id: "one-dark-pro", name: "One Dark Pro", mode: "dark", bg: "#282C34", panel: "#21252B", accent: "#61AFEF" },
-  { id: "rose-pine", name: "Rosé Pine", mode: "dark", bg: "#191724", panel: "#1F1D2E", accent: "#EBBCBA" },
-  { id: "catppuccin-mocha", name: "Catppuccin Mocha", mode: "dark", bg: "#1E1E2E", panel: "#181825", accent: "#CBA6F7" },
-  { id: "gruvbox-dark", name: "Gruvbox Dark", mode: "dark", bg: "#282828", panel: "#1D2021", accent: "#FE8019" },
-  { id: "nord", name: "Nord", mode: "dark", bg: "#2E3440", panel: "#272C36", accent: "#88C0D0" },
-  { id: "tokyo-night", name: "Tokyo Night", mode: "dark", bg: "#1A1B26", panel: "#16161E", accent: "#7AA2F7" },
-];
+export const LIGHT_THEMES: ReadonlyArray<ThemeDefinition> = COLOR_SCHEMES.map((scheme) => ({
+  id: `${scheme.id}-light`,
+  scheme: scheme.id,
+  name: `${scheme.fallbackName} Light`,
+  mode: "light",
+  bg: scheme.light.bg,
+  panel: scheme.light.panel,
+  accent: scheme.light.accent,
+}));
+
+export const DARK_THEMES: ReadonlyArray<ThemeDefinition> = COLOR_SCHEMES.map((scheme) => ({
+  id: `${scheme.id}-dark`,
+  scheme: scheme.id,
+  name: `${scheme.fallbackName} Dark`,
+  mode: "dark",
+  bg: scheme.dark.bg,
+  panel: scheme.dark.panel,
+  accent: scheme.dark.accent,
+}));
 
 export const ALL_THEMES: ReadonlyArray<ThemeDefinition> = [...LIGHT_THEMES, ...DARK_THEMES];
 
-export function isDarkTheme(theme: Theme): boolean {
-  return theme !== "light" && theme !== "one-light" && theme !== "catppuccin-latte" && theme !== "rose-pine-dawn";
-}
-
-const VALID_PREFERENCES: Record<string, true> = {
-  light: true,
-  "one-light": true,
-  "catppuccin-latte": true,
-  "rose-pine-dawn": true,
-  dark: true,
-  omp: true,
-  dracula: true,
-  harbor: true,
-  "one-dark-pro": true,
-  "rose-pine": true,
-  "catppuccin-mocha": true,
-  "gruvbox-dark": true,
-  nord: true,
-  "tokyo-night": true,
-  system: true,
+const VALID_MODES: Record<string, AppearanceMode> = {
+  light: "light",
+  dark: "dark",
+  system: "system",
 };
 
-const STORAGE_KEY = "omp-theme";
+const VALID_SCHEMES: Record<string, ColorScheme> = {
+  foxnio: "foxnio",
+  warm: "warm",
+  midnight: "midnight",
+  slate: "slate",
+};
+
+const LEGACY_THEME_MAP: Record<string, { mode: AppearanceMode; scheme: ColorScheme }> = {
+  graphite: { mode: "dark", scheme: "foxnio" },
+  light: { mode: "light", scheme: "warm" },
+  "rose-pine-dawn": { mode: "light", scheme: "warm" },
+  dark: { mode: "dark", scheme: "warm" },
+  "gruvbox-dark": { mode: "dark", scheme: "warm" },
+  "rose-pine": { mode: "dark", scheme: "warm" },
+  harbor: { mode: "dark", scheme: "warm" },
+  omp: { mode: "dark", scheme: "midnight" },
+  dracula: { mode: "dark", scheme: "midnight" },
+  "one-light": { mode: "light", scheme: "slate" },
+  "catppuccin-latte": { mode: "light", scheme: "slate" },
+  "tokyo-night": { mode: "dark", scheme: "slate" },
+  nord: { mode: "dark", scheme: "slate" },
+  "one-dark-pro": { mode: "dark", scheme: "slate" },
+  "catppuccin-mocha": { mode: "dark", scheme: "slate" },
+  system: { mode: "system", scheme: "foxnio" },
+};
+
+export const MODE_STORAGE_KEY = "omp-theme-mode";
+export const SCHEME_STORAGE_KEY = "omp-theme-scheme";
+export const LEGACY_STORAGE_KEY = "omp-theme";
+
+const DEFAULT_MODE: AppearanceMode = "dark";
+const DEFAULT_SCHEME: ColorScheme = "foxnio";
+const DEFAULT_SNAPSHOT = `${DEFAULT_MODE}:${DEFAULT_SCHEME}`;
+
 const listeners = new Set<() => void>();
 
 function subscribe(cb: () => void): () => void {
@@ -81,36 +212,74 @@ function subscribe(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
-function storedPreference(): ThemePreference {
-  if (typeof window === "undefined") return "omp";
+export function isDarkTheme(theme: Theme): boolean {
+  return theme.endsWith("-dark");
+}
+
+export function migrateLegacyTheme(raw: string | null | undefined): { mode: AppearanceMode; scheme: ColorScheme } | null {
+  if (!raw) return null;
+  if (LEGACY_THEME_MAP[raw]) return LEGACY_THEME_MAP[raw];
+  const match = raw.match(/^(foxnio|warm|midnight|slate)-(light|dark)$/);
+  if (match) {
+    return {
+      scheme: match[1] as ColorScheme,
+      mode: match[2] as AppearanceMode,
+    };
+  }
+  return null;
+}
+
+export function resolveTheme(mode: AppearanceMode, scheme: ColorScheme, prefersDark = false): Theme {
+  const resolvedMode: ResolvedMode = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+  return `${scheme}-${resolvedMode}`;
+}
+
+export function nextAppearanceMode(mode: AppearanceMode): AppearanceMode {
+  if (mode === "light") return "dark";
+  if (mode === "dark") return "system";
+  return "light";
+}
+
+function readStoredState(): { mode: AppearanceMode; scheme: ColorScheme } {
+  if (typeof window === "undefined") {
+    return { mode: DEFAULT_MODE, scheme: DEFAULT_SCHEME };
+  }
   try {
-    const value = localStorage.getItem(STORAGE_KEY);
-    if (value && VALID_PREFERENCES[value]) {
-      return value as ThemePreference;
+    const storedMode = localStorage.getItem(MODE_STORAGE_KEY);
+    const storedScheme = localStorage.getItem(SCHEME_STORAGE_KEY);
+    if (storedMode && VALID_MODES[storedMode] && storedScheme && VALID_SCHEMES[storedScheme]) {
+      return { mode: VALID_MODES[storedMode], scheme: VALID_SCHEMES[storedScheme] };
     }
-    return "omp";
+    const migrated = migrateLegacyTheme(localStorage.getItem(LEGACY_STORAGE_KEY));
+    const mode = (storedMode && VALID_MODES[storedMode]) || migrated?.mode || DEFAULT_MODE;
+    const scheme = (storedScheme && VALID_SCHEMES[storedScheme]) || migrated?.scheme || DEFAULT_SCHEME;
+    return { mode, scheme };
   } catch {
-    return "omp";
+    return { mode: DEFAULT_MODE, scheme: DEFAULT_SCHEME };
   }
 }
 
-export function resolveTheme(preference: ThemePreference, prefersDark = false): Theme {
-  if (preference === "omp") return "omp";
-  if (preference === "system") return prefersDark ? "dark" : "light";
-  return preference;
+function storedSnapshotKey(): string {
+  const { mode, scheme } = readStoredState();
+  return `${mode}:${scheme}`;
 }
 
-export function nextThemePreference(preference: ThemePreference): ThemePreference {
-  if (preference === "light") return "dark";
-  if (preference === "dark") return "omp";
-  if (preference === "omp") return "system";
-  if (preference === "system") return "light";
-  return isDarkTheme(preference as Theme) ? "light" : "dark";
+function parseSnapshotKey(snapshot: string): { mode: AppearanceMode; scheme: ColorScheme } {
+  const [rawMode, rawScheme] = snapshot.split(":");
+  return {
+    mode: VALID_MODES[rawMode ?? ""] ?? DEFAULT_MODE,
+    scheme: VALID_SCHEMES[rawScheme ?? ""] ?? DEFAULT_SCHEME,
+  };
+}
+
+function getServerSnapshot(): string {
+  return DEFAULT_SNAPSHOT;
 }
 
 export function applyDomTheme(theme: Theme): void {
   if (typeof document === "undefined") return;
   const dark = isDarkTheme(theme);
+  const [scheme, resolvedMode] = theme.split("-") as [ColorScheme, ResolvedMode];
   const cl = document.documentElement.classList;
   const toRemove: string[] = [];
   cl.forEach((cls) => {
@@ -118,12 +287,14 @@ export function applyDomTheme(theme: Theme): void {
   });
   toRemove.forEach((cls) => cl.remove(cls));
 
-  cl.toggle("dark", dark && theme !== "omp");
-  cl.toggle("omp", theme === "omp");
-  if (theme !== "omp") {
-    cl.add(`theme-${theme}`);
-  }
+  cl.toggle("dark", dark);
+  cl.toggle("omp", theme === "midnight-dark");
+  cl.add(`theme-${theme}`);
+
   document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.setAttribute("data-color-scheme", scheme);
+  document.documentElement.setAttribute("data-color-mode", resolvedMode);
+
   const color = ALL_THEMES.find((definition) => definition.id === theme)?.panel;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta && color) meta.setAttribute("content", color);
@@ -137,22 +308,22 @@ export function applyDomTheme(theme: Theme): void {
   if (manifest && manifest.getAttribute("href") !== href) manifest.setAttribute("href", href);
 }
 
-function applyTheme(preference: ThemePreference): void {
-  const theme = resolveTheme(preference, window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+function applyThemeState(mode: AppearanceMode, scheme: ColorScheme): void {
+  const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? false;
+  const theme = resolveTheme(mode, scheme, prefersDark);
   applyDomTheme(theme);
   try {
-    localStorage.setItem(STORAGE_KEY, preference);
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+    localStorage.setItem(SCHEME_STORAGE_KEY, scheme);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
     // Theme selection remains usable when storage is unavailable.
   }
   listeners.forEach((cb) => cb());
 }
 
-function getServerSnapshot(): ThemePreference {
-  return "omp";
-}
-
 type ToggleOrigin = { x: number; y: number };
+
 function motionDurationMs(variable: string, fallback: number): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue(variable).trim();
   if (raw.endsWith("ms")) {
@@ -166,19 +337,43 @@ function motionDurationMs(variable: string, fallback: number): number {
   return fallback;
 }
 
+function runWithViewTransition(apply: () => void, origin?: ToggleOrigin): void {
+  const reduceMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const supportsVT = typeof document !== "undefined" && typeof document.startViewTransition === "function";
+  if (!supportsVT || reduceMotion) {
+    apply();
+    return;
+  }
+
+  const x = origin?.x ?? window.innerWidth / 2;
+  const y = origin?.y ?? window.innerHeight / 2;
+  const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+  const transition = document.startViewTransition(apply);
+  transition.ready
+    .then(() => {
+      const styles = getComputedStyle(document.documentElement);
+      document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`] },
+        {
+          duration: motionDurationMs("--dur-theme", 450),
+          easing: styles.getPropertyValue("--ease-out-warm").trim() || "ease-out",
+          pseudoElement: "::view-transition-new(root)",
+        },
+      );
+    })
+    .catch(() => {});
+  transition.finished?.catch(() => {});
+}
 
 export function useTheme() {
-  const preference = useSyncExternalStore(subscribe, storedPreference, getServerSnapshot);
+  const snapshot = useSyncExternalStore(subscribe, storedSnapshotKey, getServerSnapshot);
+  const { mode, scheme } = parseSnapshotKey(snapshot);
   // The OS preference is browser-only. Deferring it until after hydration keeps
-  // the initial client tree identical to the server's omp snapshot.
+  // the initial client tree identical to the server's snapshot.
   const [hydrated, setHydrated] = useState(false);
   const [osDark, setOsDark] = useState(false);
   useEffect(() => { setHydrated(true); }, []);
-  // Track the OS color scheme in state so an OS light/dark flip changes the
-  // snapshot and re-renders isDark consumers, even when the stored preference
-  // itself ("system") is unchanged. Registered unconditionally at subscription
-  // time: consumers on an explicit light/dark preference still keep osDark
-  // fresh for when they switch back to system.
+
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -187,54 +382,63 @@ export function useTheme() {
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, []);
+
   const prefersDark = hydrated && osDark;
-  const theme = resolveTheme(preference, prefersDark);
-  // Heal the DOM class on mount: stored preferences can predate the current
-  // default, and pre-paint only runs on full page loads —
-  // without this, hot-reloaded windows keep stale classes until restarted.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const current = resolveTheme(preference, window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
-    applyDomTheme(current);
-  }, [preference]);
+  const theme = resolveTheme(mode, scheme, prefersDark);
 
   useEffect(() => {
-    if (preference !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    if (typeof window === "undefined") return;
+    const current = resolveTheme(mode, scheme, window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? false);
+    applyDomTheme(current);
+  }, [mode, scheme]);
+
+  useEffect(() => {
+    if (mode !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
-      const current = resolveTheme("system", media.matches);
-      applyDomTheme(current);
+      applyDomTheme(resolveTheme("system", scheme, media.matches));
     };
     onChange();
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
-  }, [preference]);
+  }, [mode, scheme]);
 
-  const setTheme = useCallback((next: ThemePreference, origin?: ToggleOrigin) => {
-    const apply = () => applyTheme(next);
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    const supportsVT = typeof document.startViewTransition === "function";
-    if (!supportsVT || reduceMotion) {
-      apply();
-      return;
-    }
-
-    const x = origin?.x ?? window.innerWidth / 2;
-    const y = origin?.y ?? window.innerHeight / 2;
-    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
-    const transition = document.startViewTransition(apply);
-    transition.ready.then(() => {
-      const styles = getComputedStyle(document.documentElement);
-      document.documentElement.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`] }, {
-        duration: motionDurationMs("--dur-theme", 450),
-        easing: styles.getPropertyValue("--ease-out-warm").trim() || "ease-out",
-        pseudoElement: "::view-transition-new(root)",
-      });
-    }).catch(() => {});
-    transition.finished?.catch(() => {});
+  const setMode = useCallback((nextMode: AppearanceMode, origin?: ToggleOrigin) => {
+    const latest = readStoredState();
+    runWithViewTransition(() => applyThemeState(nextMode, latest.scheme), origin);
   }, []);
 
-  const toggleTheme = useCallback((origin?: ToggleOrigin) => setTheme(nextThemePreference(preference), origin), [preference, setTheme]);
+  const setScheme = useCallback((nextScheme: ColorScheme, origin?: ToggleOrigin) => {
+    const latest = readStoredState();
+    runWithViewTransition(() => applyThemeState(latest.mode, nextScheme), origin);
+  }, []);
 
-  return { theme, preference, isDark: isDarkTheme(theme), setTheme, toggleTheme };
+  const setTheme = useCallback((next: Theme | AppearanceMode, origin?: ToggleOrigin) => {
+    const latest = readStoredState();
+    if (next === "light" || next === "dark" || next === "system") {
+      runWithViewTransition(() => applyThemeState(next, latest.scheme), origin);
+      return;
+    }
+    const parsed = migrateLegacyTheme(next);
+    if (parsed) {
+      runWithViewTransition(() => applyThemeState(parsed.mode, parsed.scheme), origin);
+    }
+  }, []);
+
+  const toggleMode = useCallback((origin?: ToggleOrigin) => {
+    const latest = readStoredState();
+    runWithViewTransition(() => applyThemeState(nextAppearanceMode(latest.mode), latest.scheme), origin);
+  }, []);
+
+  return {
+    theme,
+    mode,
+    scheme,
+    isDark: isDarkTheme(theme),
+    setMode,
+    setScheme,
+    toggleMode,
+    setTheme,
+    toggleTheme: toggleMode,
+  };
 }

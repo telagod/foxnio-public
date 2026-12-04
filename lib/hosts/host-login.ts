@@ -178,14 +178,31 @@ async function mutateConfig(update: (saved: HostConfig) => void): Promise<void> 
 
 /** Upsert one URL, preserving the legacy primary and all other links.
  * Local bootstrap selects/validates its shared token inside the same lock. */
-export async function addHostLink(input: HostLink | (() => HostLink)): Promise<void> {
+export async function addHostLink(
+  input: HostLink | (() => HostLink),
+  options?: { promoteLoopbackPrimary?: boolean },
+): Promise<void> {
   await mutateConfig((saved) => {
     const link = normalizeLink(typeof input === "function" ? input() : input);
     const links = configLinks(saved);
     const index = links.findIndex(({ url }) => trimUrl(url) === link.url);
     if (index === -1) links.push(link);
     else links[index] = { ...links[index], ...link };
-    if (saved.url === undefined || trimUrl(saved.url) === link.url) Object.assign(saved, link); // v6 daemons only read the top-level pair.
+    let savedIsLoopback = false;
+    if (saved.url !== undefined) {
+      try {
+        savedIsLoopback = isLoopbackHost(new URL(saved.url).hostname);
+      } catch {
+        savedIsLoopback = false;
+      }
+    }
+    if (
+      saved.url === undefined
+      || trimUrl(saved.url) === link.url
+      || (options?.promoteLoopbackPrimary && savedIsLoopback)
+    ) {
+      Object.assign(saved, link); // v6 daemons only read the top-level pair.
+    }
     saved.links = links;
   });
 }

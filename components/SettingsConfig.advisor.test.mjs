@@ -7,17 +7,23 @@ import { SettingsConfig } from "./SettingsConfig";
 
 const noop = () => {};
 
-/** Render the real Agent & Intelligence panel with a stubbed settings API. */
-async function renderIntelligenceTab(t, { advisorEnabled = true } = {}) {
+/** Render Models & Providers → Models & Roles with a stubbed settings API. */
+async function renderAdvisorRolesTab(t, { advisorEnabled = true } = {}) {
   const puts = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options = {}) => {
-    if (String(url) === "/api/omp-settings" && (options.method ?? "GET") === "PUT") {
+    const u = String(url);
+    if (u === "/api/omp-settings" && (options.method ?? "GET") === "PUT") {
       const settings = JSON.parse(options.body).settings;
       puts.push(settings);
       return Response.json({ success: true, settings });
     }
-    if (String(url) === "/api/omp-settings") return Response.json({ settings: { advisor: { enabled: advisorEnabled } } });
+    if (u === "/api/omp-settings") return Response.json({ settings: { advisor: { enabled: advisorEnabled } } });
+    if (u === "/api/models-config") return Response.json({ providers: {} });
+    if (u === "/api/auth/providers") return Response.json({ providers: [] });
+    if (u === "/api/auth/all-providers") return Response.json({ providers: [] });
+    if (u === "/api/models") return Response.json({ modelList: [], connectedProviders: [] });
+    if (u === "/api/model-roles") return Response.json({ roles: {} });
     return Response.json({});
   };
   const container = document.createElement("div");
@@ -30,7 +36,7 @@ async function renderIntelligenceTab(t, { advisorEnabled = true } = {}) {
   });
   await act(async () => {
     root.render(createElement(SettingsConfig, {
-      activeTab: "intelligence",
+      activeTab: "providers",
       toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
       hideToolActivity: false, onHideToolActivityChange: noop,
       expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
@@ -43,15 +49,21 @@ async function renderIntelligenceTab(t, { advisorEnabled = true } = {}) {
       onRequestAppUpdate: noop, onSelectTab: noop, onClose: noop,
     }));
   });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 35)));
+  const rolesBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("Models & Roles"));
+  assert.ok(rolesBtn, "Models & Roles segmented tab button should render");
+  await act(async () => {
+    rolesBtn.click();
+  });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 35)));
   return { container, puts };
 }
 
 const advisorSwitch = (container) => container.querySelector('[data-search-id="advisor-enabled"] button[role="switch"]');
 
-test("Agent & Intelligence exposes the Advisor default and persists it", async (t) => {
-  const { container, puts } = await renderIntelligenceTab(t, { advisorEnabled: true });
-  assert.ok(container.textContent.includes("Advisor"), "no Advisor section in the intelligence tab");
+test("Models & Roles exposes the Advisor default toggle and persists it", async (t) => {
+  const { container, puts } = await renderAdvisorRolesTab(t, { advisorEnabled: true });
+  assert.ok(container.textContent.includes("Advisor"), "no Advisor section in the Models & Roles tab");
   const toggle = advisorSwitch(container);
   assert.ok(toggle, "no Advisor toggle");
   assert.equal(toggle.getAttribute("aria-checked"), "true");
@@ -62,7 +74,7 @@ test("Agent & Intelligence exposes the Advisor default and persists it", async (
 });
 
 test("the Advisor toggle reflects a disabled global default", async (t) => {
-  const { container } = await renderIntelligenceTab(t, { advisorEnabled: false });
+  const { container } = await renderAdvisorRolesTab(t, { advisorEnabled: false });
   const toggle = advisorSwitch(container);
   assert.ok(toggle, "no Advisor toggle");
   assert.equal(toggle.getAttribute("aria-checked"), "false");

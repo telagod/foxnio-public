@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, memo, KeyboardEvent } from "react";
+import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, memo, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ClipboardPaste, CornerDownRight, ListChecks, Loader2, Maximize2, Mic, Paperclip, Plus, RotateCw, Shrink, Snail, Sparkles, Terminal, Wrench, X, Zap } from "lucide-react";
 import { getSubmitDuringRunBehavior, isWordCompletionEnabled } from "@/lib/composer-prefs";
@@ -256,6 +256,8 @@ interface Props {
   onRemoveQueuedMessage?: (text: string, queue: "steering" | "followUp") => Promise<ChatDraftImage[] | false>;
   /** Promote the first matching native follow-up into steering. */
   onPromoteQueuedToSteer?: (text: string) => void | Promise<void>;
+  /** Combine all pending queued messages into a single queued message. */
+  onMergeQueuedMessages?: () => Promise<boolean>;
   slashCommands?: SlashCommandInfo[];
   slashCommandsLoading?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
@@ -281,6 +283,10 @@ interface Props {
   statusText?: string | null;
   /** Open Settings → API Keys & Providers from the model picker footer. */
   onOpenProviders?: () => void;
+  /** Compact leading slot rendered inside the toolbar (e.g. new-session workspace pill). */
+  leadingToolbarSlot?: ReactNode;
+  /** True when rendered in the centered empty-session hero stage. */
+  hero?: boolean;
 }
 
 export interface ChatInputHandle {
@@ -391,6 +397,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   generationSpeed,
   onRemoveQueuedMessage,
   onPromoteQueuedToSteer,
+  onMergeQueuedMessages,
   draftKey = "new:unassigned",
   uploadHostId = LOCAL_HOST_ID,
   resolveUploadHost,
@@ -403,6 +410,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onMinimize,
   statusText,
   onOpenProviders,
+  leadingToolbarSlot,
+  hero = false,
 }: Props, ref) {
   const isMobile = useIsMobile();
   // Read per render so a Settings change applies on the next keystroke.
@@ -1215,12 +1224,44 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     });
   }), [setValue, setPromptOnly]);
 
-  useLayoutEffect(() => {
+  const syncTextareaHeight = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
+    if (!ta.value) {
+      ta.style.height = "auto";
+      return;
+    }
+    const prevHeight = ta.style.height;
     ta.style.height = "auto";
-    if (value) ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
-  }, [value, bashMode]); // the shell font changes the wrapping without changing the value
+    if (ta.scrollHeight > 0) {
+      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+    } else {
+      // Hidden inside a minimized/collapsed dock: preserve previous inline height
+      ta.style.height = prevHeight || "auto";
+    }
+  }, []);
+
+  const closeEditorFullscreen = useCallback(() => {
+    setEditorFullscreen(false);
+    requestAnimationFrame(() => {
+      syncTextareaHeight();
+      textareaRef.current?.focus();
+    });
+  }, [syncTextareaHeight]);
+
+  useLayoutEffect(() => {
+    syncTextareaHeight();
+  }, [value, bashMode, hero, syncTextareaHeight]); // the shell font changes the wrapping without changing the value
+
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      syncTextareaHeight();
+    });
+    ro.observe(ta);
+    return () => ro.disconnect();
+  }, [syncTextareaHeight]);
   useEffect(() => {
     return () => {
       // Drop any reads still in flight when the composer goes away entirely
@@ -1959,6 +2000,22 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!firstQueued) return;
     void handleQueueAction(firstQueued, "steer");
   }, [firstQueued, handleQueueAction]);
+
+  const handleQueuedMerge = useCallback(async () => {
+    if (queueActionPendingRef.current || submissionBlockedRef.current || queuedCount < 2 || !onMergeQueuedMessages) return;
+    queueActionPendingRef.current = true;
+    setQueueActionPending(true);
+    try {
+      const merged = await onMergeQueuedMessages();
+      setQueuedDeleteTarget(null);
+      if (merged) setQueueExpanded(false);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      queueActionPendingRef.current = false;
+      setQueueActionPending(false);
+    }
+  }, [queuedCount, onMergeQueuedMessages]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = filteredSlashCommands.length - 1;
@@ -3003,22 +3060,25 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             );
           })()}
-        {/* Queued prompts panel / bar — attached to composer's top edge.
-            When 1 item: compact single row. When multiple items: compact row with expand toggle, or full list when expanded. */}
+        <div
+          className="composer-surface-stack"
+          data-btw={btwMode ? "true" : undefined}
+          data-shell={shellMode}
+        >
+        {/* Queued prompts panel / bar — attached inside composer's unified stack. */}
         {queuedCount > 0 && (
           <div
             aria-label={t("chatInput.queuedPrompts")}
+            className="composer-attached-tray"
             style={{
-              border: "1px solid var(--border)",
-              borderBottom: "none",
-              borderRadius: "var(--radius-card) var(--radius-card) 0 0",
               background: "var(--bg-panel)",
+              borderBottom: "1px solid var(--border-subtle)",
               overflow: "hidden",
             }}
           >
             {queuedCount === 1 ? (
               <div style={{
-                padding: "5px 8px 5px 12px",
+                padding: "7px 10px 7px 14px",
                 display: "flex",
                 alignItems: "center",
                 gap: 8,
@@ -3026,11 +3086,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               }}>
                 <span style={{
                   flexShrink: 0,
+                  whiteSpace: "nowrap",
                   fontSize: 10,
                   fontWeight: 600,
-                  letterSpacing: "0.06em",
+                  letterSpacing: "0.05em",
                   textTransform: "uppercase",
-                  color: "var(--text-muted)",
+                  padding: "1px 6px",
+                  borderRadius: 4,
+                  background: firstQueued?.kind === "steer" ? "color-mix(in srgb, var(--accent) 15%, transparent)" : "var(--bg)",
+                  border: `1px solid ${firstQueued?.kind === "steer" ? "var(--accent)" : "var(--border)"}`,
+                  color: firstQueued?.kind === "steer" ? "var(--accent)" : "var(--text-muted)",
                 }}>
                   {firstQueued?.kind === "steer" ? t("chatInput.queuedSteer") : t("chatInput.queuedFollowUp")}
                 </span>
@@ -3043,7 +3108,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
                     fontSize: 12,
-                    color: "var(--text-muted)",
+                    color: "var(--text)",
                   }}
                 >
                   {firstQueued?.origin?.kind === "session" && firstQueued.origin.session
@@ -3053,27 +3118,30 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       : ""}
                   {firstQueued?.text}
                 </span>
-                <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
-                  {t("chatInput.queuedEdit")}
-                </QueuedActionButton>
-                <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedDelete} title={t("chatInput.queuedDeleteTitle")}>
-                  {t("chatInput.queuedDelete")}
-                </QueuedActionButton>
-                {firstQueued?.kind === "follow-up" && (
-                  <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={handleQueuedSteer} title={t("chatInput.queuedSteerTitle")} accent>
-                    {t("chatInput.queuedSteerAction")}
+                <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+                  <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedEdit} title={t("chatInput.queuedEditTitle")}>
+                    {t("chatInput.queuedEdit")}
                   </QueuedActionButton>
-                )}
+                  <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={handleQueuedDelete} title={t("chatInput.queuedDeleteTitle")}>
+                    {t("chatInput.queuedDelete")}
+                  </QueuedActionButton>
+                  {firstQueued?.kind === "follow-up" && (
+                    <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={handleQueuedSteer} title={t("chatInput.queuedSteerTitle")} accent>
+                      {t("chatInput.queuedSteerAction")}
+                    </QueuedActionButton>
+                  )}
+                </div>
               </div>
             ) : (
               <div>
                 <div style={{
-                  padding: "5px 8px 5px 12px",
+                  padding: "7px 10px 7px 14px",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 8,
-                  borderBottom: queueExpanded ? "1px solid var(--border)" : "none",
+                  minWidth: 0,
+                  borderBottom: queueExpanded ? "1px solid var(--border-subtle)" : "none",
                 }}>
                   <button
                     type="button"
@@ -3089,12 +3157,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       padding: 0,
                       cursor: "pointer",
                       color: "var(--text-muted)",
-                      fontSize: 11,
+                      fontSize: 11.5,
                       fontWeight: 600,
-                      letterSpacing: "0.04em",
-                      textTransform: "uppercase",
+                      letterSpacing: "0.03em",
                       minWidth: 0,
                       flex: 1,
+                      overflow: "hidden",
                       textAlign: "left",
                     }}
                   >
@@ -3108,17 +3176,20 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       }}
                       aria-hidden
                     />
-                    <span>{t("chatInput.queuedPrompts")}</span>
-                    <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 10 }}>({queuedCount})</span>
+                    <span style={{ whiteSpace: "nowrap", flexShrink: 0 }}>{t("chatInput.queuedPrompts")}</span>
+                    <span style={{ whiteSpace: "nowrap", flexShrink: 0, color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 10.5 }}>({queuedCount})</span>
                     {!queueExpanded && firstQueued && (
                       <span
+                        title={firstQueued.text}
                         style={{
-                          marginLeft: 4,
+                          flex: 1,
+                          minWidth: 0,
+                          marginLeft: 2,
                           color: "var(--text-dim)",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
-                          fontSize: 11,
+                          fontSize: 11.5,
                           fontWeight: 400,
                           textTransform: "none",
                         }}
@@ -3133,20 +3204,22 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     )}
                   </button>
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                    <button
-                      type="button"
+                    <QueuedActionButton
+                      testId="queued-merge-btn"
+                      disabled={submissionBlocked || queueActionPending || !onMergeQueuedMessages}
+                      onClick={() => void handleQueuedMerge()}
+                      title={t("chatInput.queuedMergeTitle")}
+                      accent
+                    >
+                      {t("chatInput.queuedMerge")}
+                    </QueuedActionButton>
+                    <QueuedActionButton
+                      testId="queued-expand-btn"
                       onClick={() => setQueueExpanded((prev) => !prev)}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        padding: "2px 6px",
-                        cursor: "pointer",
-                        color: "var(--text-dim)",
-                        fontSize: 11,
-                      }}
+                      title={queueExpanded ? t("chatInput.collapseQueued") : t("chatInput.expandQueued")}
                     >
                       {queueExpanded ? t("chatInput.collapseQueued") : t("chatInput.expandQueued")}
-                    </button>
+                    </QueuedActionButton>
                   </div>
                 </div>
                 {queueExpanded && (
@@ -3155,29 +3228,30 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     overflowY: "auto",
                     display: "flex",
                     flexDirection: "column",
-                    gap: 1,
                     background: "var(--bg-subtle)",
-                    padding: "4px 0",
                   }}>
                     {queuedEntries.map((entry, idx) => (
                       <div
                         key={`${entry.kind}:${idx}:${entry.text}`}
                         style={{
-                          padding: "4px 8px 4px 12px",
+                          padding: "6px 10px 6px 14px",
                           display: "flex",
                           alignItems: "center",
                           gap: 8,
+                          minWidth: 0,
                           background: "var(--bg-panel)",
+                          borderTop: idx > 0 ? "1px solid var(--border-subtle)" : "none",
                           fontSize: 12,
                         }}
                       >
                         <span style={{
                           flexShrink: 0,
+                          whiteSpace: "nowrap",
                           fontSize: 9.5,
                           fontWeight: 600,
                           letterSpacing: "0.05em",
                           textTransform: "uppercase",
-                          padding: "1px 4px",
+                          padding: "1px 6px",
                           borderRadius: 4,
                           background: entry.kind === "steer" ? "color-mix(in srgb, var(--accent) 15%, transparent)" : "var(--bg)",
                           border: `1px solid ${entry.kind === "steer" ? "var(--accent)" : "var(--border)"}`,
@@ -3186,11 +3260,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           {entry.kind === "steer" ? t("chatInput.queuedSteer") : t("chatInput.queuedFollowUp")}
                         </span>
                         {entry.origin?.kind === "session" && entry.origin.session ? (
-                          <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
+                          <span style={{ flexShrink: 0, whiteSpace: "nowrap", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", color: "var(--text-dim)", fontSize: 10 }}>
                             From {entry.origin.session.name?.trim() || "Untitled session"}
                           </span>
                         ) : entry.origin?.kind === "github" && entry.origin.github ? (
-                          <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
+                          <span style={{ flexShrink: 0, whiteSpace: "nowrap", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", color: "var(--text-dim)", fontSize: 10 }}>
                             {entry.origin.github.repo}#{entry.origin.github.number}
                           </span>
                         ) : null}
@@ -3209,17 +3283,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         >
                           {entry.text}
                         </span>
-                        <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => void handleQueueAction(entry, "edit")} title={t("chatInput.queuedEditTitle")}>
-                          {t("chatInput.queuedEdit")}
-                        </QueuedActionButton>
-                        <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => handleItemDelete(entry)} title={t("chatInput.queuedDeleteTitle")}>
-                          {t("chatInput.queuedDelete")}
-                        </QueuedActionButton>
-                        {entry.kind === "follow-up" && (
-                          <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={() => void handleQueueAction(entry, "steer")} title={t("chatInput.queuedSteerTitle")} accent>
-                            {t("chatInput.queuedSteerAction")}
+                        <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+                          <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => void handleQueueAction(entry, "edit")} title={t("chatInput.queuedEditTitle")}>
+                            {t("chatInput.queuedEdit")}
                           </QueuedActionButton>
-                        )}
+                          <QueuedActionButton disabled={queueActionPending || !onRemoveQueuedMessage} onClick={() => handleItemDelete(entry)} title={t("chatInput.queuedDeleteTitle")}>
+                            {t("chatInput.queuedDelete")}
+                          </QueuedActionButton>
+                          {entry.kind === "follow-up" && (
+                            <QueuedActionButton disabled={submissionBlocked || queueActionPending || !onPromoteQueuedToSteer} onClick={() => void handleQueueAction(entry, "steer")} title={t("chatInput.queuedSteerTitle")} accent>
+                              {t("chatInput.queuedSteerAction")}
+                            </QueuedActionButton>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -3228,19 +3304,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             )}
           </div>
         )}
-        {/* Restricted toolset banner (#356 item 2): persistent while this
-            session is known to run restricted. Changing the preset only
-            affects new sessions (see the toolPresetNotice); this session
-            keeps its tools, so the banner stays until a new session starts. */}
+        {/* Restricted toolset banner (#356 item 2) */}
         {restrictedToolPreset && onToolPresetChange && (
           <div
             role="status"
+            className="composer-attached-tray is-warning"
             style={{
-              border: "1px solid var(--status-warning)",
-              borderBottom: "none",
-              borderRadius: "var(--radius-card) var(--radius-card) 0 0",
-              background: "color-mix(in srgb, var(--status-warning) 12%, var(--bg-panel))",
-              padding: "8px 14px",
+              borderBottom: "1px solid var(--border-subtle)",
+              background: "color-mix(in srgb, var(--status-warning) 10%, var(--bg-panel))",
+              padding: "7px 14px",
               display: "flex",
               alignItems: "center",
               gap: 10,
@@ -3258,14 +3330,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               onClick={() => onToolPresetChange("full")}
               style={{
                 flexShrink: 0,
-                height: 26,
+                height: 24,
                 padding: "0 10px",
-                background: "var(--bg-subtle)",
+                background: "var(--bg)",
                 border: "1px solid var(--border)",
-                borderRadius: "var(--radius-control)",
+                borderRadius: 6,
                 color: "var(--text)",
                 cursor: "pointer",
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: 600,
               }}
             >
@@ -3273,16 +3345,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </button>
           </div>
         )}
-        {/* Live agent status bar — attached to composer's top edge */}
+        {/* Live agent status bar — attached inside composer's unified stack */}
         {statusText && (
           <div
             role="status"
             aria-live="polite"
             data-shell={shellMode}
+            className="composer-attached-tray is-status"
             style={{
-              border: btwMode ? "1px solid var(--accent)" : "1px solid var(--shell-border, color-mix(in srgb, var(--border) 70%, transparent))",
-              borderBottom: "none",
-              borderRadius: queuedCount > 0 ? 0 : "var(--radius-card) var(--radius-card) 0 0",
+              borderBottom: "1px solid var(--border-subtle)",
               background: "var(--bg-panel)",
               padding: "6px 14px",
               display: "flex",
@@ -3305,11 +3376,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             style={{
               display: "flex",
               flexDirection: "column",
-              background: btwMode ? "color-mix(in srgb, var(--accent) 8%, var(--bg))" : "var(--shell-bg, var(--bg))",
-              border: btwMode ? "1px solid var(--accent)" : "1px solid var(--shell-border, color-mix(in srgb, var(--border) 70%, transparent))",
-              borderRadius: (queuedCount > 0 || Boolean(statusText)) ? "0 0 var(--radius-card) var(--radius-card)" : "var(--radius-card)",
-              padding: "12px 12px 10px",
-              boxShadow: "var(--shadow-card)",
+              background: btwMode ? "color-mix(in srgb, var(--accent) 8%, var(--bg-composer))" : "var(--shell-bg, transparent)",
+              border: "none",
+              padding: "12px 14px 10px",
+              boxShadow: "none",
             } as React.CSSProperties}
           >
           {isRecording || isPaused || isReviewing || isTranscribing || transcribeError ? (
@@ -3389,7 +3459,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               fontSize: "var(--chat-user-font-size)",
               lineHeight: "var(--chat-line-height)",
               fontFamily: bashMode ? "var(--font-mono)" : "inherit",
-              minHeight: 24,
+              minHeight: hero ? 44 : 24,
               maxHeight: 200,
               overflow: "auto",
               position: "relative",
@@ -3398,14 +3468,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           </div>
           )}
 
-          {/* Toolbar: plus menu · model · reasoning · fast · compact · send/queue/stop */}
+          {/* Toolbar: plus menu · leading slot · model · reasoning · fast · compact · send/queue/stop */}
           <div className="composer-toolbar" style={{
             display: "flex",
             alignItems: "center",
-            gap: 2,
+            gap: 3,
             marginTop: 8,
-            paddingTop: 8,
-            borderTop: "1px solid color-mix(in srgb, var(--border) 62%, transparent)",
+            paddingTop: 2,
+            borderTop: "none",
             flexWrap: "wrap",
             rowGap: 6,
           }}>
@@ -3564,6 +3634,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 </div>
               )}
             </div>
+            {leadingToolbarSlot}
             {/* Model selector — compact text button with dropdown */}
             {(modelOptions.length > 0 || currentName || modelError || showModelsLoading) && onModelChange && (
               <div ref={dropdownRef} className="composer-model-control" style={{ position: "relative", minWidth: 0 }}>
@@ -3927,30 +3998,25 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   {isCompacting ? (
                     <Loader2 size={14} strokeWidth={2} aria-hidden="true" style={{ animation: "spin 0.8s linear infinite" }} />
                   ) : (
-                    <span style={{ position: "relative", width: 20, height: 20, display: "inline-flex" }} aria-hidden="true">
-                      <svg width="20" height="20" viewBox="0 0 20 20">
-                        <circle cx="10" cy="10" r="8" fill="none" stroke="var(--border)" strokeWidth="2.5" />
+                    <span style={{ position: "relative", width: 22, height: 22, display: "inline-flex", alignItems: "center", justifyContent: "center" }} aria-hidden="true">
+                      <svg width="22" height="22" viewBox="0 0 22 22">
+                        <circle cx="11" cy="11" r="8.5" fill="none" stroke="var(--border)" strokeWidth="2.25" />
                         {ringPct !== null && (
                           <circle
-                            cx="10"
-                            cy="10"
-                            r="8"
+                            cx="11"
+                            cy="11"
+                            r="8.5"
                             fill="none"
                             stroke={ringTone}
-                            strokeWidth="2.5"
+                            strokeWidth="2.25"
                             strokeLinecap="round"
-                            strokeDasharray={2 * Math.PI * 8}
-                            strokeDashoffset={2 * Math.PI * 8 * (1 - Math.min(100, Math.max(0, ringPct)) / 100)}
-                            transform="rotate(-90 10 10)"
+                            strokeDasharray={2 * Math.PI * 8.5}
+                            strokeDashoffset={2 * Math.PI * 8.5 * (1 - Math.min(100, Math.max(0, ringPct)) / 100)}
+                            transform="rotate(-90 11 11)"
                             style={{ transition: "stroke-dashoffset var(--dur-med) var(--ease-out-warm)" }}
                           />
                         )}
                       </svg>
-                      {ringPct !== null && (
-                        <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 7, fontWeight: 700, fontFamily: "var(--font-mono)", color: ringTone }}>
-                          {Math.round(ringPct)}
-                        </span>
-                      )}
                     </span>
                   )}
                 </button>
@@ -4093,7 +4159,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               return (
               <button
                 type="button"
-                className="composer-primary-action"
+                className="composer-primary-action composer-primary-pill"
                 aria-label={label}
                 onClick={() => {
                   if (dictationCapturing) stopAndFinishDictation(primaryActionMode);
@@ -4102,10 +4168,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 disabled={submissionBlocked || isTranscribing}
                 title={primaryActionRunsShell ? t("chatInput.runShell") : t(primaryActionMode === "steer" ? "chatInput.steerNowTitle" : "chatInput.queueMessage")}
                 style={{
-                  display: "flex", alignItems: "center", gap: 6,
+                  display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+                  height: 28,
+                  minWidth: 28,
+                  padding: "0 11px",
                   background: "var(--accent-strong)",
                   border: "none",
-                  borderRadius: 8,
+                  borderRadius: 999,
                   color: "var(--on-accent)",
                   cursor: "pointer",
                   fontSize: 12,
@@ -4124,15 +4193,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             })() : isStreaming && !btwMode ? (
               <button
                 type="button"
-                className="composer-primary-action"
+                className="composer-primary-action composer-primary-pill"
                 aria-label={t("chatInput.stop")}
                 onClick={isCompacting ? onAbortCompaction : onAbort}
                 title={t("chatInput.stopAgent")}
                 style={{
-                  display: "flex", alignItems: "center", gap: 6,
+                  display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+                  height: 28,
+                  minWidth: 28,
+                  padding: "0 11px",
                   background: "var(--accent-strong)",
                   border: "none",
-                  borderRadius: 8,
+                  borderRadius: 999,
                   color: "var(--on-accent)",
                   cursor: "pointer",
                   fontSize: 12,
@@ -4147,10 +4219,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </button>
             ) : (() => {
               const sendLabel = !btwMode && uploadingCount > 0 ? t("chatInput.uploadsPending", { count: uploadingCount }) : t("chatInput.send");
+              const sendReady = Boolean(isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments);
               return (
               <button
                 type="button"
-                className="composer-primary-action"
+                className="composer-primary-action composer-send-btn"
                 aria-label={sendLabel}
                 onClick={isRecording || isPaused || isReviewing ? () => stopAndFinishDictation("send") : () => void handleSend()}
                 disabled={submissionBlocked || isTranscribing || (!btwMode && uploadsBlockSend) || !(isRecording || isPaused || isReviewing || value.trim() || hasAttachments)}
@@ -4158,24 +4231,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   ? (failedUploadCount > 0 ? t("chatInput.uploadsFailedBlock", { count: failedUploadCount }) : t("chatInput.uploadsWaiting", { count: uploadingCount }))
                   : isRecording || isPaused || isReviewing ? t("chatInput.sendDictation") : t("chatInput.send")}
                 style={{
-                  display: "flex", alignItems: "center", gap: 6,
-                  background: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--accent-strong)" : "var(--bg-panel)",
+                  display: "flex", alignItems: "center", justifyContent: "center", gap: 0,
+                  width: 28,
+                  minWidth: 28,
+                  height: 28,
+                  padding: 0,
+                  background: sendReady ? "var(--accent-strong)" : "var(--bg-hover)",
                   border: "none",
-                  borderRadius: 8,
-                  color: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--on-accent)" : "var(--text-dim)",
-                  cursor: submissionBlocked || (!btwMode && uploadsBlockSend) ? "not-allowed" : isTranscribing ? "wait" : (isRecording || isPaused || isReviewing || value.trim() || hasAttachments) ? "pointer" : "not-allowed",
+                  borderRadius: 999,
+                  color: sendReady ? "var(--on-accent)" : "var(--text-dim)",
+                  cursor: submissionBlocked || (!btwMode && uploadsBlockSend) ? "not-allowed" : isTranscribing ? "wait" : sendReady ? "pointer" : "not-allowed",
                   fontSize: 12,
                   fontWeight: 600,
-                  boxShadow: (isRecording || isPaused || isReviewing || isTranscribing || value.trim() || hasAttachments) ? "var(--shadow-card)" : "none",
-                  transition: "background var(--dur-fast) var(--ease-out-warm), box-shadow var(--dur-fast) var(--ease-out-warm)",
+                  boxShadow: sendReady ? "var(--shadow-card)" : "none",
+                  transition: "background var(--dur-fast) var(--ease-out-warm), color var(--dur-fast) var(--ease-out-warm), box-shadow var(--dur-fast) var(--ease-out-warm)",
                 }}
               >
                 {isTranscribing || (!btwMode && uploadingCount > 0) ? (
-                  <Loader2 size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+                  <Loader2 size={14} strokeWidth={2.2} className="animate-spin" aria-hidden="true" />
                 ) : (
-                  <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <line x1="2" y1="7" x2="11" y2="7" />
-                    <polyline points="7.5 3 12 7 7.5 11" />
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="8" y1="13" x2="8" y2="3" />
+                    <polyline points="3.5 7.5 8 3 12.5 7.5" />
                   </svg>
                 )}
                 <span className="composer-primary-action-label">{sendLabel}</span>
@@ -4184,6 +4261,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             })()}
           </div>
           </div>
+        </div>
         </div>
 
         {/* Bash mode status label */}
@@ -4197,81 +4275,94 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       </div>
       {editorFullscreen && createPortal(
         <div
-          role="dialog"
-          aria-label={t("chatInput.fullscreenEditor")}
-          aria-modal="true"
-          style={{
-            position: "fixed", inset: 0, zIndex: 100,
-            display: "flex", flexDirection: "column",
-            background: "var(--bg)", padding: "16px",
+          className="composer-editor-overlay"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              e.stopPropagation();
+              closeEditorFullscreen();
+            }
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: "var(--text)" }}>{t("chatInput.fullscreenEditor")}</span>
-            <span style={{ fontSize: 12, color: "var(--text-dim)" }}>{t("chatInput.fullscreenEditorHint")}</span>
-            <button
-              type="button"
-              onClick={() => setEditorFullscreen(false)}
-              title={t("chatInput.doneEditing")}
-              aria-label={t("chatInput.doneEditing")}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "center",
-                width: 32, height: 32, padding: 0,
-                background: "var(--bg-panel)", border: "1px solid var(--border)",
-                borderRadius: 8, color: "var(--text)", cursor: "pointer",
-                fontSize: 13, fontWeight: 600,
-              }}
-            >
-              <X size={14} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-          </div>
-          <textarea
-            autoFocus
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Escape") { e.stopPropagation(); setEditorFullscreen(false); }
-              else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); setEditorFullscreen(false); void handleSend(); }
-            }}
-            placeholder={t("chatInput.placeholder")}
-            aria-label={t("chatInput.fullscreenEditor")}
-            style={{
-              flex: 1, minHeight: 0, width: "100%",
-              background: "var(--bg-panel)",
-              border: "1px solid var(--border)", borderRadius: "var(--radius-card)",
-              outline: "none", resize: "none",
-              color: "var(--text)",
-              fontSize: "var(--chat-user-font-size)",
-              lineHeight: "var(--chat-line-height)",
-              fontFamily: "inherit",
-              padding: "12px 14px",
-            }}
+          <div
+            className="composer-editor-mask"
+            aria-hidden="true"
+            onClick={closeEditorFullscreen}
           />
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-            <button
-              type="button"
-              onClick={() => setEditorFullscreen(false)}
-              style={{
-                display: "flex", alignItems: "center", height: 32, padding: "0 14px",
-                background: "var(--bg-panel)", border: "1px solid var(--border)", borderRadius: 8,
-                color: "var(--text)", cursor: "pointer", fontSize: 13, fontWeight: 600,
+          <div
+            role="dialog"
+            aria-label={t("chatInput.fullscreenEditor")}
+            aria-modal="true"
+            className="composer-editor-panel"
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, color: "var(--text)" }}>{t("chatInput.fullscreenEditor")}</span>
+              <span style={{ fontSize: 12, color: "var(--text-dim)" }}>{t("chatInput.fullscreenEditorHint")}</span>
+              <button
+                type="button"
+                onClick={closeEditorFullscreen}
+                title={t("chatInput.doneEditing")}
+                aria-label={t("chatInput.doneEditing")}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 32, height: 32, padding: 0,
+                  background: "var(--bg-panel)", border: "1px solid var(--border)",
+                  borderRadius: 8, color: "var(--text)", cursor: "pointer",
+                  fontSize: 13, fontWeight: 600,
+                }}
+              >
+                <X size={14} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            </div>
+            <textarea
+              autoFocus
+              className="composer-editor-textarea"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Escape") { e.stopPropagation(); closeEditorFullscreen(); }
+                else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); setEditorFullscreen(false); void handleSend(); }
               }}
-            >
-              {t("chatInput.doneEditing")}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setEditorFullscreen(false); void handleSend(); }}
-              disabled={submissionBlocked || !(value.trim() || hasAttachments)}
-              style={{
-                display: "flex", alignItems: "center", height: 32, padding: "0 14px",
-                background: "var(--accent-strong)", border: "none", borderRadius: 8,
-                color: "var(--on-accent)", cursor: "pointer", fontSize: 13, fontWeight: 600,
-              }}
-            >
-              {t("chatInput.send")}
-            </button>
+              placeholder={t("chatInput.placeholder")}
+              aria-label={t("chatInput.fullscreenEditor")}
+              style={bashMode ? { fontFamily: "var(--font-mono)" } : undefined}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+              <button
+                type="button"
+                onClick={closeEditorFullscreen}
+                style={{
+                  display: "flex", alignItems: "center", height: 32, padding: "0 14px",
+                  background: "var(--bg-panel)", border: "1px solid var(--border)", borderRadius: 8,
+                  color: "var(--text)", cursor: "pointer", fontSize: 13, fontWeight: 600,
+                }}
+              >
+                {t("chatInput.doneEditing")}
+              </button>
+              {(() => {
+                const canSendFromEditor = Boolean(value.trim() || hasAttachments)
+                  && !submissionBlocked
+                  && !isTranscribing
+                  && (btwMode || !uploadsBlockSend);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => { setEditorFullscreen(false); void handleSend(); }}
+                    disabled={!canSendFromEditor}
+                    style={{
+                      display: "flex", alignItems: "center", height: 32, padding: "0 14px",
+                      background: canSendFromEditor ? "var(--accent-strong)" : "var(--bg-hover)",
+                      border: "none", borderRadius: 8,
+                      color: canSendFromEditor ? "var(--on-accent)" : "var(--text-dim)",
+                      cursor: canSendFromEditor ? "pointer" : "not-allowed",
+                      fontSize: 13, fontWeight: 600,
+                    }}
+                  >
+                    {t("chatInput.send")}
+                  </button>
+                );
+              })()}
+            </div>
           </div>
         </div>,
         document.body,

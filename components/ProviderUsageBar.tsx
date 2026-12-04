@@ -118,7 +118,8 @@ function DetailMeter({ short, window, t }: {
 
 // Compact provider rate-limit block pinned above Settings in the sidebar: one
 // slim row per account (worst window only), click to expand the full detail.
-export function ProviderUsageBar() {
+export function ProviderUsageBar({ variant = "sidebar" }: { variant?: "sidebar" | "settings" } = {}) {
+  const isSettings = variant === "settings";
   const { t } = useI18n();
   const { snapshot, loading, error, refresh } = useProviderUsage("", 5 * 60_000);
   const [refreshDone, setRefreshDone] = useState(false);
@@ -131,21 +132,22 @@ export function ProviderUsageBar() {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   // The first render must match the server, where localStorage is unavailable,
   // so start collapsed and apply the stored preference after mounting.
-  const [collapsed, setCollapsed] = useState(true);
+  const [collapsed, setCollapsed] = useState(!isSettings);
   // Same pattern for the display window: start on "auto" (worst window, the
   // previous behavior) and apply the stored pinned window after mounting.
   const [displayWindow, setDisplayWindow] = useState<UsageDisplayWindow>("auto");
   useEffect(() => {
     try {
       // No stored choice yet → stay hidden; an explicit expand persists.
-      if (window.localStorage.getItem(COLLAPSED_STORAGE_KEY) === "false") setCollapsed(false);
+      if (!isSettings && window.localStorage.getItem(COLLAPSED_STORAGE_KEY) === "false") setCollapsed(false);
       const stored = window.localStorage.getItem(DISPLAY_WINDOW_STORAGE_KEY);
       if (stored === "5H" || stored === "7D") setDisplayWindow(stored);
     } catch {
       // Storage unavailable: keep the collapsed default.
     }
-  }, []);
+  }, [isSettings]);
 
+  const effectiveCollapsed = isSettings ? false : collapsed;
   const worst = displaySummary(reports, displayWindow);
 
   const cycleDisplayWindow = () => {
@@ -160,77 +162,104 @@ export function ProviderUsageBar() {
     });
   };
   const displayLabel = displayWindow === "auto" ? "Auto" : displayWindow;
+  const summaryText = loading && reports.length === 0
+    ? t("appShell.providerUsageLoading")
+    : error
+      ? t("appShell.providerUsageUnavailable")
+      : worst
+        ? t("providerUsage.highest", { percent: worst.percent, window: worst.window })
+        : t("appShell.providerUsageNoData");
 
   return (
     <section
       aria-label={t("appShell.sectionProviderUsage")}
-      style={{
+      style={isSettings ? {
+        display: "flex",
+        flexDirection: "column",
+        gap: 10,
+        padding: "12px 14px",
+        borderRadius: 10,
+        background: "var(--bg-subtle)",
+      } : {
         display: "flex",
         flexDirection: "column",
         gap: 2,
-        padding: "8px 8px 6px",
-        borderTop: "1px solid var(--border)",
+        padding: "5px 8px 4px",
+        borderTop: "1px solid color-mix(in srgb, var(--border) 75%, transparent)",
         background: "var(--bg-panel)",
         flexShrink: 0,
         minHeight: 0,
         maxHeight: "32vh",
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
-      <button
-        type="button"
-        onClick={() => setCollapsed((v) => {
-          const next = !v;
-          try {
-            window.localStorage.setItem(COLLAPSED_STORAGE_KEY, String(next));
-          } catch {
-            // The preference still applies for this page load.
-          }
-          return next;
-        })}
-        aria-expanded={!collapsed}
-        title={t("appShell.sectionProviderUsage")}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 7,
-          flex: 1,
-          boxSizing: "border-box",
-          padding: "0 4px",
-          minWidth: 0,
-          background: "none",
-          border: "none",
-          cursor: "pointer",
-          textAlign: "left",
-        }}
-      >
-        <ChevronRight
-          size={11}
-          strokeWidth={2}
-          aria-hidden="true"
+      <div style={{ display: "flex", alignItems: "center", gap: isSettings ? 6 : 2, flexShrink: 0 }}>
+      {isSettings ? (
+        <div
           style={{
-            flexShrink: 0,
-            color: "var(--text-dim)",
-            transform: collapsed ? "none" : "rotate(90deg)",
-            transition: "transform var(--dur-med) var(--ease-out-warm)",
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            flex: 1,
+            minWidth: 0,
           }}
-        />
-        <span aria-hidden="true" style={{ display: "flex", color: "var(--accent)", flexShrink: 0 }}>
-          <Gauge size={13} strokeWidth={2} aria-hidden="true" />
-        </span>
-        <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {t("appShell.sectionProviderUsage")}
-        </span>
-        <span style={{ marginLeft: "auto", fontSize: 10, fontFamily: "var(--font-mono)", color: worst ? usageTone(worst.percent) : "var(--text-dim)", fontWeight: 600, whiteSpace: "nowrap", flexShrink: 0 }}>
-          {loading && reports.length === 0
-            ? t("appShell.providerUsageLoading")
-            : error
-              ? t("appShell.providerUsageUnavailable")
-              : worst
-                ? t("providerUsage.highest", { percent: worst.percent, window: worst.window })
-                : t("appShell.providerUsageNoData")}
-        </span>
-      </button>
+        >
+          <span aria-hidden="true" style={{ display: "flex", color: "var(--accent)", flexShrink: 0 }}>
+            <Gauge size={14} strokeWidth={2} aria-hidden="true" />
+          </span>
+          <span style={{ fontSize: 12, fontWeight: 600, fontFamily: "var(--font-mono)", color: worst ? usageTone(worst.percent) : "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {summaryText}
+          </span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => {
+            const next = !v;
+            try {
+              window.localStorage.setItem(COLLAPSED_STORAGE_KEY, String(next));
+            } catch {
+              // The preference still applies for this page load.
+            }
+            return next;
+          })}
+          aria-expanded={!collapsed}
+          title={t("appShell.sectionProviderUsage")}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 7,
+            flex: 1,
+            boxSizing: "border-box",
+            padding: "0 4px",
+            minWidth: 0,
+            background: "none",
+            border: "none",
+            cursor: "pointer",
+            textAlign: "left",
+          }}
+        >
+          <ChevronRight
+            size={11}
+            strokeWidth={2}
+            aria-hidden="true"
+            style={{
+              flexShrink: 0,
+              color: "var(--text-dim)",
+              transform: collapsed ? "none" : "rotate(90deg)",
+              transition: "transform var(--dur-med) var(--ease-out-warm)",
+            }}
+          />
+          <span aria-hidden="true" style={{ display: "flex", color: "var(--accent)", flexShrink: 0 }}>
+            <Gauge size={13} strokeWidth={2} aria-hidden="true" />
+          </span>
+          <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {t("appShell.sectionProviderUsage")}
+          </span>
+          <span style={{ marginLeft: "auto", fontSize: 10, fontFamily: "var(--font-mono)", color: worst ? usageTone(worst.percent) : "var(--text-dim)", fontWeight: 600, whiteSpace: "nowrap", flexShrink: 0 }}>
+            {summaryText}
+          </span>
+        </button>
+      )}
         <button
           type="button"
           onClick={cycleDisplayWindow}
@@ -271,16 +300,60 @@ export function ProviderUsageBar() {
           </SidebarIconButton>
         </Tooltip>
       </div>
-      {!collapsed && reports.length > 0 && (
-      <div style={{ display: "flex", flexDirection: "column", gap: 2, minHeight: 0, overflowY: "auto" }}>
+      {isSettings && !loading && reports.length === 0 && (
+        <div style={{ padding: "8px 10px", borderRadius: 8, background: "var(--bg)", border: "1px solid var(--border)", color: "var(--text-dim)", fontSize: 12 }}>
+          {error ? t("appShell.providerUsageUnavailable") : t("appShell.providerUsageNoData")}
+        </div>
+      )}
+      {!effectiveCollapsed && reports.length > 0 && (
+      <div style={{ display: "flex", flexDirection: "column", gap: isSettings ? 8 : 2, minHeight: 0, overflowY: isSettings ? "visible" : "auto" }}>
       {reports.map((report, index) => {
         const account = report.accountLabel ?? t("appShell.account", { number: report.accountIndex ?? index + 1 });
         const bucketLabel = usageBucketLabel(report);
         const key = `${report.provider}:${account}:${report.modelId ?? "all"}:${report.tier ?? ""}:${report.bucket ?? ""}:${index}`;
         const best = displayWindowForReport(report, displayWindow);
-        const expanded = expandedKey === key;
+        const expanded = isSettings || expandedKey === key;
         const pct = best ? Math.round(best.window.percent) : 0;
         const tone = usageTone(pct);
+        if (isSettings) {
+          const availableWindows = WINDOWS.map((def) => {
+            const w = def.pick(report);
+            return w ? { short: def.short, window: w } : null;
+          }).filter((item): item is { short: string; window: ProviderUsageWindow } => item !== null);
+          return (
+            <div key={key} style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 8, background: "var(--bg)", border: "1px solid var(--border)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: 10, color: "var(--text)", background: "var(--bg-subtle)", border: "1px solid var(--border)", padding: "0 5px", borderRadius: 4, whiteSpace: "nowrap", flexShrink: 0, lineHeight: 1.7 }}>
+                  {report.provider}
+                </span>
+                {bucketLabel && (
+                  <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, fontSize: 10, color: "var(--text-muted)", background: "var(--bg-subtle)", border: "1px solid var(--border)", padding: "0 5px", borderRadius: 4, whiteSpace: "nowrap", flexShrink: 0, lineHeight: 1.7 }}>
+                    {bucketLabel}
+                  </span>
+                )}
+                <span style={{ fontSize: 12, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
+                  {account}
+                </span>
+                {report.noLimits || availableWindows.length === 0 ? (
+                  <span title={t("appShell.providerUsageNoData")} aria-label={t("appShell.providerUsageNoData")} style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0 }}>
+                    {report.noLimits ? t("appShell.providerUsageNoData") : "—"}
+                  </span>
+                ) : (
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 700, color: tone, fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                    {pct}%
+                  </span>
+                )}
+              </div>
+              {!report.noLimits && availableWindows.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, fontFamily: "var(--font-mono)" }}>
+                  {availableWindows.map(({ short, window: w }) => (
+                    <DetailMeter key={short} short={short} window={w} t={t} />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }
         return (
           <div key={key} style={{ borderRadius: "var(--radius-control)", background: expanded ? "var(--bg-subtle)" : "transparent" }}>
             <button

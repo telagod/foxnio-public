@@ -65,3 +65,51 @@ test("sessions on different workers share one logical project while a same-path 
     ["pool:workers:other", { running: 0, unread: 0, exited: 0 }],
   ]);
 });
+
+test("pickInitialLocalProject picks the workspace of the most recent local OMP session when none are explicitly managed", async () => {
+  const { pickInitialLocalProject } = await import("./SessionSidebar-helpers.ts");
+  assert.equal(pickInitialLocalProject([], []), null);
+  assert.equal(pickInitialLocalProject([{ path: "/remote/app", hostId: "h1" }], []), null);
+
+  const discovered = [
+    { path: "/work/alpha" },
+    { path: "/work/zeta" },
+  ];
+  const sessions = [
+    { id: "s1", cwd: "/work/alpha", modified: "2026-12-01T10:00:00.000Z" },
+    { id: "s2", cwd: "/work/zeta", modified: "2026-12-03T12:00:00.000Z" },
+    { id: "s3", cwd: "/remote/other", hostId: "h1", modified: "2026-12-03T23:00:00.000Z" },
+  ];
+  assert.equal(pickInitialLocalProject(discovered, sessions)?.path, "/work/zeta");
+
+  // Explicitly registered/ordered workspaces preserve sortedProjects order.
+  const managed = [
+    { path: "/work/alpha", addedAt: "2026-12-01T00:00:00.000Z" },
+    { path: "/work/zeta" },
+  ];
+  assert.equal(pickInitialLocalProject(managed, sessions)?.path, "/work/alpha");
+});
+
+test("project sort mode defaults to updated and preserves explicit none selection", async () => {
+  const storage = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => { storage.set(key, value); },
+      removeItem: (key) => { storage.delete(key); },
+    },
+  };
+  try {
+    const { loadProjectSortMode, saveProjectSortMode } = await import("./SessionSidebar-helpers.ts");
+    assert.equal(loadProjectSortMode(), "updated");
+    saveProjectSortMode("alphabetical");
+    assert.equal(loadProjectSortMode(), "alphabetical");
+    saveProjectSortMode("none");
+    assert.equal(storage.get("omp-web:project-sort"), "none");
+    assert.equal(loadProjectSortMode(), "none");
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+});

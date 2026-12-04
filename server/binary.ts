@@ -18,7 +18,7 @@ import { runServerUpdateWorker } from "../lib/server-update-worker";
 // lib/omp/session-edit-extension.mjs in it to omp.
 process.env.OMP_WEB_PACKAGE_DIR ??= path.dirname(realpathSync(process.execPath));
 const root = process.env.OMP_WEB_PACKAGE_DIR;
-const SEE_README = `https://github.com/${releaseRepo()}#single-binary shows how to run \`ompweb\` and \`ompweb host\` as services instead.`;
+const SEE_README = `https://github.com/${releaseRepo()}#single-binary shows how to run \`foxnio\` and \`foxnio host\` as services instead.`;
 
 const command = process.argv[2];
 if (command === "host-update-worker") {
@@ -37,8 +37,8 @@ if (command === "hash-password" || command === "hash_password") {
     return 1;
   }));
 }
-if (["launchd", "ompweb-launchd", "systemd", "ompweb-systemd"].includes(command)) {
-  console.error(`The ompweb binary has no service installer. ${SEE_README}`);
+if (["launchd", "foxnio-launchd", "ompweb-launchd", "systemd", "foxnio-systemd", "ompweb-systemd"].includes(command)) {
+  console.error(`The foxnio binary has no service installer. ${SEE_README}`);
   process.exit(2);
 }
 
@@ -49,12 +49,12 @@ if (options.error) {
   process.exit(2);
 }
 if (options.installTray || options.uninstallTray || options.tray) {
-  console.error(`The ompweb binary has no tray. ${SEE_README}`);
+  console.error(`The foxnio binary has no tray. ${SEE_README}`);
   process.exit(2);
 }
 const passwordHash = checkLaunchSecurity(options);
 if (!existsSync(path.join(root, "dist", "index.html"))) {
-  console.error(`No dist/index.html in ${root}. Keep the ompweb binary in the directory it was released in, or set OMP_WEB_PACKAGE_DIR to that directory.`);
+  console.error(`No dist/index.html in ${root}. Keep the foxnio binary in the directory it was released in, or set OMP_WEB_PACKAGE_DIR to that directory.`);
   process.exit(1);
 }
 const { hostname, port } = options;

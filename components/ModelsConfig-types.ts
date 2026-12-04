@@ -89,7 +89,13 @@ export interface RuntimeModelEntry {
   id: string;
   name: string;
   provider: string;
+  api?: string;
+  kind?: string;
   thinkingLevels?: string[];
+  input?: string[];
+  supportsVision?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
 }
 
 export interface ConnectedProvider {
@@ -109,7 +115,20 @@ export type RetrySettings = {
   retry?: { enabled?: boolean; maxRetries?: number; modelFallback?: boolean; fallbackRevertPolicy?: "cooldown-expiry" | "never"; fallbackChains?: Record<string, string[]> };
 };
 export const COMPOSER_MODELS_STORAGE_KEY = "omp-composer-models";
-export const NATIVE_MODEL_ROLES = ["default", "smol", "slow", "vision", "plan", "designer", "commit", "tiny", "task", "advisor"];
+export const NATIVE_MODEL_ROLES = [
+  "default",
+  "smol",
+  "slow",
+  "judge",
+  "vision",
+  "plan",
+  "commit",
+  "tiny",
+  "memory",
+  "task",
+  "advisor",
+  "widget",
+];
 // omp's models.yml ApiSchema (config/models-config-schema.ts)
 export const API_OPTIONS = [
   "openai-completions",
@@ -121,6 +140,13 @@ export const API_OPTIONS = [
   "google-generative-ai",
   "google-gemini-cli",
   "google-vertex",
+  "typesafe",
+  "openai-decisions",
+  "openrouter-decisions",
+  "google-decisions",
+  "workers-ai-systemone",
+  "liquid-systemone",
+  "nace-systemone",
 ] as const;
 export const hoverRow = (selected: boolean) => ({
   onMouseEnter: (e: React.MouseEvent<HTMLElement>) => { if (!selected) e.currentTarget.style.background = "var(--bg-hover)"; },
@@ -136,6 +162,7 @@ export type EndpointPreset = {
   baseUrl: string;
   /** "none" forces no-auth; "apiKey" forces key-based auth; "keep" preserves the current auth mode. */
   auth: "none" | "apiKey" | "keep";
+  api?: string;
 };
 
 export const ENDPOINT_PRESETS: EndpointPreset[] = [
@@ -143,6 +170,7 @@ export const ENDPOINT_PRESETS: EndpointPreset[] = [
   { label: "⚡ LM Studio / vLLM", baseUrl: "http://localhost:1234/v1", auth: "none" },
   { label: "🌐 OpenRouter", baseUrl: "https://openrouter.ai/api/v1", auth: "apiKey" },
   { label: "🤖 Local Proxy (:2455)", baseUrl: "http://127.0.0.1:2455/v1", auth: "keep" },
+  { label: "⚡ TypeSafe AI (Jev)", baseUrl: "https://api.typesafe.ai", auth: "apiKey", api: "typesafe" },
 ];
 
 export const presetButtonStyle = {

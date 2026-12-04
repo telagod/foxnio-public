@@ -395,7 +395,7 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
         alignItems: "center",
         pointerEvents: "auto",
         userSelect: "none",
-        marginRight: 8,
+        marginRight: 6,
       }}
     >
       {/* Floating Preview Tooltip - rendered in unclipped outer container! */}
@@ -451,7 +451,7 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
           display: "flex",
           flexDirection: "column",
           alignItems: "flex-start",
-          padding: "6px 6px 6px 8px",
+          padding: "6px 4px 6px 6px",
           maxHeight: "min(75vh, 520px)",
           // Always scrollable: with fixed-height rows, even 25 or fewer
           // rows can exceed a short viewport's 75vh cap, and "visible"
@@ -460,6 +460,8 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
           overflowY: "auto",
           scrollbarWidth: "none",
           cursor: "pointer",
+          opacity: isRailHovered || hoveredIndex !== null ? 1 : 0.42,
+          transition: "opacity var(--dur-fast) var(--ease-out-warm)",
         }}
       >
         {/* Subtle vertical hairline anchor on the left */}
@@ -467,7 +469,7 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
           aria-hidden="true"
           style={{
             position: "absolute",
-            left: 8,
+            left: 6,
             top: 4,
             bottom: 4,
             width: 1,
@@ -514,8 +516,8 @@ export const ChatMinimap = memo(function ChatMinimap({ messages, scrollContainer
                 // instead, which is what broke tooltip alignment (#251).
                 flexShrink: 0,
                 minHeight: ROW_HEIGHT,
-                paddingLeft: 6,
-                paddingRight: 8,
+                paddingLeft: 5,
+                paddingRight: 4,
                 cursor: "pointer",
               }}
             >

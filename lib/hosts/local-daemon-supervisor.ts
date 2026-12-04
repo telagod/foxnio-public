@@ -159,7 +159,7 @@ export async function inspectInstalledHostSupervisor(options: SupervisorInspecti
   const hostCommand = (args: string[]) => args.some((argument, index) => {
     const name = normal(pathApi.basename(argument), platform);
     if (ownedPath(argument) && ["omp-web-host.js", "omp-web-host.ps1", "ompweb-host.ps1"].includes(name)) return true;
-    return ["ompweb", "ompweb.exe", "omp-web.js"].includes(name) && args[index + 1] === "host";
+    return ["ompweb", "ompweb.exe", "omp-web.js", "foxnio", "foxnio.exe", "foxnio-server", "foxnio-server.exe"].includes(name) && args[index + 1] === "host";
   });
   const root = options.root ?? "/";
   const uid = options.uid ?? process.getuid?.();
@@ -183,7 +183,15 @@ export async function inspectInstalledHostSupervisor(options: SupervisorInspecti
       const shown = records(await run("systemctl", [...prefix, "show", ...units, "--property=Id", "--property=LoadState", "--property=FragmentPath", "--property=ExecStart", "--property=Environment"]));
       for (const record of shown) {
         if (record.LoadState !== "loaded" || !record.FragmentPath || !record.Id) continue;
-        const environmentPaths = commandArguments(record.Environment ?? "", platform).flatMap((entry) => {
+        const envArgs = commandArguments(record.Environment ?? "", platform);
+        const configuredAgentDirs = envArgs.flatMap((entry) => {
+          const match = entry.match(/^PI_CODING_AGENT_DIR=(.+)$/);
+          return match ? [match[1]] : [];
+        });
+        if (configuredAgentDirs.length > 0 && !configuredAgentDirs.some((value) => normal(pathApi.resolve(value), platform) === normal(agentDir, platform))) {
+          continue;
+        }
+        const environmentPaths = envArgs.flatMap((entry) => {
           const match = entry.match(/^(?:PI_CODING_AGENT_DIR|OMP_WEB_PACKAGE_DIR)=(.+)$/);
           return match ? [match[1]] : [];
         });
@@ -240,6 +248,10 @@ export async function inspectInstalledHostSupervisor(options: SupervisorInspecti
         const program = contents.match(/<key>Program<\/key>\s*<string>([\s\S]*?)<\/string>/)?.[1];
         if (program) argumentsList.unshift(xmlValue(program));
         const environment = contents.match(/<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/)?.[1] ?? "";
+        const configuredAgentDirs = [...environment.matchAll(/<key>PI_CODING_AGENT_DIR<\/key>\s*<string>([\s\S]*?)<\/string>/g)].map((match) => xmlValue(match[1]));
+        if (configuredAgentDirs.length > 0 && !configuredAgentDirs.some((value) => normal(pathApi.resolve(value), platform) === normal(agentDir, platform))) {
+          continue;
+        }
         const ownershipEnvironment = [...environment.matchAll(/<key>(?:PI_CODING_AGENT_DIR|OMP_WEB_PACKAGE_DIR)<\/key>\s*<string>([\s\S]*?)<\/string>/g)].map((match) => xmlValue(match[1]));
         const commands = [argumentsList];
         let ownershipKnown = ownershipEnvironment.some(ownedPath) || ownsCommand(argumentsList);

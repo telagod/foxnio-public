@@ -33,7 +33,7 @@ const mount = async () => {
   render(createElement(LocalDaemonBanner));
   await waitFor(() => assert.ok(opens() > before));
 };
-const text = /needs the ompweb-host service/;
+const text = /needs the FOXNIO host service/;
 
 test("the install banner appears after 90 s offline, once: dismissing it keeps it away", async (t) => {
   await mount();
@@ -42,10 +42,10 @@ test("the install banner appears after 90 s offline, once: dismissing it keeps i
   act(() => t.mock.timers.tick(89_999));
   assert.equal(screen.queryByText(text), null);
   act(() => t.mock.timers.tick(1));
-  assert.ok(screen.getByText(text).textContent.startsWith("This machine needs the ompweb-host service. Install it with:"));
-  // A foreground ompweb (terminal or npx) has no service: it needs `ompweb host` running beside it.
-  assert.deepEqual([...screen.getByRole("status").querySelectorAll("code")].map((code) => code.textContent), ["ompweb systemd install", "ompweb host"]);
-  assert.match(screen.getByRole("status").textContent, /in a terminal or with npx/);
+  assert.ok(screen.getByText(text).textContent.startsWith("This machine needs the FOXNIO host service. Install it with:"));
+  // A foreground FOXNIO (terminal or CLI) has no service: it needs `foxnio host` running beside it.
+  assert.deepEqual([...screen.getByRole("status").querySelectorAll("code")].map((code) => code.textContent), ["foxnio systemd install", "foxnio host"]);
+  assert.match(screen.getByRole("status").textContent, /Running FOXNIO in a terminal or via CLI/);
 
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   assert.equal(screen.queryByText(text), null);

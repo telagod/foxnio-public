@@ -1,5 +1,5 @@
 import { isLinkUp, type HostStatus } from "@/lib/hosts/host";
-import type { SessionInfo } from "@/lib/types";
+import type { ManagedProject, SessionInfo } from "@/lib/types";
 import { LOCAL_HOST_ID, type ProjectSortMode } from "@/lib/project-ordering";
 import { comparableProjectPath } from "@/lib/comparable-path";
 interface WorktreeEntry {
@@ -111,20 +111,19 @@ function saveExpandedProjects(paths: Set<string>): void {
 const PROJECT_SORT_STORAGE_KEY = "omp-web:project-sort";
 
 function loadProjectSortMode(): ProjectSortMode {
-  if (typeof window === "undefined") return "none";
+  if (typeof window === "undefined") return "updated";
   try {
     const raw = window.localStorage.getItem(PROJECT_SORT_STORAGE_KEY);
-    return raw === "alphabetical" || raw === "updated" ? raw : "none";
+    return raw === "none" || raw === "alphabetical" || raw === "updated" ? raw : "updated";
   } catch {
-    return "none";
+    return "updated";
   }
 }
 
 function saveProjectSortMode(mode: ProjectSortMode): void {
   if (typeof window === "undefined") return;
   try {
-    if (mode === "none") window.localStorage.removeItem(PROJECT_SORT_STORAGE_KEY);
-    else window.localStorage.setItem(PROJECT_SORT_STORAGE_KEY, mode);
+    window.localStorage.setItem(PROJECT_SORT_STORAGE_KEY, mode);
   } catch {
     // ignore storage quota / privacy-mode errors
   }
@@ -198,9 +197,16 @@ function buildSessionTree(sessions: SessionInfo[], scores?: Map<string, number>)
     }
   }
 
-  // Sort each level by search score (when searching), then modified desc
+  // Sort each level by search score (when searching), then newest activity desc
   const sort = (nodes: SessionTreeNode[]) => {
-    nodes.sort((a, b) => ((scores?.get(b.session.id) ?? 0) - (scores?.get(a.session.id) ?? 0)) || b.session.modified.localeCompare(a.session.modified));
+    nodes.sort((a, b) => {
+      const scoreDiff = (scores?.get(b.session.id) ?? 0) - (scores?.get(a.session.id) ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      const timeA = Date.parse(a.session.lastMessageAt ?? a.session.modified) || 0;
+      const timeB = Date.parse(b.session.lastMessageAt ?? b.session.modified) || 0;
+      if (timeB !== timeA) return timeB - timeA;
+      return b.session.modified.localeCompare(a.session.modified);
+    });
     nodes.forEach((n) => sort(n.children));
   };
   sort(roots);
@@ -242,6 +248,30 @@ function hostsCameOnline(
   const wasUp = new Set(prev.filter((host) => isLinkUp(host.status)).map((host) => host.id));
   return next.some((host) => isLinkUp(host.status) && !wasUp.has(host.id));
 }
+function pickInitialLocalProject(
+  sortedProjects: ReadonlyArray<ManagedProject>,
+  sessions: ReadonlyArray<SessionInfo>,
+): ManagedProject | null {
+  const localProjects = sortedProjects.filter((project) => project.poolId || (project.hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID);
+  if (localProjects.length === 0) return null;
+  const hasExplicitManaged = localProjects.some((project) =>
+    Boolean(project.poolId)
+    || project.addedAt !== undefined
+    || project.sortOrder !== undefined
+    || project.pinOrder !== undefined,
+  );
+  if (hasExplicitManaged) return localProjects[0];
+
+  const localSessions = sessions
+    .filter((session) => (session.hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID)
+    .sort((a, b) => (Date.parse(b.lastMessageAt ?? b.modified) || 0) - (Date.parse(a.lastMessageAt ?? a.modified) || 0));
+  for (const session of localSessions) {
+    const targetKey = comparableProjectPath(session.projectRoot ?? session.cwd);
+    const matched = localProjects.find((project) => comparableProjectPath(project.path) === targetKey);
+    if (matched) return matched;
+  }
+  return localProjects[0];
+}
 const MAX_PROJECT_SESSIONS = 5;
 export {
   EMPTY_PROJECT_SET,
@@ -259,6 +289,7 @@ export {
   loadProjectSortMode,
   loadUnreadSessionIds,
   normalizeProjectKey,
+  pickInitialLocalProject,
   projectLabel,
   saveExpandedProjects,
   saveProjectSortMode,

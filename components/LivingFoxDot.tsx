@@ -64,7 +64,7 @@ export function LivingFoxDot({
             cy="12"
             r="10.6"
             className="fox-dot-orbit"
-            strokeDasharray="11 56"
+            strokeDasharray="14 52.6018"
             strokeLinecap="round"
           />
         )}

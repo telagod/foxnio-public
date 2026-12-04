@@ -59,17 +59,41 @@ export async function register(): Promise<void> {
     }
   })();
 
+  const logDir = getDiagnosticsDir();
+  const logPath = join(logDir, "diagnostics.log");
+  const appendDiag = (kind: string, detail: string) => {
+    try {
+      mkdirSync(logDir, { recursive: true });
+      try {
+        if (statSync(logPath).size > 1_000_000) renameSync(logPath, `${logPath}.old`);
+      } catch { /* first write or unreadable — append anyway */ }
+      appendFileSync(logPath, `${new Date().toISOString()} [${kind}] ${detail}\n`, { encoding: "utf8" });
+    } catch { /* diagnostics must never crash the server */ }
+  };
+
   // Prepare this server's local link, then start this machine's host unless one already answers. Background: a cold
   // start takes seconds and boot must not wait on it; a failure is logged, never reported as an online host.
   if (process.env.NODE_ENV !== "development") {
     void (async () => {
-      try {
-        const { ensureLocalHostDaemon } = await import("@/lib/hosts/local-daemon-start");
-        const result = await ensureLocalHostDaemon();
-        if (result.skipped) console.warn(`[omp-web] local daemon not started: ${result.skipped}`);
-        else console.log(`[omp-web] local daemon ${result.started ? "started" : "already running"} (pid ${result.pid ?? "unknown"})`);
-      } catch (error) {
-        console.warn(`[omp-web] local daemon not started: ${error instanceof Error ? error.message : String(error)}`);
+      const retryDelays = process.env.OMP_WEB_DESKTOP_MANAGED === "1" ? [2_000, 5_000] : [];
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          const { ensureLocalHostDaemon } = await import("@/lib/hosts/local-daemon-start");
+          const result = await ensureLocalHostDaemon();
+          if (result.skipped) console.warn(`[omp-web] local daemon not started: ${result.skipped}`);
+          else console.log(`[omp-web] local daemon ${result.started ? "started" : "already running"} (pid ${result.pid ?? "unknown"})`);
+          return;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          console.warn(`[omp-web] local daemon not started: ${detail}`);
+          appendDiag("local-daemon", `attempt ${attempt + 1} failed: ${detail}`);
+          if (attempt < retryDelays.length) {
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, retryDelays[attempt]);
+              timer.unref?.();
+            });
+          }
+        }
       }
     })();
   }
@@ -124,17 +148,6 @@ export async function register(): Promise<void> {
   // so the next incident explains itself. Node's default crash semantics are
   // preserved — this only adds the record before exiting — except for client
   // aborts, which are journaled and survived (see below).
-  const logDir = getDiagnosticsDir();
-  const logPath = join(logDir, "diagnostics.log");
-  const appendDiag = (kind: string, detail: string) => {
-    try {
-      mkdirSync(logDir, { recursive: true });
-      try {
-        if (statSync(logPath).size > 1_000_000) renameSync(logPath, `${logPath}.old`);
-      } catch { /* first write or unreadable — append anyway */ }
-      appendFileSync(logPath, `${new Date().toISOString()} [${kind}] ${detail}\n`, { encoding: "utf8" });
-    } catch { /* diagnostics must never crash the server */ }
-  };
   const describe = (value: unknown) => (value instanceof Error ? `${value.name}: ${value.message}\n${value.stack ?? ""}` : String(value));
   process.on("uncaughtException", (error) => {
     // A client disconnecting mid-request can surface here as an unhandled

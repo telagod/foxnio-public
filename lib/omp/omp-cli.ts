@@ -21,6 +21,7 @@ let versionMiss: { fingerprint: string | null; retryAt: number } | null = null;
 let versionProbe: Promise<string | null> | null = null;
 
 const BIN_NAME = process.platform === "win32" ? "ompweb-omp.exe" : "ompweb-omp";
+const CORE_BIN_NAME = process.platform === "win32" ? "omp-core.exe" : "omp-core";
 /** The release asset of `<os>-<arch>`'s runner (`linux-x64`, `windows-x64`...): `ompweb-omp-<os>-<arch>[.exe]`. */
 export const runnerAsset = (target: string): string => `ompweb-omp-${target}${target.startsWith("windows-") ? ".exe" : ""}`;
 /** This platform's runner asset. */
@@ -68,12 +69,37 @@ export function ompRunnerPath(tag: string, version = packageJson.version): strin
   return join(ompRunnerRoot(version), tag, BIN_NAME);
 }
 
+/** Pure helper for `fetchedOmpBin`: when `OMP_WEB_READONLY_BIN_DIR=1`, keep downloads in the writable agent cache instead of beside a read-only app bundle executable. */
+export function resolveFetchedOmpBin(
+  standalone: boolean,
+  execPath = process.execPath,
+  env: NodeJS.ProcessEnv = process.env,
+  version = packageJson.version,
+): string {
+  return standalone && env.OMP_WEB_READONLY_BIN_DIR !== "1"
+    ? join(dirname(execPath), BIN_NAME)
+    : ompRunnerPath(OMP_RUNNER_PIN.tag, version);
+}
+
+/** Pure helper for `probeOmpBin` in standalone executable mode: prefers adjacent `omp-core` then `ompweb-omp`, falling back to `resolveFetchedOmpBin`. */
+export function resolveStandaloneOmpBin(
+  execPath = process.execPath,
+  env: NodeJS.ProcessEnv = process.env,
+  version = packageJson.version,
+): string | null {
+  const dir = dirname(execPath);
+  const coreAdjacent = join(dir, CORE_BIN_NAME);
+  if (existsSync(coreAdjacent)) return coreAdjacent;
+  const adjacent = join(dir, BIN_NAME);
+  if (existsSync(adjacent)) return adjacent;
+  const fetched = resolveFetchedOmpBin(true, execPath, env, version);
+  return fetched !== adjacent && existsSync(fetched) ? fetched : null;
+}
+
 /** Where this install keeps the runner it fetches from the pinned release (lib/omp/runner-fetch.ts): beside a compiled
- * ompweb, else the pinned tag's directory in ompRunnerRoot (a new pin has a new directory, never a stale runner). */
+ * ompweb unless OMP_WEB_READONLY_BIN_DIR=1 (read-only desktop app bundles), else the pinned tag's directory in ompRunnerRoot. */
 export function fetchedOmpBin(): string {
-  return typeof Bun !== "undefined" && Bun.isStandaloneExecutable
-    ? join(dirname(process.execPath), BIN_NAME)
-    : ompRunnerPath(OMP_RUNNER_PIN.tag);
+  return resolveFetchedOmpBin(typeof Bun !== "undefined" && Bun.isStandaloneExecutable);
 }
 
 /** What "Update omp" installed: a fork release's runner (lib/omp/runner-fetch.ts `installOmpRunner`) and the SHA-256 it was verified with. */
@@ -139,8 +165,7 @@ function probeOmpBin(): string | null {
   const override = process.env.OMP_WEB_OMP_BIN;
   if (override) return existsSync(override) ? override : null;
   if (typeof Bun !== "undefined" && Bun.isStandaloneExecutable) {
-    const adjacent = fetchedOmpBin();
-    return existsSync(adjacent) ? adjacent : null;
+    return resolveStandaloneOmpBin();
   }
   const packaged = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), BIN_NAME);
   if (existsSync(packaged)) return packaged;

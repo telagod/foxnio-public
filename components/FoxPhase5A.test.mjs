@@ -228,33 +228,49 @@ test("FoxBriefingCard supports per-item acknowledge and Mark-all-read dismissal 
   assert.equal(ackedAll, 1);
 });
 
-test("FoxPrimaryHeader renders Primary FOX Talk bar with starter chips and action callbacks", async () => {
+test("FoxPrimaryHeader renders minimalist welcome on new canvas and returns null once conversation has messages", async () => {
   const { FoxPrimaryHeader } = await import("./FoxPrimaryHeader.tsx");
-  let toggled = 0;
-  let openedSettings = 0;
   const inserted = [];
 
   const view = render(
     React.createElement(FoxPrimaryHeader, {
       visualState: "idle",
       hasError: false,
-      statusLine: "Standing by across nodes",
+      statusLine: "Ready across workspaces",
       briefingOpen: false,
       briefingBadgeCount: 2,
       isNewConversation: true,
-      onToggleBriefing: () => { toggled += 1; },
-      onOpenSettings: () => { openedSettings += 1; },
+      workspaceCount: 4,
+      onToggleBriefing: () => {},
+      onOpenSettings: () => {},
+      onOpenMemory: () => {},
       onInsertStarter: (p) => inserted.push(p),
     }),
   );
 
-  assert.ok(view.getByTestId("fox-primary-header"));
+  const header = view.getByTestId("fox-primary-header");
+  assert.ok(header);
+  assert.ok(header.textContent?.includes(translate("fox.primary.workspaceScope", { count: 4 })));
   assert.ok(view.getByTestId("fox-starter-chips"));
-  fireEvent.click(view.getByTestId("fox-primary-toggle-briefing"));
-  fireEvent.click(view.getByTestId("fox-primary-open-settings"));
+  assert.equal(view.queryByTestId("fox-primary-new-thread"), null);
   fireEvent.click(view.getByText(translate("fox.primary.starterPrompt1")));
 
-  assert.equal(toggled, 1);
-  assert.equal(openedSettings, 1);
   assert.deepEqual(inserted, [translate("fox.primary.starterPrompt1")]);
+  view.unmount();
+
+  const activeView = render(
+    React.createElement(FoxPrimaryHeader, {
+      visualState: "idle",
+      hasError: false,
+      statusLine: "Ready across workspaces",
+      briefingOpen: false,
+      briefingBadgeCount: 0,
+      isNewConversation: false,
+      onToggleBriefing: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+  assert.equal(activeView.queryByTestId("fox-primary-header"), null);
+  assert.equal(activeView.queryByTestId("fox-starter-chips"), null);
+  assert.equal(activeView.container.innerHTML, "");
 });

@@ -53,8 +53,8 @@ function requireReady(host: Host): void {
   if (block === "omp-old") throw new HostOpError(409, "host_omp_too_old", `Update omp on ${host.label} to ${MIN_SHARED_CREDENTIALS_OMP} or newer first`);
   if (block !== "upgrade") throw new HostOpError(409, "host_offline", `${host.label} is offline`);
   throw host.id === LOCAL_HOST_ID
-    ? new HostOpError(409, "host_restart_required", "Restart this machine's ompweb host daemon to join the cluster")
-    : new HostOpError(409, "host_upgrade_required", `Update ompweb on ${host.label} to join the cluster`);
+    ? new HostOpError(409, "host_restart_required", "Restart this machine's FOXNIO host daemon to join the cluster")
+    : new HostOpError(409, "host_upgrade_required", `Update FOXNIO on ${host.label} to join the cluster`);
 }
 
 /** The host's projects in its own order (mergeProjects: the order the user sees), then its hidden registry entries, which move too. */

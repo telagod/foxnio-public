@@ -232,6 +232,7 @@ export interface FoxMissionLiveSummary extends FoxMissionRecord {
 
 export interface FoxStateSnapshot {
   primary: FoxPrimaryPointer;
+  workspaceDir?: string;
   missions: FoxMissionLiveSummary[];
   rules: FoxCustomRule[];
   pendingApprovals: FoxApprovalRequest[];
@@ -319,6 +320,7 @@ export function isFoxStateSnapshot(value: unknown): value is FoxStateSnapshot {
   if (!isRecord(value)) return false;
   return (
     isPrimaryPointer(value.primary)
+    && (value.workspaceDir === undefined || typeof value.workspaceDir === "string")
     && Array.isArray(value.missions) && value.missions.every(isMissionSummary)
     && Array.isArray(value.rules) && value.rules.every(isCustomRule)
     && Array.isArray(value.pendingApprovals) && value.pendingApprovals.every(isApprovalRequest)
@@ -493,6 +495,7 @@ export type FoxRoutineTemplateId =
   | "morning_digest"
   | "stalled_worker_watch"
   | "post_merge_ci_check"
+  | "memory_distill_watch"
   | "custom";
 
 export type FoxRoutineTrigger =
@@ -599,6 +602,7 @@ function isRoutineRecord(value: unknown): value is FoxRoutineRecord {
       value.template === "morning_digest"
       || value.template === "stalled_worker_watch"
       || value.template === "post_merge_ci_check"
+      || value.template === "memory_distill_watch"
       || value.template === "custom"
     )
     && typeof value.name === "string"
@@ -643,4 +647,58 @@ export function isFoxSettingsSnapshot(value: unknown): value is FoxSettingsSnaps
   if (!Array.isArray(value.roster.profiles) || !value.roster.profiles.every(isRosterProfile)) return false;
   if (!isRecord(value.proactiveUsageToday) || typeof value.proactiveUsageToday.dateKey !== "string") return false;
   return isFiniteNumber(value.activeAuthorizedMissionsCount);
+}
+
+export class FoxStoreError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = "FoxStoreError";
+    this.status = status;
+    this.code = code;
+    if (details) this.details = details;
+  }
+}
+
+export interface FoxMemorySnapshot {
+  content: string;
+  path: string;
+  updatedAt: number | null;
+  migratedFromPreferences?: boolean;
+}
+
+export interface FoxWorkspaceInfo {
+  cwd: string;
+  hostId: string;
+  workspaceCount: number;
+  onlineHostCount: number;
+  agentToolsEnabled: boolean;
+  memoryPath: string;
+  memoryUpdatedAt: number | null;
+}
+
+export function isFoxMemorySnapshot(value: unknown): value is FoxMemorySnapshot {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.content === "string"
+    && typeof value.path === "string"
+    && (value.updatedAt === null || isFiniteNumber(value.updatedAt))
+    && (value.migratedFromPreferences === undefined || typeof value.migratedFromPreferences === "boolean")
+  );
+}
+
+export function isFoxWorkspaceInfo(value: unknown): value is FoxWorkspaceInfo {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.cwd === "string"
+    && typeof value.hostId === "string"
+    && isFiniteNumber(value.workspaceCount)
+    && isFiniteNumber(value.onlineHostCount)
+    && typeof value.agentToolsEnabled === "boolean"
+    && typeof value.memoryPath === "string"
+    && (value.memoryUpdatedAt === null || isFiniteNumber(value.memoryUpdatedAt))
+  );
 }

@@ -14,6 +14,7 @@ function parseTemplate(value: unknown): FoxRoutineTemplateId {
     value === "morning_digest"
     || value === "stalled_worker_watch"
     || value === "post_merge_ci_check"
+    || value === "memory_distill_watch"
     || value === "custom"
   ) {
     return value;

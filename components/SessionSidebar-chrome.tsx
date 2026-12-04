@@ -8,7 +8,7 @@ import { Popover } from "@base-ui/react/popover";
 import { useI18n } from "@/lib/i18n";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { AlertTriangle, Check } from "lucide-react";
-import OmpWebLogo from "./OmpWebLogo";
+import FoxnioLogo from "./FoxnioLogo";
 /**
  * Path label that ellipsizes on the LEFT, keeping the (most relevant) trailing
  * segments visible: "…orkspace/pi-web". Shows as much of the path as fits
@@ -75,11 +75,11 @@ function SidebarIconButton({
         : { "aria-haspopup": "menu" as const, "aria-expanded": menuExpanded })}
       style={{
         display: "flex", alignItems: "center", justifyContent: "center",
-        width: 26, height: 26, padding: 0, flexShrink: 0, lineHeight: 0,
+        width: 24, height: 24, padding: 0, flexShrink: 0, lineHeight: 0,
         background: active || hovered ? "var(--bg-hover)" : "none",
         border: "none",
-        borderRadius: "var(--radius-control)",
-        color: active ? "var(--accent)" : hovered ? "var(--accent)" : "var(--text-dim)",
+        borderRadius: 6,
+        color: active ? "var(--accent)" : hovered ? "var(--text)" : "var(--text-dim)",
         cursor: disabled ? "default" : "pointer",
         opacity: disabled ? 0.5 : 1,
         transition: SIDEBAR_BUTTON_TRANSITION,
@@ -341,7 +341,7 @@ function OmpWebTitle() {
   const hasCommitDetails = Boolean(commitHash && commitDate);
   const VersionTrigger = hasCommitDetails ? Popover.Trigger : "button";
 
-  const target = showVersion ? `v${process.env.OMP_WEB_PUBLIC_APP_VERSION ?? "0.0.0"}` : "omp web";
+  const target = showVersion ? `v${process.env.OMP_WEB_PUBLIC_APP_VERSION ?? "0.0.0"}` : "FOXNIO";
   const display = useScramble(target, scrambling, reducedMotion);
 
   const triggerScramble = useCallback((toVersion: boolean) => {
@@ -372,22 +372,19 @@ function OmpWebTitle() {
         onClick={hasCommitDetails ? undefined : () => handleVersionChange(!showVersion)}
         style={{
           background: "none", border: "none", padding: 0, cursor: "pointer",
-          fontWeight: 700, fontSize: 14, letterSpacing: "-0.01em",
-          fontFamily: "var(--font-mono)",
+          fontWeight: 700, fontSize: 13, letterSpacing: "0.05em",
+          fontFamily: "var(--font-sans)",
           minWidth: "6ch",
           lineHeight: 1,
           display: "inline-flex",
           alignItems: "center",
-          gap: 7,
+          gap: 6,
         }}
-        title={showVersion ? "Show ompweb name" : "Show ompweb version"}
+        title={showVersion ? "Show FOXNIO name" : "Show FOXNIO version"}
       >
-        <OmpWebLogo size={20} />
+        <FoxnioLogo size={18} />
         {!scrambling && !showVersion ? (
-          <span>
-            <span style={{ color: "var(--accent)" }}>omp</span>
-            <span style={{ color: "var(--text)" }}>web</span>
-          </span>
+          <span style={{ color: "var(--text)" }}>FOXNIO</span>
         ) : (
           <span style={{ color: showVersion ? "var(--accent)" : "var(--text)" }}>{display}</span>
         )}

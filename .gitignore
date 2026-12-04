@@ -88,3 +88,12 @@ bin/tray-publish/
 
 # npm packaging archives
 *.tgz
+
+# Universal Tauri v2 app build & generated artifacts
+apps/foxnio/node_modules/
+apps/foxnio/web-dist/
+apps/foxnio/src-tauri/target/
+apps/foxnio/src-tauri/gen/
+apps/foxnio/src-tauri/binaries/*
+!apps/foxnio/src-tauri/binaries/.gitkeep
+apps/foxnio/src-tauri/resources/runtime/

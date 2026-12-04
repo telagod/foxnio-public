@@ -57,6 +57,7 @@ export function OriginMessageView({
   onEdit,
   editing,
   editDisabled,
+  isFresh,
 }: {
   message: UserMessage;
   cwd?: string;
@@ -69,6 +70,7 @@ export function OriginMessageView({
   onEdit?: (entryId: string, content: string) => Promise<boolean>;
   editing?: boolean;
   editDisabled?: boolean;
+  isFresh?: boolean;
 }) {
   const { t } = useI18n();
   const origin = message.origin!;
@@ -90,9 +92,9 @@ export function OriginMessageView({
   const Icon = session ? MessagesSquare : github ? GitPullRequest : Bot;
   const label = session
     ? `Message from session ${session.name?.trim() || "Untitled session"} on ${session.hostLabel}`
-    : github ? `Automated GitHub update for ${github.repo}#${github.number}` : "Automated message from omp-web";
+    : github ? `Automated GitHub update for ${github.repo}#${github.number}` : "Automated message from FOXNIO";
   return (
-    <article aria-label={label} style={{ marginBottom: 18, paddingRight: 6 }}>
+    <article className="chat-turn-user" data-fresh={isFresh ? "true" : undefined} aria-label={label} style={{ marginTop: 22, marginBottom: 14, paddingRight: 6 }}>
       <div className="chat-message-card" style={{ width: "100%", minWidth: 0, border: "1px solid var(--border)", borderLeft: "3px solid var(--accent)", borderRadius: "var(--radius-card)", background: "var(--bg)", overflow: "hidden" }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--bg-panel)", borderBottom: "1px solid var(--border)", color: "var(--text-muted)", fontSize: 12 }}>
           <Icon size={14} aria-hidden="true" />

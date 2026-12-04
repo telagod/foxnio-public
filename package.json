@@ -15,6 +15,11 @@
     "node": ">=24.0.0"
   },
   "bin": {
+    "foxnio": "bin/omp-web.js",
+    "foxnio-tray": "bin/omp-web-tray.js",
+    "foxnio-tray-linux": "bin/linux-tray.js",
+    "foxnio-launchd": "bin/omp-web-launchd.js",
+    "foxnio-systemd": "bin/omp-web-systemd.js",
     "ompweb": "bin/omp-web.js",
     "ompweb-tray": "bin/omp-web-tray.js",
     "ompweb-tray-linux": "bin/linux-tray.js",

@@ -1,3 +1,4 @@
+import { extractAppBearerToken, verifyAppDeviceToken } from "@/lib/app-auth";
 import { isApiRequestOriginAllowed, shouldCheckApiRequestOrigin } from "@/lib/request-security";
 import {
   isTrustedProxyRequest,
@@ -30,6 +31,8 @@ export const UNGATED = /^\/(?:assets\/|(?:favicon\.ico|icon\.svg|icon\.png|icon-
 // Relative: request.url is always http:// under Bun, so an absolute Location would leave https behind a TLS proxy.
 const redirect = (location: string) => new Response(null, { status: 307, headers: { location } });
 
+const APP_AUTH_PUBLIC_ROUTES = new Set(["/api/app-auth/login", "/api/app-auth/pair/redeem"]);
+
 /**
  * The password gate and API origin check. A Response answers the request; otherwise it continues, "authenticated"
  * when it carries a session or the trusted header (or no password is set), "public" when it needs neither.
@@ -52,12 +55,15 @@ export function proxy(request: Request): Response | "public" | "authenticated" {
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
     });
   }
+  if (APP_AUTH_PUBLIC_ROUTES.has(pathname)) return "public";
   if (!isWebPasswordEnabled()) {
     return pathname === "/login" ? redirect("/") : "authenticated";
   }
 
+  const appToken = extractAppBearerToken(request);
   const hasSession = isTrustedProxyRequest(request.headers.get(OMP_WEB_TRUSTED_HEADER))
-    || isValidWebSession(new Bun.CookieMap(request.headers.get("cookie") ?? "").get(OMP_WEB_SESSION_COOKIE) ?? undefined);
+    || isValidWebSession(new Bun.CookieMap(request.headers.get("cookie") ?? "").get(OMP_WEB_SESSION_COOKIE) ?? undefined)
+    || (appToken !== null && verifyAppDeviceToken(appToken) !== null);
   if (pathname === "/login") {
     return hasSession ? redirect("/") : "public";
   }

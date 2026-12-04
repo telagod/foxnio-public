@@ -23,7 +23,7 @@ const linksElsewhere = (url: string) => {
 };
 
 /** Register this server's URL without moving the primary or changing another server's entry. */
-export async function ensureLocalHostLink(input: { url: string }): Promise<{ token: string; written: boolean }> {
+export async function ensureLocalHostLink(input: { url: string; promoteLoopbackPrimary?: boolean }): Promise<{ token: string; written: boolean }> {
   const url = input.url.replace(/\/+$/, "");
   let token = "";
   let written = false;
@@ -37,8 +37,15 @@ export async function ensureLocalHostLink(input: { url: string }): Promise<{ tok
     const candidates = [...links, ...(saved ? [saved] : [])];
     const kept = candidates.find((link) => hostForToken(link.token)?.id === LOCAL_HOST_ID);
     token = kept?.token ?? rotateLocalHostToken();
-    written = !links.some((link) => link.url === url && link.token === token);
+    const missingFromLinks = !links.some((link) => link.url === url && link.token === token);
+    const promotedPrimary = Boolean(
+      input.promoteLoopbackPrimary
+      && saved !== null
+      && saved.url.replace(/\/+$/, "") !== url
+      && !linksElsewhere(saved.url),
+    );
+    written = missingFromLinks || promotedPrimary;
     return { url, token };
-  });
+  }, { promoteLoopbackPrimary: input.promoteLoopbackPrimary });
   return { token, written };
 }

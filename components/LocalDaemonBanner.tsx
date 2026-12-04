@@ -55,7 +55,7 @@ export function LocalDaemonBanner() {
             {t("hostsConfig.localDaemonBanner", { host: hostName(t, local) })}
             <CopyField label={t("hostsConfig.command")} value={localInstallCommand(local.serverPlatform)} />
             {t("hostsConfig.localForegroundHint")}
-            <CopyField label={t("hostsConfig.command")} value="ompweb host" />
+            <CopyField label={t("hostsConfig.command")} value="foxnio host" />
           </div>
           <button type="button" className="ui-focus-ring" aria-label={t("hostsConfig.dismiss")} onClick={dismiss} style={{ background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", padding: 2, display: "inline-flex" }}>
             <X size={14} aria-hidden="true" />

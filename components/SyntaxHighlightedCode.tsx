@@ -20,7 +20,7 @@ function PlainCode({ code }: { code: string }) {
         whiteSpace: "pre-wrap",
         wordBreak: "break-word",
         color: "var(--text)",
-        backgroundColor: "color-mix(in srgb, var(--bg) 88%, var(--bg-panel))",
+        backgroundColor: "var(--bg-code)",
         fontFamily: "var(--font-mono)",
       }}
     >
@@ -32,6 +32,7 @@ function PlainCode({ code }: { code: string }) {
 export function SyntaxHighlightedCode({ code, lang }: Props) {
   const { isDark } = useTheme();
   const [ready, setReady] = useState(() => isLanguageRegistered(lang));
+  const showLineNumbers = code.split("\n").length >= 6;
 
   useEffect(() => {
     let cancelled = false;
@@ -51,15 +52,22 @@ export function SyntaxHighlightedCode({ code, lang }: Props) {
     <SyntaxHighlighter
       language={lang || "text"}
       style={isDark ? vscDarkPlus : vs}
-      showLineNumbers
-      lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal" }}
+      showLineNumbers={showLineNumbers}
+      lineNumberStyle={{
+        color: "var(--text-dim)",
+        opacity: 0.55,
+        minWidth: "2.25em",
+        paddingRight: "1em",
+        fontStyle: "normal",
+        userSelect: "none",
+      }}
       customStyle={{
         margin: 0,
         padding: "11px 13px",
         fontSize: "var(--chat-code-font-size)",
         lineHeight: 1.62,
         borderRadius: 0,
-        backgroundColor: "color-mix(in srgb, var(--bg) 88%, var(--bg-panel))",
+        backgroundColor: "var(--bg-code)",
       }}
       codeTagProps={{ style: { fontFamily: "var(--font-mono)" } }}
     >

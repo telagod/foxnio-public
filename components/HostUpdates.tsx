@@ -8,8 +8,6 @@ import type { HostUpdateInfo, HostUpdateOperation, HostUpdateTarget } from "@/li
 import { useI18n } from "@/lib/i18n";
 import { hostName } from "./host-status";
 
-const buttonStyle = { padding: "6px 10px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text)", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5 } as const;
-const dangerButtonStyle = { ...buttonStyle, border: "1px solid var(--status-error)", color: "var(--status-error)" } as const;
 const POLL_MS = 1000;
 // Longer than the host's 15-minute update/recovery lease. Expiry only stops waiting; it never resubmits.
 const RECONNECT_MS = 20 * 60 * 1000;
@@ -131,7 +129,9 @@ export function HostUpdates({ host }: { host: HostRow }) {
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch(endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify(force ? { target, version: software.availableVersion, force: true } : { target, version: software.availableVersion }),
       });
       const data = await response.json();
@@ -146,7 +146,12 @@ export function HostUpdates({ host }: { host: HostRow }) {
       if (!data.accepted || !data.operation) throw new Error(t("hostUpdates.invalidResponse"));
       const operation = data.operation as HostUpdateOperation;
       // An omp update has its own record, beside ompweb's: neither replaces the other.
-      setInfo((previous) => previous && (target === "omp" ? { ...previous, omp: { ...previous.omp, operation: operation.state === "running" ? operation : null } } : { ...previous, operation: operation.state === "running" ? operation : null }));
+      setInfo((previous) =>
+        previous &&
+        (target === "omp"
+          ? { ...previous, omp: { ...previous.omp, operation: operation.state === "running" ? operation : null } }
+          : { ...previous, operation: operation.state === "running" ? operation : null }),
+      );
       watching.current = true;
       deadline.current = Date.now() + RECONNECT_MS;
       setMonitoring(true);
@@ -170,58 +175,179 @@ export function HostUpdates({ host }: { host: HostRow }) {
 
   const busy = loading || posting || monitoring;
   const disabled = busy || unavailable || unsupported;
-  const unavailableReason = (host.status === "needs-upgrade" && unavailable) || unsupported ? t("hostUpdates.unsupported") : host.status === "offline" && unavailable ? t("hostUpdates.offline") : null;
+  const unavailableReason =
+    (host.status === "needs-upgrade" && unavailable) || unsupported
+      ? t("hostUpdates.unsupported")
+      : host.status === "offline" && unavailable
+        ? t("hostUpdates.offline")
+        : null;
   const operation = info?.operation;
   const operations = [info?.operation, info?.omp.operation].filter((item): item is HostUpdateOperation => !!item);
   const running = operations.find((item) => item.state === "running");
+
   return (
-    <div style={{ flexBasis: "100%", minWidth: 0, borderTop: "1px solid var(--border)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{t("hostUpdates.software")}</span>
-        <button type="button" className="ui-focus-ring" disabled={disabled} style={{ ...buttonStyle, opacity: disabled ? 0.6 : 1, cursor: disabled ? "not-allowed" : "pointer" }} onClick={() => setCheck((value) => value + 1)}>
-          <RefreshCw size={13} aria-hidden="true" />{t(loading ? "hostUpdates.checking" : error || needsStatus ? "hostUpdates.retry" : "hostUpdates.check")}
+    <div className="host-updates-panel">
+      <div className="host-updates-head">
+        <span className="host-updates-heading">{t("hostUpdates.software")}</span>
+        <button
+          type="button"
+          className="settings-header-btn ui-focus-ring"
+          disabled={disabled}
+          onClick={() => setCheck((value) => value + 1)}
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+          <span>{t(loading ? "hostUpdates.checking" : error || needsStatus ? "hostUpdates.retry" : "hostUpdates.check")}</span>
         </button>
       </div>
-      {(["ompweb", "omp"] as const).map((target) => {
-        const software = info?.[target];
-        const label = t(`hostUpdates.${target}`);
-        // A daemon without the runner channel updates omp only with ompweb.
-        const withOmpweb = target === "omp" && info !== null && info.omp.runnerChannel !== true;
-        const updateDisabled = disabled || needsStatus || operation?.recoveryRequired === true || !software?.canUpdate;
-        const forceable = operation?.recoveryRequired !== true && software?.updateAvailable === true && !software.canUpdate && software.canForceUpdate === true;
-        return (
-          <div key={target} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-            <div style={{ minWidth: 0, flex: "1 1 200px", fontSize: 12, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
-              <strong style={{ color: "var(--text)", fontWeight: 600 }}>{label}</strong>
-              <div style={{ marginTop: 3, fontFamily: "var(--font-mono)" }}>{t("hostUpdates.current", { version: software?.currentVersion ?? (target === "ompweb" ? host.ompwebVersion : host.ompVersion?.replace(/^omp\//, "")) ?? t("hostUpdates.unknown") })}</div>
-              {software?.updateAvailable && software.availableVersion && <div style={{ color: "var(--accent)" }}>{t("hostUpdates.available", { version: software.availableVersion })}</div>}
-              {withOmpweb && <div>{t("hostUpdates.ompWithOmpweb")}</div>}
-              {!withOmpweb && software?.currentVersion && !software.updateAvailable && !software.blockedReason && !error && !busy && !unavailableReason && <div>{t("hostUpdates.upToDate")}</div>}
-              {software?.blockedReason && <div style={{ marginTop: 3, color: "var(--status-warning)" }}>{t("hostUpdates.blocked", { reason: software.blockedReason })}</div>}
-              {software?.updateAvailable && !software.canUpdate && !software.blockedReason && !forceable && <div>{t("hostUpdates.manualOnly")}</div>}
-              {forceable && <div>{t("hostUpdates.forceAvailable")}</div>}
+
+      <div className="host-updates-rows">
+        {(["ompweb", "omp"] as const).map((target) => {
+          const software = info?.[target];
+          const label = t(`hostUpdates.${target}`);
+          // A daemon without the runner channel updates omp only with ompweb.
+          const withOmpweb = target === "omp" && info !== null && info.omp.runnerChannel !== true;
+          const firstBlockerCode = software?.blockers?.[0]?.code;
+          const isBundledOmp = target === "omp" && firstBlockerCode === "unsupported_install";
+          const isSoftCheckFailure = firstBlockerCode === "check_failed" && !software?.updateAvailable;
+          const showBlockedWarning = Boolean(software?.blockedReason) && !isBundledOmp && !isSoftCheckFailure;
+          const updateDisabled = disabled || needsStatus || operation?.recoveryRequired === true || !software?.canUpdate;
+          const forceable =
+            operation?.recoveryRequired !== true &&
+            software?.updateAvailable === true &&
+            !software.canUpdate &&
+            software.canForceUpdate === true;
+          return (
+            <div key={target} className="host-updates-row">
+              <div className="host-updates-info">
+                <div className="host-updates-title-row">
+                  <strong className="host-updates-name">{label}</strong>
+                  <span className="host-updates-ver">
+                    {t("hostUpdates.current", {
+                      version:
+                        software?.currentVersion ??
+                        (target === "ompweb" ? host.ompwebVersion : host.ompVersion?.replace(/^omp\//, "")) ??
+                        t("hostUpdates.unknown"),
+                    })}
+                  </span>
+                </div>
+                {software?.updateAvailable && software.availableVersion && (
+                  <div className="host-updates-avail">
+                    {t("hostUpdates.available", { version: software.availableVersion })}
+                  </div>
+                )}
+                {withOmpweb && <div className="host-updates-note">{t("hostUpdates.ompWithOmpweb")}</div>}
+                {!withOmpweb && isBundledOmp && <div className="host-updates-note">{t("hostUpdates.ompBundled")}</div>}
+                {!withOmpweb && !isBundledOmp && isSoftCheckFailure && (
+                  <div className="host-updates-note">{t("hostUpdates.checkUnavailable")}</div>
+                )}
+                {!withOmpweb && !isBundledOmp && !isSoftCheckFailure && software?.currentVersion && !software.updateAvailable && !software.blockedReason && !error && !busy && !unavailableReason && (
+                  <div className="host-updates-note">{t("hostUpdates.upToDate")}</div>
+                )}
+                {showBlockedWarning && software?.blockedReason && (
+                  <div className="host-updates-warn">{t("hostUpdates.blocked", { reason: software.blockedReason })}</div>
+                )}
+                {!isBundledOmp && !isSoftCheckFailure && software?.updateAvailable && !software.canUpdate && !software.blockedReason && !forceable && (
+                  <div className="host-updates-note">{t("hostUpdates.manualOnly")}</div>
+                )}
+                {forceable && <div className="host-updates-note">{t("hostUpdates.forceAvailable")}</div>}
+              </div>
+
+              <div className="host-updates-actions">
+                {software?.updateAvailable && software.availableVersion && (
+                  <button
+                    type="button"
+                    className="system-action-btn ui-focus-ring"
+                    aria-label={t("hostUpdates.updateAria", { software: label })}
+                    disabled={updateDisabled}
+                    onClick={() => setConfirm({ target, force: false })}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>
+                      {target === "omp"
+                        ? t("hostUpdates.updateOmp", { version: software.availableVersion })
+                        : t("hostUpdates.update")}
+                    </span>
+                  </button>
+                )}
+                {forceable && software.availableVersion && (
+                  <button
+                    type="button"
+                    className="hosts-danger-btn ui-focus-ring"
+                    aria-label={t("hostUpdates.forceUpdateAria", { software: label })}
+                    disabled={disabled || needsStatus}
+                    onClick={() => setConfirm({ target, force: true })}
+                  >
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <span>{t("hostUpdates.forceUpdate")}</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {software?.updateAvailable && software.availableVersion && <button type="button" className="ui-focus-ring" aria-label={t("hostUpdates.updateAria", { software: label })} disabled={updateDisabled} style={{ ...buttonStyle, opacity: updateDisabled ? 0.6 : 1, cursor: updateDisabled ? "not-allowed" : "pointer" }} onClick={() => setConfirm({ target, force: false })}><Download size={13} aria-hidden="true" />{target === "omp" ? t("hostUpdates.updateOmp", { version: software.availableVersion }) : t("hostUpdates.update")}</button>}
-              {forceable && software.availableVersion && <button type="button" className="ui-focus-ring" aria-label={t("hostUpdates.forceUpdateAria", { software: label })} disabled={disabled || needsStatus} style={{ ...dangerButtonStyle, opacity: disabled || needsStatus ? 0.6 : 1, cursor: disabled || needsStatus ? "not-allowed" : "pointer" }} onClick={() => setConfirm({ target, force: true })}><AlertTriangle size={13} aria-hidden="true" />{t("hostUpdates.forceUpdate")}</button>}
-            </div>
-          </div>
-        );
-      })}
-      <div aria-live="polite" style={{ fontSize: 12, color: "var(--text-muted)", overflowWrap: "anywhere" }}>
+          );
+        })}
+      </div>
+
+      <div aria-live="polite" className="host-updates-live">
         {unavailableReason && <div>{unavailableReason}</div>}
-        {monitoring && <div role="status">{running ? t("hostUpdates.updating", { software: t(`hostUpdates.${running.target}`), version: running.version }) : t("hostUpdates.reconnecting")}</div>}
+        {monitoring && (
+          <div role="status">
+            {running
+              ? t("hostUpdates.updating", { software: t(`hostUpdates.${running.target}`), version: running.version })
+              : t("hostUpdates.reconnecting")}
+          </div>
+        )}
         {operations.map((item) => (
           <Fragment key={`${item.target}:${item.id}`}>
-            {!monitoring && !posting && !error && item.state === "succeeded" && <div role="status">{t(item.awaitingServerCutover ? "hostUpdates.awaitingServerCutover" : item.target === "omp" ? "hostUpdates.ompSucceeded" : "hostUpdates.succeeded")}</div>}
-            {!monitoring && item.force === true && item.interruptedSessions !== undefined && item.state !== "running" && <div>{t("hostUpdates.interruptedSessions", { count: item.interruptedSessions })}</div>}
-            {!monitoring && (item.state === "failed" || item.recoveryRequired) && <div role="alert" style={{ color: "var(--status-error)" }}>{t("hostUpdates.updateFailed", { error: item.error || t("hostUpdates.unknownError") })}</div>}
+            {!monitoring && !posting && !error && item.state === "succeeded" && (
+              <div role="status">
+                {t(
+                  item.awaitingServerCutover
+                    ? "hostUpdates.awaitingServerCutover"
+                    : item.target === "omp"
+                      ? "hostUpdates.ompSucceeded"
+                      : "hostUpdates.succeeded",
+                )}
+              </div>
+            )}
+            {!monitoring && item.force === true && item.interruptedSessions !== undefined && item.state !== "running" && (
+              <div>{t("hostUpdates.interruptedSessions", { count: item.interruptedSessions })}</div>
+            )}
+            {!monitoring && (item.state === "failed" || item.recoveryRequired) && (
+              <div role="alert" className="host-updates-error">
+                {t("hostUpdates.updateFailed", { error: item.error || t("hostUpdates.unknownError") })}
+              </div>
+            )}
           </Fragment>
         ))}
-        {error && <div role="alert" style={{ color: "var(--status-error)" }}>{error}</div>}
+        {error && (
+          <div role="alert" className="host-updates-error">
+            {error}
+          </div>
+        )}
         {needsStatus && <div>{t("hostUpdates.statusRequired")}</div>}
       </div>
-      <ConfirmDialog open={confirm !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }} title={t(confirm?.force ? "hostUpdates.forceConfirmTitle" : "hostUpdates.confirmTitle", { software: confirm ? t(`hostUpdates.${confirm.target}`) : "", host: hostName(t, host) })} description={t(confirm?.force ? "hostUpdates.forceHostWarning" : confirm?.target === "omp" ? "hostUpdates.ompHostWarning" : "hostUpdates.hostWarning", { host: hostName(t, host) })} confirmLabel={t(confirm?.force ? "hostUpdates.forceConfirm" : "hostUpdates.update")} cancelLabel={t("hostsConfig.cancel")} danger={confirm?.force === true} busy={posting} onConfirm={() => void update()} />
+
+      <ConfirmDialog
+        open={confirm !== null}
+        onOpenChange={(open) => { if (!open) setConfirm(null); }}
+        title={t(confirm?.force ? "hostUpdates.forceConfirmTitle" : "hostUpdates.confirmTitle", {
+          software: confirm ? t(`hostUpdates.${confirm.target}`) : "",
+          host: hostName(t, host),
+        })}
+        description={t(
+          confirm?.force
+            ? "hostUpdates.forceHostWarning"
+            : confirm?.target === "omp"
+              ? "hostUpdates.ompHostWarning"
+              : "hostUpdates.hostWarning",
+          { host: hostName(t, host) },
+        )}
+        confirmLabel={t(confirm?.force ? "hostUpdates.forceConfirm" : "hostUpdates.update")}
+        cancelLabel={t("hostsConfig.cancel")}
+        danger={confirm?.force === true}
+        busy={posting}
+        onConfirm={() => void update()}
+      />
     </div>
   );
 }

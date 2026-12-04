@@ -66,27 +66,28 @@ function ToolCategoryIcon({
   className?: string;
   style?: React.CSSProperties;
 }) {
+  const iconStyle: React.CSSProperties = { color: "var(--text-muted)", ...style };
   switch (category) {
     case "read":
-      return <FileText size={size} strokeWidth={1.8} className={className} style={{ color: "var(--status-renamed, #7CA8FF)", ...style }} />;
+      return <FileText size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "search":
-      return <Search size={size} strokeWidth={1.8} className={className} style={{ color: "var(--accent, #EC5BAB)", ...style }} />;
+      return <Search size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "edit":
-      return <FileEdit size={size} strokeWidth={1.8} className={className} style={{ color: "var(--status-modified, #E0B24D)", ...style }} />;
+      return <FileEdit size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "terminal":
-      return <Terminal size={size} strokeWidth={1.8} className={className} style={{ color: "var(--status-success, #7DD8A8)", ...style }} />;
+      return <Terminal size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "todo":
-      return <CheckSquare size={size} strokeWidth={1.8} className={className} style={{ color: "var(--accent, #EC5BAB)", ...style }} />;
+      return <CheckSquare size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "task":
-      return <Bot size={size} strokeWidth={1.8} className={className} style={{ color: "var(--accent-2, #7DD7E8)", ...style }} />;
+      return <Bot size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "hub":
-      return <MessagesSquare size={size} strokeWidth={1.8} className={className} style={{ color: "var(--accent-2, #7DD7E8)", ...style }} />;
+      return <MessagesSquare size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "code":
-      return <Code2 size={size} strokeWidth={1.8} className={className} style={{ color: "var(--accent, #EC5BAB)", ...style }} />;
+      return <Code2 size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     case "web":
-      return <Globe size={size} strokeWidth={1.8} className={className} style={{ color: "var(--accent-2, #7DD7E8)", ...style }} />;
+      return <Globe size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
     default:
-      return <Wrench size={size} strokeWidth={1.8} className={className} style={{ color: "var(--text-muted)", ...style }} />;
+      return <Wrench size={size} strokeWidth={1.8} className={className} style={iconStyle} />;
   }
 }
 
@@ -195,6 +196,10 @@ interface Props {
   sourceBlockIndices?: number[];
   /** omp-reported output throughput (get_state.tokensPerSecond), live while streaming. */
   liveTokensPerSecond?: number | null;
+  /** True for turns/messages arriving in the current session after initial load (drives entrance motion without replaying pagination). */
+  isFresh?: boolean;
+  /** True for the newest completed assistant turn (keeps its footer chrome gently visible). */
+  isLatest?: boolean;
 }
 
 function formatTime(ts: number | undefined, locale: Locale): string | null {
@@ -254,17 +259,19 @@ export function areMessageViewPropsEqual(prev: Props, next: Props): boolean {
     && Object.is(prev.expandThinkingByDefault, next.expandThinkingByDefault)
     && Object.is(prev.hideThinking, next.hideThinking)
     && prev.sourceBlockIndices?.join() === next.sourceBlockIndices?.join()
-    && (!prev.isStreaming || Object.is(prev.liveTokensPerSecond, next.liveTokensPerSecond));
+    && (!prev.isStreaming || Object.is(prev.liveTokensPerSecond, next.liveTokensPerSecond))
+    && Object.is(prev.isFresh, next.isFresh)
+    && Object.is(prev.isLatest, next.isLatest);
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenSubagentInPanel, entryId, forkEntryId, forkEditsPrompt, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenSubagentInPanel, entryId, forkEntryId, forkEditsPrompt, onFork, forking, forkDisabled, onEdit, editing, editDisabled, showTimestamp, prevTimestamp, sessionId, toolCallsDefaultCollapsed = true, expandThinkingByDefault = false, hideThinking = false, sourceBlockIndices, liveTokensPerSecond, isFresh, isLatest }: Props) {
   if (message.role === "user") {
     const user = message as UserMessage;
-    if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
-    return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} />;
+    if (user.origin) return <OriginMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} isFresh={isFresh} />;
+    return <UserMessageView message={user} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} onFork={onFork} forking={forking} forkDisabled={forkDisabled} onEdit={onEdit} editing={editing} editDisabled={editDisabled} isFresh={isFresh} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagentInPanel={onOpenSubagentInPanel} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSubagentInPanel={onOpenSubagentInPanel} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} forkEntryId={forkEntryId} forkEditsPrompt={forkEditsPrompt} onFork={onFork} forking={forking} forkDisabled={forkDisabled} toolCallsDefaultCollapsed={toolCallsDefaultCollapsed} expandThinkingByDefault={expandThinkingByDefault} hideThinking={hideThinking} sourceBlockIndices={sourceBlockIndices} liveTokensPerSecond={liveTokensPerSecond} isFresh={isFresh} isLatest={isLatest} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -323,6 +330,7 @@ function ForkSessionButton({ entryId, editPrompt, onFork, forking, forkDisabled 
   if (confirmingId !== null && confirmingId !== entryId) setConfirmingId(null);
   const confirming = confirmingId === entryId;
   const blocked = forkDisabled || forking;
+  const label = forking ? t("messageView.creatingSession") : t("messageView.newSessionTitle");
   return (
     <>
     <ConfirmDialog
@@ -334,33 +342,22 @@ function ForkSessionButton({ entryId, editPrompt, onFork, forking, forkDisabled 
       cancelLabel={t("chatInput.cancel")}
       onConfirm={() => { setConfirmingId(null); if (!blocked) onFork(entryId, editPrompt); }}
     />
-    <Tooltip content={forking ? t("messageView.creatingSession") : t("messageView.newSessionTitle")}>
+    <Tooltip content={label}>
       <button
+        type="button"
+        className={`msg-action-btn ui-focus-ring${forking ? " is-active" : ""}`}
         onClick={() => { setConfirmingId(entryId); }}
         disabled={blocked}
-        aria-label={forking ? t("messageView.creatingSession") : t("messageView.newSessionTitle")}
-        style={{
-          display: "flex", alignItems: "center", gap: 4,
-          padding: "3px 8px", height: 24, minHeight: 24,
-          background: "none", border: "none",
-          borderRadius: 5,
-          color: forking ? "var(--accent)" : "var(--text-dim)",
-          cursor: blocked ? "not-allowed" : "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          transition: "color var(--dur-fast) var(--ease-out-warm)",
-        }}
-        onMouseEnter={(e) => { if (!blocked) e.currentTarget.style.color = "var(--accent)"; }}
-        onMouseLeave={(e) => { if (!blocked) e.currentTarget.style.color = "var(--text-dim)"; }}
+        aria-label={label}
       >
-        <GitFork size={11} strokeWidth={1.8} />
-        {forking ? t("messageView.creating") : t("messageView.newSession")}
+        <GitFork size={13} strokeWidth={1.8} aria-hidden="true" />
+        <span className="sr-only">{forking ? t("messageView.creating") : t("messageView.newSession")}</span>
       </button>
     </Tooltip>
     </>
   );
 }
-function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork, forking, forkDisabled, onEdit, editing, editDisabled }: {
+function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork, forking, forkDisabled, onEdit, editing, editDisabled, isFresh }: {
   message: UserMessage;
   cwd?: string;
   onOpenFile?: (filePath: string, options?: FileOpenOptions) => void;
@@ -372,6 +369,7 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
   onEdit?: (entryId: string, content: string) => Promise<boolean>;
   editing?: boolean;
   editDisabled?: boolean;
+  isFresh?: boolean;
 }) {
   const { t, tn, locale } = useI18n();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -421,86 +419,73 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
   if (confirmingEditId !== null && (!canEdit || confirmingEditId !== entryId)) setConfirmingEditId(null);
   const confirmingEdit = canEdit && confirmingEditId === entryId;
   const editBlocked = editing || editDisabled || forking || forkDisabled;
+  const overflowCollapsed = hasOverflow && !expanded;
 
   return (
     <div
-      style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}
+      className="chat-turn-user"
+      data-fresh={isFresh ? "true" : undefined}
     >
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
+      <div className="chat-turn-user-col">
         <div
-          className="chat-message-card"
-          ref={bodyRef}
-          data-selection-scope="message"
-          data-overflow={hasOverflow && !expanded ? "true" : undefined}
-          tabIndex={-1}
-          style={{
-            maxWidth: "100%",
-            minWidth: 0,
-            background: "var(--user-bg)",
-            border: "none",
-            borderLeft: "3px solid var(--accent)",
-            borderRadius: "var(--radius-card)",
-            boxShadow: "none",
-            padding: "8px 12px",
-            fontSize: "var(--chat-user-font-size)",
-            lineHeight: "var(--chat-line-height)",
-            color: "var(--text)",
-            wordBreak: "break-word",
-            maxHeight: expanded ? "none" : imageBlocks.length > 0 ? USER_BUBBLE_MAX_HEIGHT : USER_BUBBLE_COLLAPSED_HEIGHT,
-            overflowY: "auto",
-          }}
+          className="chat-user-bubble-shell"
+          data-overflow={overflowCollapsed ? "true" : undefined}
+          data-expanded={expanded ? "true" : undefined}
         >
-          {imageBlocks.length > 0 && (
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
-              {imageBlocks.map((img, i) => {
-                // lib/types.ts ImageContent uses {source:{type,data,media_type,url}}
-                // pi-ai on-disk format uses flat {data, mimeType} — handle both
-                const src = imageBlockSrc(img);
-                return (
-                  <ClickableImage
-                    key={i}
-                    src={src}
-                    alt=""
-                    onLoad={updateOverflow}
-                    style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid color-mix(in srgb, var(--accent) 18%, transparent)" }}
-                  />
-                );
-              })}
-            </div>
-          )}
-          {content && <div data-message-text data-entry-id={entryId}><SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{content}</SafeMarkdownBody></div>}
-        </div>
-        {/* Expanding removes the cap, so the bubble stops overflowing; keep the toggle to collapse it again.
-            Collapsing restores the cap: assume overflow until the next measurement so the focused toggle stays mounted. */}
-        {(hasOverflow || expanded) && (
-          <button
-            type="button"
-            className="message-overflow-toggle ui-focus-ring"
-            aria-expanded={expanded}
-            aria-label={expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}
-            onClick={() => {
-              if (expanded) setHasOverflow(true);
-              setExpanded(!expanded);
+          <div
+            className="chat-message-card chat-user-bubble"
+            ref={bodyRef}
+            data-selection-scope="message"
+            data-overflow={overflowCollapsed ? "true" : undefined}
+            tabIndex={-1}
+            style={{
+              maxHeight: expanded ? "none" : imageBlocks.length > 0 ? USER_BUBBLE_MAX_HEIGHT : USER_BUBBLE_COLLAPSED_HEIGHT,
             }}
           >
-            <span>{expanded ? t("messageView.collapseInput") : collapsedPromptLabel}</span>
-            <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: expanded ? "rotate(180deg)" : "none" }} />
-          </button>
-        )}
-
-        {/* Bottom row: action buttons + timestamp — inside the bubble's column,
-            spanning its width, so the timestamp aligns with its right edge. */}
-          <div className="message-user-footer" style={{
-            display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end",
-            gap: 6, marginTop: 3, width: "100%",
-          }}>
-          <MessageCopyActions texts={[content]} bodyRef={bodyRef} />
-          {(canEdit || canFork) && (
-            <div
-              style={{
-                display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 3,
+            {imageBlocks.length > 0 && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
+                {imageBlocks.map((img, i) => {
+                  // lib/types.ts ImageContent uses {source:{type,data,media_type,url}}
+                  // pi-ai on-disk format uses flat {data, mimeType} — handle both
+                  const src = imageBlockSrc(img);
+                  return (
+                    <ClickableImage
+                      key={i}
+                      src={src}
+                      alt=""
+                      onLoad={updateOverflow}
+                      style={{ maxWidth: 240, maxHeight: 240, borderRadius: 8, objectFit: "contain", display: "block", border: "1px solid var(--border-subtle)" }}
+                    />
+                  );
+                })}
+              </div>
+            )}
+            {content && <div data-message-text data-entry-id={entryId}><SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{content}</SafeMarkdownBody></div>}
+          </div>
+          {/* Expanding removes the cap, so the bubble stops overflowing; keep the toggle to collapse it again.
+              Collapsing restores the cap: assume overflow until the next measurement so the focused toggle stays mounted. */}
+          {(hasOverflow || expanded) && (
+            <button
+              type="button"
+              className="message-overflow-toggle ui-focus-ring"
+              aria-expanded={expanded}
+              aria-label={expanded ? t("messageView.collapseInput") : t("messageView.showFullInput")}
+              onClick={() => {
+                if (expanded) setHasOverflow(true);
+                setExpanded(!expanded);
               }}
             >
+              <span>{expanded ? t("messageView.collapseInput") : collapsedPromptLabel}</span>
+              <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" style={{ transform: expanded ? "rotate(180deg)" : "none" }} />
+            </button>
+          )}
+        </div>
+
+        {/* Bottom row: icon-first action rail + timestamp aligned to the bubble's right edge. */}
+        <div className="message-user-footer">
+          <MessageCopyActions texts={[content]} bodyRef={bodyRef} />
+          {(canEdit || canFork) && (
+            <div className="message-footer-actions">
               {canEdit && <>
               <ConfirmDialog
                 open={confirmingEdit}
@@ -513,45 +498,27 @@ function UserMessageView({ message, cwd, onOpenFile, sessionId, entryId, onFork,
               />
               <Tooltip content={t("messageView.editFromHereTitle")}>
                 <button
+                  type="button"
+                  className="msg-action-btn ui-focus-ring"
                   onClick={() => { setConfirmingEditId(entryId!); }}
                   disabled={editBlocked}
                   aria-busy={editing || undefined}
                   aria-label={t("messageView.editFromHereTitle")}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px", height: 24, minHeight: 24,
-                    background: "none", border: "none",
-                    borderRadius: 5,
-                    color: "var(--text-dim)",
-                    cursor: editBlocked ? "not-allowed" : "pointer",
-                    opacity: editBlocked ? 0.4 : 1,
-                    fontSize: 11, fontWeight: 400,
-                    whiteSpace: "nowrap",
-                    transition: "color var(--dur-fast) var(--ease-out-warm)",
-                  }}
-                  onMouseEnter={(e) => { if (!editBlocked) e.currentTarget.style.color = "var(--accent)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; }}
                 >
-                  <CornerUpLeft size={11} strokeWidth={1.8} />
-                  {t("messageView.editFromHere")}
+                  <CornerUpLeft size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span className="sr-only">{t("messageView.editFromHere")}</span>
                 </button>
               </Tooltip>
               </>}
               {canFork && <ForkSessionButton entryId={entryId!} editPrompt onFork={onFork!} forking={forking} forkDisabled={forkDisabled || editing || editDisabled} />}
             </div>
           )}
-          {time && <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{time}</span>}
-          </div>
+          {time && <span className="message-footer-time">{time}</span>}
+        </div>
       </div>
     </div>
   );
 }
-
-const heldActionStyle = {
-  display: "flex", alignItems: "center", gap: 4, padding: "3px 8px", height: 24, minHeight: 24,
-  background: "none", border: "none", borderRadius: 5, color: "var(--text-dim)", cursor: "pointer",
-  fontSize: 11, whiteSpace: "nowrap",
-} as const;
 
 /** A message omp-web holds until omp has it (docs/specs/2026-11-04-message-outbox-design.md O1): dimmed, after the
  * live turn, naming the leg it waits on. Delete only while nothing of it can have reached omp; Retry a failed one. */
@@ -577,52 +544,48 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
   const mode = held.mode === "steer" ? t("heldMessage.modeSteer") : held.mode === "followUp" ? t("heldMessage.modeFollowUp") : t("heldMessage.modePrompt");
   const time = formatTime(held.createdAt, locale);
   return (
-    <div data-held-message={held.state} style={{ marginBottom: 18, display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: 6 }}>
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", maxWidth: "85%", minWidth: 0 }}>
-        <div
-          className="chat-message-card"
-          style={{
-            maxWidth: "100%", minWidth: 0, background: "var(--user-bg)", border: "none", borderLeft: "3px solid var(--accent)",
-            borderRadius: "var(--radius-card)", padding: "8px 12px", fontSize: "var(--chat-user-font-size)",
-            lineHeight: "var(--chat-line-height)", color: "var(--text-muted)", opacity: 0.7, wordBreak: "break-word",
-            maxHeight: USER_BUBBLE_MAX_HEIGHT, overflowY: "auto",
-          }}
-        >
-          {held.origin?.kind === "session" && held.origin.session ? (
-            <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
-              From <SessionLink session={held.origin.session} />
-            </div>
-          ) : held.origin?.kind === "github" && held.origin.github ? (
-            <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
-              From <a href={held.origin.github.url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>{held.origin.github.repo}#{held.origin.github.number}</a>
-            </div>
-          ) : null}
-          {held.images?.length ? (
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: held.message ? 8 : 0 }}>
-              {held.images.map((image, i) => (
-                <img key={i} src={`data:${image.mimeType};base64,${image.data}`} alt="" style={{ maxWidth: 120, maxHeight: 120, borderRadius: 6, objectFit: "contain", display: "block" }} />
-              ))}
-            </div>
-          ) : null}
-          {held.message && <SafeMarkdownBody className="markdown-user-message">{held.message}</SafeMarkdownBody>}
-          {held.uploads?.length ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 4, fontSize: 11 }}>
-              <Paperclip size={11} strokeWidth={1.8} aria-hidden />
-              {t("heldMessage.files", { count: held.uploads.length })}
-            </div>
-          ) : null}
+    <div data-held-message={held.state} className="chat-turn-user chat-turn-user-held">
+      <div className="chat-turn-user-col">
+        <div className="chat-user-bubble-shell is-held">
+          <div
+            className="chat-message-card chat-user-bubble chat-user-bubble-held"
+            style={{ maxHeight: USER_BUBBLE_MAX_HEIGHT }}
+          >
+            {held.origin?.kind === "session" && held.origin.session ? (
+              <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
+                From <SessionLink session={held.origin.session} />
+              </div>
+            ) : held.origin?.kind === "github" && held.origin.github ? (
+              <div style={{ marginBottom: 6, color: "var(--text-dim)", fontSize: 11 }}>
+                From <a href={held.origin.github.url} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>{held.origin.github.repo}#{held.origin.github.number}</a>
+              </div>
+            ) : null}
+            {held.images?.length ? (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: held.message ? 8 : 0 }}>
+                {held.images.map((image, i) => (
+                  <img key={i} src={`data:${image.mimeType};base64,${image.data}`} alt="" style={{ maxWidth: 120, maxHeight: 120, borderRadius: 8, objectFit: "contain", display: "block" }} />
+                ))}
+              </div>
+            ) : null}
+            {held.message && <SafeMarkdownBody className="markdown-user-message">{held.message}</SafeMarkdownBody>}
+            {held.uploads?.length ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 4, fontSize: 11 }}>
+                <Paperclip size={11} strokeWidth={1.8} aria-hidden />
+                {t("heldMessage.files", { count: held.uploads.length })}
+              </div>
+            ) : null}
+          </div>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 6, marginTop: 3, width: "100%", fontSize: 11 }}>
-          <span style={{ padding: "1px 6px", border: "1px solid var(--border)", borderRadius: 999, color: "var(--text-dim)" }}>{mode}</span>
-          <span style={{ display: "flex", alignItems: "center", gap: 4, color: failed ? "var(--status-error)" : "var(--text-dim)" }}>
+        <div className="message-held-footer">
+          <span className="held-msg-mode-pill">{mode}</span>
+          <span className={`held-msg-status${failed ? " is-failed" : ""}`}>
             <StatusIcon size={12} strokeWidth={1.8} className={failed || waits ? undefined : "activity-row-spinner"} aria-hidden />
             {status}
           </span>
           {failed && onRetry && <>
             <button
               type="button"
-              className="ui-focus-ring"
-              style={heldActionStyle}
+              className="held-msg-action-btn ui-focus-ring"
               onClick={() => held.mayHaveBeenSent ? setConfirmingRetry(true) : onRetry(held.id)}
               aria-label={t("heldMessage.retryTitle")}
             >
@@ -640,7 +603,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
             />
           </>}
           {canDelete && <>
-            <button type="button" className="ui-focus-ring" style={heldActionStyle} onClick={() => setConfirmingDelete(true)} aria-label={t("heldMessage.deleteTitle")}>
+            <button type="button" className="held-msg-action-btn ui-focus-ring" onClick={() => setConfirmingDelete(true)} aria-label={t("heldMessage.deleteTitle")}>
               <Trash2 size={11} strokeWidth={1.8} aria-hidden />
               {t("heldMessage.delete")}
             </button>
@@ -654,7 +617,7 @@ export function HeldMessageView({ held, hostLabel, onDelete, onRetry }: {
               onConfirm={() => { setConfirmingDelete(false); onDelete!(held.id); }}
             />
           </>}
-          {time && <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{time}</span>}
+          {time && <span className="message-footer-time">{time}</span>}
         </div>
       </div>
     </div>
@@ -697,6 +660,8 @@ function AssistantMessageView({
   hideThinking,
   sourceBlockIndices,
   liveTokensPerSecond,
+  isFresh,
+  isLatest,
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
@@ -720,6 +685,8 @@ function AssistantMessageView({
   hideThinking: boolean;
   sourceBlockIndices?: number[];
   liveTokensPerSecond?: number | null;
+  isFresh?: boolean;
+  isLatest?: boolean;
 }) {
   const { t, locale } = useI18n();
   const { isSupported: ttsSupported, isSpeaking: ttsSpeaking, speakingId: ttsSpeakingId, toggle: ttsToggle } = useSpeechContext();
@@ -827,19 +794,13 @@ function AssistantMessageView({
     <div
       className="chat-message"
       data-live={isStreaming ? "true" : undefined}
-      style={{ marginBottom: 6 }}
+      data-fresh={isFresh ? "true" : undefined}
+      data-latest={isLatest ? "true" : undefined}
     >
       {/* Model label */}
       <div
         className="message-model-label"
-        style={{
-          fontSize: 11,
-          color: "var(--text-dim)",
-          marginBottom: 4,
-          display: hideHeader ? "none" : "flex",
-          alignItems: "center",
-          gap: 6,
-        }}
+        style={{ display: hideHeader ? "none" : "flex" }}
       >
         {message.provider && (
           <span>{modelNames?.[`${message.provider}:${message.model}`] ?? modelNames?.[message.model] ?? message.model}</span>
@@ -853,27 +814,19 @@ function AssistantMessageView({
           const est = Math.round(chars / 4);
           return (
             <>
-
               {est > 0 && (
-                <span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text)" }} title={t("messageView.estimatedTokens")}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 2, fontSize: 11, fontWeight: 400 }}>
-                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+                <span className="message-stream-telemetry" title={t("messageView.estimatedTokens")}>
+                  <span className="message-stream-tokens">
+                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <line x1="5" y1="1.5" x2="5" y2="8.5" /><polyline points="2 6 5 8.5 8 6" />
                     </svg>
                     {est}
                   </span>
-                  {liveTokensPerSecond != null && (() => {
-                    // Speed tiers use the semantic status tokens as TEXT color
-                    // (theme-adaptive, AA-verified) over a subtle tint — the
-                    // old hardcoded palette failed AA for white-on-fill.
-                    const tier = liveTokensPerSecond >= 50 ? "success" : liveTokensPerSecond >= 30 ? "renamed" : liveTokensPerSecond >= 15 ? "warning" : "error";
-                    const tone = `var(--status-${tier})`;
-                    return (
-                      <span style={{ marginLeft: 6, padding: "1px 6px", borderRadius: 4, background: `color-mix(in srgb, ${tone} 14%, var(--bg-panel))`, color: tone, fontSize: 11, fontWeight: 400 }}>
-                        {t("messageView.tokensPerSecond", { tps: liveTokensPerSecond.toFixed(1) })}
-                      </span>
-                    );
-                  })()}
+                  {liveTokensPerSecond != null && (
+                    <span className="message-stream-speed-pill">
+                      {t("messageView.tokensPerSecond", { tps: liveTokensPerSecond.toFixed(1) })}
+                    </span>
+                  )}
                 </span>
               )}
             </>
@@ -881,13 +834,14 @@ function AssistantMessageView({
         })()}
       </div>
 
-      <div ref={bodyRef} data-selection-scope="message" tabIndex={-1} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-        {blockItems.map(({ block, originalIndex }) => (
+      <div ref={bodyRef} data-selection-scope="message" tabIndex={-1} className="message-assistant-body">
+        {blockItems.map(({ block, originalIndex }, idx) => (
           <BlockView
             key={`${entryId ?? "stream"}-${originalIndex}`}
             block={block}
             toolResults={toolResults}
             isStreaming={isStreaming}
+            isLastBlock={idx === blockItems.length - 1}
             streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)}
             toolCallDurations={toolCallDurations}
             cwd={cwd}
@@ -902,42 +856,12 @@ function AssistantMessageView({
         ))}
         {errorMessage && (
           isInterrupted ? (
-            <div
-              role="status"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "6px 9px",
-                border: "1px solid color-mix(in srgb, var(--text-muted) 25%, var(--border))",
-                borderRadius: "var(--radius-control)",
-                background: "color-mix(in srgb, var(--text-muted) 6%, var(--bg-panel))",
-                color: "var(--text-muted)",
-                fontSize: 12,
-                lineHeight: 1.45,
-              }}
-            >
+            <div role="status" className="chat-status-banner">
               <CircleSlash size={14} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />
               <span>{t("messageView.interruptedByUser")}</span>
             </div>
           ) : (
-            <div
-              role="alert"
-              style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: 6,
-                padding: "7px 9px",
-                border: "1px solid color-mix(in srgb, var(--status-error) 35%, var(--border))",
-                borderRadius: "var(--radius-control)",
-                background: "color-mix(in srgb, var(--status-error) 7%, var(--bg-panel))",
-                color: "var(--status-error)",
-                fontSize: 12,
-                lineHeight: 1.45,
-                whiteSpace: "pre-wrap",
-                overflowWrap: "anywhere",
-              }}
-            >
+            <div role="alert" className="chat-status-banner is-error">
               <CircleAlert size={14} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
               <span>{t(errorMessage)}</span>
             </div>
@@ -946,38 +870,37 @@ function AssistantMessageView({
       </div>
 
       {!isStreaming && (texts.some((text) => text.trim()) || time || canFork || (ttsSupported && speakableText.trim().length > 0)) && (
-        <div className="message-assistant-footer" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6, marginTop: 3 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 3 }}>
+        <div className="message-assistant-footer">
+          <div className="message-footer-actions">
             <MessageCopyActions texts={texts} bodyRef={bodyRef} />
             {ttsSupported && speakableText.trim().length > 0 && (
               <Tooltip content={isThisSpeaking ? t("messageView.stopSpeech") : t("messageView.readAloud")}>
                 <button
                   type="button"
-                  className="message-copy-action"
+                  className={`message-copy-action msg-action-btn ui-focus-ring${isThisSpeaking ? " is-active" : ""}`}
                   onClick={() => ttsToggle(messageSpeechId, speakableText)}
                   aria-label={isThisSpeaking ? t("messageView.stopSpeech") : t("messageView.readAloud")}
-                  style={isThisSpeaking ? { color: "var(--accent)", background: "var(--bg-hover)" } : undefined}
                 >
-                  {isThisSpeaking ? <Square size={13} aria-hidden="true" /> : <Volume2 size={13} aria-hidden="true" />}
-                  <span>{isThisSpeaking ? t("messageView.stopSpeech") : t("messageView.read")}</span>
+                  {isThisSpeaking ? <Square size={13} strokeWidth={1.8} aria-hidden="true" /> : <Volume2 size={13} strokeWidth={1.8} aria-hidden="true" />}
+                  <span className="sr-only">{isThisSpeaking ? t("messageView.stopSpeech") : t("messageView.read")}</span>
                 </button>
               </Tooltip>
             )}
             {canFork && <ForkSessionButton entryId={forkEntryId!} editPrompt={forkEditsPrompt} onFork={onFork!} forking={forking} forkDisabled={forkDisabled} />}
           </div>
-          {time && <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto" }}>{time}</span>}
+          {time && <span className="message-footer-time">{time}</span>}
         </div>
       )}
     </div>
   );
 }
 
-function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSubagentInPanel, sessionId, entryId, blockIndex, toolCallsDefaultCollapsed, expandThinkingByDefault }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, options?: FileOpenOptions) => void; onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsDefaultCollapsed: boolean; expandThinkingByDefault: boolean }) {
+function BlockView({ block, toolResults, isStreaming, isLastBlock = false, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSubagentInPanel, sessionId, entryId, blockIndex, toolCallsDefaultCollapsed, expandThinkingByDefault }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; isLastBlock?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, options?: FileOpenOptions) => void; onOpenSubagentInPanel?: (target: TaskSubagentPanelTarget) => void; sessionId?: string; entryId?: string; blockIndex: number; toolCallsDefaultCollapsed: boolean; expandThinkingByDefault: boolean }) {
   if (block.type === "text") {
-    return <TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} />;
+    return <TextBlock block={block as TextContent} isStreaming={isStreaming} isLastBlock={isLastBlock} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} />;
   }
   if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} expandByDefault={expandThinkingByDefault} />;
+    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} isStreaming={Boolean(isStreaming && isLastBlock)} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} expandByDefault={expandThinkingByDefault} />;
   }
   if (block.type === "toolCall") {
     const tc = block as ToolCallContent;
@@ -993,21 +916,35 @@ function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCal
 // instead of object identity: finished blocks of the streaming message then
 // skip their ReactMarkdown re-parse and only the actively growing block
 // re-renders per frame.
-const TextBlock = memo(function TextBlock({ block, isStreaming, cwd, onOpenFile, sessionId, entryId }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string }) {
+const TextBlock = memo(function TextBlock({ block, isStreaming, isLastBlock = false, cwd, onOpenFile, sessionId, entryId }: { block: TextContent; isStreaming?: boolean; isLastBlock?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string }) {
+  const showCaret = Boolean(isStreaming && isLastBlock && block.text.length > 0);
   // data-entry-id: search hits are located per message (useChatSearchHighlights).
-  return <div data-message-text data-entry-id={entryId}><SafeMarkdownBody autoCharts isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{block.text}</SafeMarkdownBody></div>;
+  return <div className={showCaret ? "streaming-text-block" : undefined} data-message-text data-entry-id={entryId}><SafeMarkdownBody autoCharts isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} sourceSessionId={sessionId}>{block.text}</SafeMarkdownBody></div>;
 }, (prev, next) => (
   prev.block.text === next.block.text
   && prev.isStreaming === next.isStreaming
+  && prev.isLastBlock === next.isLastBlock
   && prev.cwd === next.cwd
   && prev.onOpenFile === next.onOpenFile
   && prev.sessionId === next.sessionId
   && prev.entryId === next.entryId
 ));
 
-const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex, expandByDefault }: {
+function formatThinkingLivePeek(thinking: string | undefined): string | null {
+  if (!thinking) return null;
+  const lines = thinking
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  const last = lines[lines.length - 1];
+  return last.length > 120 ? `${last.slice(0, 117)}…` : last;
+}
+
+const ThinkingBlock = memo(function ThinkingBlock({ block, duration, isStreaming = false, sessionId, entryId, blockIndex, expandByDefault }: {
   block: ThinkingContent;
   duration?: number;
+  isStreaming?: boolean;
   sessionId?: string;
   entryId?: string;
   blockIndex: number;
@@ -1057,15 +994,24 @@ const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sessionId, 
     if (expanded) loadDeferredContent();
   }, [expanded, loadDeferredContent]);
 
+  const liveThinkingPeek = isStreaming && !expanded && !block.deferred ? formatThinkingLivePeek(block.thinking) : null;
+
   return (
-    <div className="activity-row" data-activity-operation="true">
+    <div
+      className="activity-row"
+      data-activity-operation="true"
+      data-thinking-live={isStreaming ? "true" : undefined}
+      data-expanded={expanded ? "true" : undefined}
+    >
       <Collapsible open={expanded} onOpenChange={handleOpenChange}>
         <CollapsibleTrigger className="activity-row-trigger">
           <span className="activity-row-indicator" aria-hidden>
             <Brain size={12} strokeWidth={1.8} />
           </span>
           <span className="activity-row-tool">{t("messageView.thinking")}</span>
-          <span className="activity-row-preview" />
+          <span className="activity-row-preview">
+            {liveThinkingPeek && <span className="thinking-live-peek">{liveThinkingPeek}</span>}
+          </span>
           {duration !== undefined && (
             <span className="activity-row-duration">{t("messageView.durationSeconds", { seconds: duration })}</span>
           )}
@@ -1096,6 +1042,7 @@ const ThinkingBlock = memo(function ThinkingBlock({ block, duration, sessionId, 
   prev.block.thinking === next.block.thinking
   && prev.block.deferred === next.block.deferred
   && prev.duration === next.duration
+  && prev.isStreaming === next.isStreaming
   && prev.sessionId === next.sessionId
   && prev.entryId === next.entryId
   && prev.blockIndex === next.blockIndex
@@ -1281,8 +1228,16 @@ const ToolCallBlock = memo(function ToolCallBlock({
     return undefined;
   })();
 
+  const isActivelyRunning = Boolean(isRunning || (!result && isStreaming));
+
   return (
-    <div className="activity-row" data-activity-operation="true">
+    <div
+      className="activity-row"
+      data-activity-operation="true"
+      data-running={isActivelyRunning ? "true" : undefined}
+      data-error={isError ? "true" : undefined}
+      data-expanded={expanded ? "true" : undefined}
+    >
       <Collapsible open={expanded} onOpenChange={setExpanded}>
         <CollapsibleTrigger className="activity-row-trigger">
           <span className={`activity-row-indicator${isError ? " activity-row-indicator-error" : ""}`} aria-hidden>
@@ -1501,15 +1456,15 @@ function CompactionMessageView({ message, sessionId }: { message: CustomMessage;
 
   return (
     <div style={{ marginBottom: 16 }}>
-      <div style={{ border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", background: "var(--bg)" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderBottom: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)" }}>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 650 }}>{t("messageView.compactionLabel")}</span>
-          {time && <span style={{ marginLeft: "auto", color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
+      <div className="chat-surface-card">
+        <div className="chat-surface-card-header">
+          <span className="chat-surface-card-title">{t("messageView.compactionLabel")}</span>
+          {time && <span className="message-footer-time">{time}</span>}
         </div>
-        <div data-selection-scope="message" tabIndex={-1} style={{ padding: "11px 13px 12px" }}>
-          <div style={{ color: "var(--text)", fontSize: 15, fontWeight: 700, lineHeight: 1.35 }}>{t("messageView.conversationCompacted")}</div>
+        <div data-selection-scope="message" tabIndex={-1} className="chat-surface-card-body">
+          <div style={{ color: "var(--text)", fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>{t("messageView.conversationCompacted")}</div>
           {(method || (tokensBefore !== null && tokensAfter !== null)) && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4, marginBottom: 8, flexWrap: "wrap" }}>
               {method && (
                 <span style={{ padding: "1px 7px", borderRadius: 4, background: "var(--bg-subtle)", color: "var(--text-muted)", fontSize: 11, fontFamily: "var(--font-mono)", fontWeight: 600 }}>
                   {method}
@@ -1525,7 +1480,7 @@ function CompactionMessageView({ message, sessionId }: { message: CustomMessage;
               )}
             </div>
           )}
-          <div style={{ marginTop: 3, marginBottom: 10, color: "var(--text)", fontSize: 14, lineHeight: 1.5 }}>{t("messageView.compactionDescription")}</div>
+          <div style={{ marginTop: 3, marginBottom: 10, color: "var(--text-muted)", fontSize: 13, lineHeight: 1.5 }}>{t("messageView.compactionDescription")}</div>
           {parsedSummary.body ? <MarkdownBody className="markdown-compaction-message" sourceSessionId={sessionId}>{parsedSummary.body}</MarkdownBody> : <span style={{ color: "var(--text-dim)", fontSize: 12 }}>{t("messageView.noSummary")}</span>}
           <CompactionFileMetadata readFiles={parsedSummary.readFiles} modifiedFiles={parsedSummary.modifiedFiles} />
         </div>
@@ -1691,16 +1646,10 @@ function HiddenExtensionView({ message, cwd, onOpenFile, sessionId }: { message:
         {time ? <span style={{ userSelect: "none", marginTop: 2, color: "var(--text-dim)", fontSize: 10, fontVariantNumeric: "tabular-nums", opacity: 0.75 }}>{time}</span> : null}
         {expanded ? (
           <div
-            style={{
-              marginTop: 6,
-              width: "100%",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-              overflow: "hidden",
-              background: "var(--bg-subtle)",
-            }}
+            className="chat-surface-card"
+            style={{ marginTop: 6, width: "100%", background: "var(--bg-subtle)" }}
           >
-            <div style={{ padding: "8px 10px" }}>
+            <div className="chat-surface-card-body" style={{ padding: "9px 11px" }}>
               {images.length > 0 && (
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: cleanText ? 8 : 0 }}>
                   {images.map((img, i) => {
@@ -1857,12 +1806,7 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
       <div
         data-selection-scope="message"
         tabIndex={-1}
-        style={{
-          border: "1px solid var(--border)",
-          borderRadius: 8,
-          overflow: "hidden",
-          background: "var(--bg)",
-        }}
+        className="chat-surface-card"
       >
         <div
           role={isNotice ? "button" : undefined}
@@ -1870,29 +1814,14 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
           aria-expanded={isNotice ? contentExpanded : undefined}
           onClick={isNotice ? () => setContentExpanded((v) => !v) : undefined}
           onKeyDown={isNotice ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setContentExpanded((v) => !v); } } : undefined}
-          style={{
-            userSelect: "none",
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "7px 10px",
-            borderBottom: "1px solid var(--border)",
-            background: "var(--bg-panel)",
-            color: "var(--text-muted)",
-            fontSize: 12,
-            cursor: isNotice ? "pointer" : undefined,
-          }}
+          className={`chat-surface-card-header${isNotice ? " is-clickable" : ""}`}
         >
           {isNotice && (
             <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0, transform: contentExpanded ? "none" : "rotate(-90deg)" }} />
           )}
           <span
+            className="chat-surface-card-title"
             style={{
-              color: "var(--text-muted)",
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              fontWeight: 650,
-              minWidth: 0,
               // Collapsed notices keep the header to one line, like a tool call's arguments.
               ...(isNotice && !contentExpanded
                 ? { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
@@ -1901,11 +1830,11 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
           >
             {isIrc && message.customType === "irc:incoming" ? `← ${title}` : title}
           </span>
-          {time && <span style={{ marginLeft: "auto", flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>{time}</span>}
+          {time && <span className="message-footer-time" style={{ flexShrink: 0 }}>{time}</span>}
         </div>
 
         {contentExpanded ? (
-          <div style={{ padding: "6px 9px" }}>
+          <div className="chat-surface-card-body">
             {images.length > 0 && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: displayText ? 8 : 0 }}>
                 {images.map((img, i) => {
@@ -1916,7 +1845,7 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
                       key={i}
                       src={src}
                       alt=""
-                      style={{ maxWidth: 240, maxHeight: 240, borderRadius: 6, objectFit: "contain", display: "block", border: "1px solid var(--border)" }}
+                      style={{ maxWidth: 240, maxHeight: 240, borderRadius: 8, objectFit: "contain", display: "block", border: "1px solid var(--border-subtle)" }}
                     />
                   );
                 })}
@@ -1938,7 +1867,7 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
             style={{
               display: "block",
               width: "100%",
-              padding: "8px 10px",
+              padding: "9px 12px",
               border: "none",
               background: "transparent",
               color: "var(--text-dim)",
@@ -1952,17 +1881,7 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
           </button>
         )}
 
-        <div
-          style={{
-            userSelect: "none",
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            padding: "4px 9px",
-            borderTop: "1px solid var(--border)",
-            background: "var(--bg-subtle)",
-          }}
-        >
+        <div className="chat-surface-card-footer">
           {text || detailsText ? (
             <button
               onClick={() => copyContent(displayText || detailsText)}
@@ -1970,7 +1889,7 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
                 padding: "3px 7px",
                 border: "none",
                 background: "none",
-                color: copied ? "var(--accent)" : "var(--text-dim)",
+                color: copied ? "var(--status-success)" : "var(--text-dim)",
                 cursor: "pointer",
                 fontSize: 11,
               }}
@@ -2002,9 +1921,9 @@ function CustomMessageView({ message, cwd, onOpenFile, sessionId }: { message: C
           <pre
             style={{
               margin: 0,
-              padding: "9px 10px",
-              borderTop: "1px solid var(--border)",
-              backgroundColor: "var(--bg)",
+              padding: "9px 12px",
+              borderTop: "1px solid var(--border-subtle)",
+              backgroundColor: "var(--bg-code)",
               color: "var(--text-muted)",
               fontSize: 12,
               lineHeight: 1.5,

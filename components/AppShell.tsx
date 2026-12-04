@@ -18,8 +18,6 @@ import { notificationHistory, useUnreadNotificationCount } from "@/lib/notificat
 import { ConfirmDialog } from "./ui/field";
 import { ThemedSelect } from "./ui/primitives";
 import { ChatWindow } from "./ChatWindow";
-import { SessionTabs, type SessionTab } from "./SessionTabs";
-import { loadSessionTabsEnabled, saveSessionTabsEnabled, sessionTabKey } from "@/lib/session-tabs-model";
 import type { FileOpenOptions } from "./FileViewer";
 import type { RightPanelCustomTab, RightPanelSubagentSnapshot, RightPanelView } from "./RightPanel";
 import { type FileExplorerHandle } from "./FileExplorer";
@@ -45,13 +43,12 @@ import type { GitFileStatus } from "@/lib/git-types";
 import { useConnectionDiagnosticsEnabled } from "@/lib/connection-diagnostics-prefs";
 import { NotificationBell } from "./NotificationBell";
 import { BranchNavigator } from "./BranchNavigator";
-import { LanguageSwitcher } from "./LanguageSwitcher";
 import { CommandPaletteMount } from "./CommandPaletteMount";
-import { ArrowLeft, Check, ChevronDown, Command, Ellipsis, FileCheck2, Folder, GitBranch, History, ListChecks, Menu, PanelLeft, PanelRight, Radio, Server, Terminal, Wand2, Zap } from "lucide-react";
-import { ThemeSwitcher } from "./ThemeSwitcher";
+import { FoxBrandButton } from "./FoxBrandButton";
+import FoxnioLogo from "./FoxnioLogo";
+import { ArrowLeft, ArrowRight, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, Terminal, Wand2 } from "lucide-react";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
-import { formatGenerationSpeed } from "@/lib/generation-speed";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useIsCompactOverlay } from "@/hooks/useIsCompactOverlay";
 import { copyText } from "@/lib/clipboard";
@@ -60,12 +57,11 @@ import type { WorkspaceFileSource } from "@/lib/workspace-types";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { findSessionTarget, getInitialNavigation, sameSessionTarget, sessionNavigationUrl } from "@/lib/initial-navigation";
 import { comparableProjectPath } from "@/lib/comparable-path";
-import { foldedHostProjectKey, hostProjectKey, LOCAL_HOST_ID, remoteHostId, projectIdentity, projectTargetId } from "@/lib/project-ordering";
+import { LOCAL_HOST_ID, remoteHostId, projectIdentity, projectTargetId } from "@/lib/project-ordering";
 import {
   blankProjectKeyForTarget,
   blankSessionTargetKey,
   clearBlankSession,
-  disambiguateWorkspaceLabels,
   resolveNewSessionTarget,
   reuseOrCreateBlankSession,
   transferBlankSessionDraft,
@@ -74,20 +70,21 @@ import {
 import { isClusterTarget } from "@/lib/hosts/cluster";
 import { isLinkUp } from "@/lib/hosts/host";
 import { useLiveSessionsSnapshot } from "@/lib/live-sessions-store";
-import { derivePrimaryFoxSummary, pickHighestPriorityFoxTarget } from "@/lib/fox/presence";
-import type { FoxApprovalRequest, FoxBriefingItem, FoxMissionLiveSummary, FoxWorkerLiveSummary } from "@/lib/fox/types";
+import { derivePrimaryFoxSummary } from "@/lib/fox/presence";
+import type { FoxApprovalRequest, FoxBriefingItem, FoxWorkerLiveSummary } from "@/lib/fox/types";
 import { useFoxBriefing } from "@/hooks/useFoxBriefing";
 import { useFoxState } from "@/hooks/useFoxState";
 import { useFoxWorkbench } from "@/hooks/useFoxWorkbench";
 import { FoxApprovalCard } from "./FoxApprovalCard";
-import { FoxPresenceSection, formatFoxStatusLine } from "./FoxPresenceSection";
+import { formatFoxStatusLine } from "./FoxPresenceSection";
 import { FoxBriefingCard } from "./FoxBriefingCard";
 import { FoxFleetStrip } from "./FoxFleetStrip";
 import { FoxPrimaryHeader } from "./FoxPrimaryHeader";
 import { FoxArtifactsPanel, FoxLivePanel, FoxTasksPanel } from "./FoxRightWorkbench";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
-import { hostName } from "./host-status";
+import { OmpAgentDiscoveryBanner } from "./OmpAgentDiscoveryBanner";
+import { hostName, isLocalRow } from "./host-status";
 import { clearDraft } from "@/lib/draft-store";
 import { useNotifications } from "@/hooks/useNotifications";
 import {
@@ -132,7 +129,7 @@ import { sendAgentCommand } from "@/lib/agent-client";
 import { openEventStream } from "@/lib/event-stream";
 import { randomUUID } from "@/lib/random-uuid";
 import type { ChatInputHandle } from "./ChatInput";
-import type { SessionStatsInfo, GenerationSpeedInfo } from "@/lib/pi-types";
+import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { SettingsTab } from "./SettingsTabs";
 import { SettingsConfig } from "./SettingsConfig";
 import {
@@ -162,25 +159,8 @@ const NEVER_FOLD_ACTIVITY_STORAGE_KEY = "omp-web:never-fold-activity";
 const SHOW_TOOL_CALLS_UNFOLDED_STORAGE_KEY = "omp-web:show-tool-calls-unfolded";
 // Off by default, so the transcript keeps collapsing reasoning until asked.
 const EXPAND_THINKING_STORAGE_KEY = "omp-web:expand-thinking";
-const PROVIDER_USAGE_VISIBLE_STORAGE_KEY = "omp-web:provider-usage-visible";
 const NATIVE_SELECT_ALL_STORAGE_KEY = "omp-web:scope-native-select-all";
 const OPEN_URL_AUTOMATICALLY_STORAGE_KEY = "omp-web:open-url-automatically";
-const SESSION_TABS_STORAGE_KEY = "omp-web:session-tabs";
-
-/** Tabs the user left open, restored across reloads; validated, never trusted blindly. */
-function loadSessionTabs(): SessionTab[] {
-  try {
-    const raw = window.localStorage.getItem(SESSION_TABS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((entry): entry is SessionTab => typeof entry === "object" && entry !== null
-      && typeof (entry as SessionTab).id === "string" && (entry as SessionTab).id.length > 0
-      && ((entry as SessionTab).hostId === undefined || typeof (entry as SessionTab).hostId === "string"));
-  } catch {
-    return [];
-  }
-}
 
 
 type AutoNameStatus =
@@ -210,33 +190,6 @@ export function AppShell({ appName }: { appName: string }) {
   const isMobile = useIsMobile();
   const isCompactOverlay = useIsCompactOverlay();
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
-  // Sessions opened in tabs above the chat: every visited session joins, in
-  // visit order; closing a tab only forgets it here, never deletes it.
-  const [openSessionTabs, setOpenSessionTabs] = useState<SessionTab[]>(() => loadSessionTabs());
-  const [sessionTabsEnabled, setSessionTabsEnabled] = useState<boolean>(() => loadSessionTabsEnabled());
-  const handleSessionTabsEnabledChange = useCallback((enabled: boolean) => {
-    setSessionTabsEnabled(enabled);
-    saveSessionTabsEnabled(enabled);
-  }, []);
-  const handleReorderSessionTabs = useCallback((nextTabs: SessionTab[]) => {
-    setOpenSessionTabs(nextTabs);
-  }, []);
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SESSION_TABS_STORAGE_KEY, JSON.stringify(openSessionTabs));
-    } catch {
-      // Tabs still work for this page load without persistence.
-    }
-  }, [openSessionTabs]);
-  useEffect(() => {
-    const id = selectedSession?.id;
-    if (!id) return;
-    const hostId = selectedSession?.hostId;
-    setOpenSessionTabs((prev) => {
-      if (prev.some((tab) => tab.id === id && (tab.hostId ?? "local") === (hostId ?? "local"))) return prev;
-      return [...prev, { id, ...(hostId ? { hostId } : {}) }];
-    });
-  }, [selectedSession?.id, selectedSession?.hostId]);
   // The transient identity belongs to one intentional new chat, not one request attempt.
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   // Host of newSessionCwd; undefined is this machine. Every host-aware state
@@ -250,7 +203,7 @@ export function AppShell({ appName }: { appName: string }) {
   const [activeCwd, setActiveCwd] = useState<string | null>(null);
   const [activeHostId, setActiveHostId] = useState<string | undefined>(undefined);
   const [activePoolProject, setActivePoolProject] = useState<ManagedProject | null>(null);
-  const [workspaceOptions, setWorkspaceOptions] = useState<{ projects: ManagedProject[]; selectedProject: string | null; cwd: string | null; hostId: string }>({ projects: [], selectedProject: null, cwd: null, hostId: LOCAL_HOST_ID });
+  const [workspaceOptions, setWorkspaceOptions] = useState<{ projects: ManagedProject[]; selectedProject: string | null; cwd: string | null; hostId: string; ready: boolean }>({ projects: [], selectedProject: null, cwd: null, hostId: LOCAL_HOST_ID, ready: false });
   const effectivePoolProject = selectedSession ? null : newSessionPoolProject ?? activePoolProject;
   const effectiveNewSessionCwd = effectivePoolProject ? null : newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
   const newSessionHost = effectivePoolProject ? undefined : newSessionCwd !== null ? newSessionHostId : activeHostId;
@@ -280,6 +233,11 @@ export function AppShell({ appName }: { appName: string }) {
   const bindPrimaryFoxSessionRef = useRef<((input: { sessionId: string | null; hostId?: string; cwd?: string | null; resetEpoch?: boolean }) => void) | null>(null);
   const rebindMovedPrimaryFoxRef = useRef<((oldId: string, newId: string) => void) | null>(null);
   const primaryFoxTargetRef = useRef<{ sessionId: string | null; hostId: string }>({ sessionId: null, hostId: LOCAL_HOST_ID });
+  const primaryShellRef = useRef<HTMLDivElement>(null);
+  const initialFoxLandedRef = useRef(false);
+  const handleOpenPrimaryFoxRef = useRef<(() => Promise<void>) | null>(null);
+  const isViewingPrimaryFoxRef = useRef(false);
+  const foxWorkspaceDirRef = useRef<string | null>(null);
   const closeFoxOverlaysRef = useRef<(() => void) | null>(null);
   const [activeFoxMissionId, setActiveFoxMissionId] = useState<string | null>(null);
   const [settledFoxApprovals, setSettledFoxApprovals] = useState<FoxApprovalRequest[]>([]);
@@ -289,8 +247,8 @@ export function AppShell({ appName }: { appName: string }) {
     setAddProjectOpen(open);
   }, []);
   const { hosts, pools, poolsLoaded } = useHostRows();
-  const handleWorkspaceOptionsChange = useCallback((projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string) => {
-    setWorkspaceOptions({ projects, selectedProject, cwd, hostId });
+  const handleWorkspaceOptionsChange = useCallback((projects: ManagedProject[], selectedProject: string | null, cwd: string | null, hostId: string, ready = true) => {
+    setWorkspaceOptions({ projects, selectedProject, cwd, hostId, ready });
   }, []);
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
     () => initialNavigation.requestedCwd ? "validating" : "idle",
@@ -429,7 +387,6 @@ export function AppShell({ appName }: { appName: string }) {
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
   }, []);
-  const [providerUsageVisible, setProviderUsageVisible] = useState(true);
   const [scopeNativeSelectAll, setScopeNativeSelectAll] = useState(false);
   const [openUrlAutomatically, setOpenUrlAutomatically] = useState(false);
   const [sidebarResizing, setSidebarResizing] = useState(false);
@@ -449,7 +406,6 @@ export function AppShell({ appName }: { appName: string }) {
       setNeverFoldActivity(window.localStorage.getItem(NEVER_FOLD_ACTIVITY_STORAGE_KEY) === "true");
       setShowToolCallsUnfolded(window.localStorage.getItem(SHOW_TOOL_CALLS_UNFOLDED_STORAGE_KEY) === "true");
       setExpandThinkingByDefault(window.localStorage.getItem(EXPAND_THINKING_STORAGE_KEY) === "true");
-      setProviderUsageVisible(window.localStorage.getItem(PROVIDER_USAGE_VISIBLE_STORAGE_KEY) !== "false");
       setScopeNativeSelectAll(window.localStorage.getItem(NATIVE_SELECT_ALL_STORAGE_KEY) === "true");
       setOpenUrlAutomatically(window.localStorage.getItem(OPEN_URL_AUTOMATICALLY_STORAGE_KEY) === "true");
     } catch {
@@ -492,14 +448,6 @@ export function AppShell({ appName }: { appName: string }) {
     setExpandThinkingByDefault(expand);
     try {
       window.localStorage.setItem(EXPAND_THINKING_STORAGE_KEY, String(expand));
-    } catch {
-      // The preference still applies for this page load.
-    }
-  }, []);
-  const handleProviderUsageVisibleChange = useCallback((visible: boolean) => {
-    setProviderUsageVisible(visible);
-    try {
-      window.localStorage.setItem(PROVIDER_USAGE_VISIBLE_STORAGE_KEY, String(visible));
     } catch {
       // The preference still applies for this page load.
     }
@@ -655,7 +603,7 @@ export function AppShell({ appName }: { appName: string }) {
           <UpdateToastBody
             currentVersion={data.currentVersion}
             availableVersion={version}
-            target={data.updateCommand || "npm install -g @kahme247/ompweb"}
+            target={data.updateCommand || "npm install -g foxnio"}
             link={binary}
             action={binary ? undefined : {
               label: translate("settingsConfig.appUpdateAction"),
@@ -1030,50 +978,31 @@ export function AppShell({ appName }: { appName: string }) {
 
   // Single active panel — only one dropdown open at a time
   const [activeTopPanel, setActiveTopPanel] = useState<"branches" | "system" | null>(null);
-  const mobileToolsRef = useRef<HTMLDetailsElement>(null);
-  const mobileToolsContentRef = useRef<HTMLDivElement>(null);
-  const restoreToolsFocusRef = useRef(false);
-  const [compactTopbar, setCompactTopbar] = useState<boolean | null>(null);
-  useLayoutEffect(() => {
-    if (compactTopbar && restoreToolsFocusRef.current) {
-      mobileToolsRef.current?.querySelector("summary")?.focus();
-      restoreToolsFocusRef.current = false;
-    }
-  }, [compactTopbar]);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const sessionMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!compactTopbar) return;
-    const closeOnOutside = (event: PointerEvent) => {
-      const tools = mobileToolsRef.current;
-      if (tools?.open && !tools.contains(event.target as Node)) {
-        tools.open = false;
-        setActiveTopPanel(null);
-      }
+    if (!sessionMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (sessionMenuRef.current?.contains(event.target as Node)) return;
+      setSessionMenuOpen(false);
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      const tools = mobileToolsRef.current;
-      // Nested pickers and session panels handle their own Escape first.
-      if (event.key !== "Escape" || event.defaultPrevented || activeTopPanel || !tools?.open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
       event.stopPropagation();
-      tools.open = false;
-      tools.querySelector("summary")?.focus();
+      setSessionMenuOpen(false);
     };
-    document.addEventListener("pointerdown", closeOnOutside);
-    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("pointerdown", closeOnOutside);
-      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
     };
-  }, [compactTopbar, activeTopPanel]);
+  }, [sessionMenuOpen]);
   const toggleTopPanel = useCallback((panel: "branches" | "system") => {
     if (isMobile) setSidebarOpen(false);
     setActiveTopPanel((cur) => cur === panel ? null : panel);
   }, [isMobile]);
 
-  // Generation speed — current live t/s and the session average.
-  const [generationSpeed, setGenerationSpeed] = useState<GenerationSpeedInfo | null>(null);
-  const handleGenerationSpeedChange = useCallback((speed: GenerationSpeedInfo | null) => {
-    setGenerationSpeed(speed);
-  }, []);
   const handleSystemPromptToggle = useCallback(() => {
     const opening = activeTopPanel !== "system";
     toggleTopPanel("system");
@@ -1098,7 +1027,7 @@ export function AppShell({ appName }: { appName: string }) {
   const handleSidebarToggle = useCallback(() => {
     if (isMobile) {
       setActiveTopPanel(null);
-      if (mobileToolsRef.current) mobileToolsRef.current.open = false;
+      setSessionMenuOpen(false);
       setSidebarOpen((open) => !open);
       return;
     }
@@ -1163,6 +1092,7 @@ export function AppShell({ appName }: { appName: string }) {
       const next = clampSidebarWidth(startWidth + (ev.clientX - startX) / uiScale);
       // Write the CSS variable straight to the DOM: the flex row follows the
       // pointer without re-rendering the whole AppShell on every mousemove.
+      primaryShellRef.current?.style.setProperty("--sidebar-width", `${next}px`);
       sidebarContainerRef.current?.style.setProperty("--sidebar-width", `${next}px`);
       pendingSidebarWidthRef.current = next;
     };
@@ -1525,6 +1455,21 @@ export function AppShell({ appName }: { appName: string }) {
   }, [initialNavigation]);
 
   const handleCwdChange = useCallback((cwd: string | null, projectRoot: string | null, hostId: string, project?: ManagedProject) => {
+    if (
+      cwd
+      && foxWorkspaceDirRef.current
+      && (hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID
+      && comparableProjectPath(cwd) === comparableProjectPath(foxWorkspaceDirRef.current)
+    ) {
+      if (isViewingPrimaryFoxRef.current) {
+        setActivePoolProject(null);
+        setActiveCwd(cwd);
+        setActiveHostId(undefined);
+        return;
+      }
+      void handleOpenPrimaryFoxRef.current?.();
+      return;
+    }
     setActivePoolProject(project?.poolId ? project : null);
     setActiveCwd(project?.poolId ? null : cwd);
     setActiveHostId(project?.poolId ? undefined : remoteHostId(hostId));
@@ -1582,6 +1527,40 @@ export function AppShell({ appName }: { appName: string }) {
     router.replace("/");
   }, [router, selectedSession, newSessionPoolProject]);
 
+  const handleProjectRenamed = useCallback((oldPath: string, newPath: string) => {
+    const rewritePath = (value: string | null | undefined): string | null => {
+      if (!value) return null;
+      const compVal = comparableProjectPath(value);
+      const compOld = comparableProjectPath(oldPath);
+      if (!compOld) return null;
+      if (compVal === compOld) return newPath;
+      const prefix = compOld === "/" ? "/" : `${compOld}/`;
+      if (compVal.startsWith(prefix)) {
+        const sep = newPath.includes("\\") ? "\\" : "/";
+        const normalized = value.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+        const suffix = normalized.slice(prefix.length).replace(/^\/+/, "");
+        return suffix ? `${newPath}${sep}${suffix.split("/").join(sep)}` : newPath;
+      }
+      return null;
+    };
+
+    setActiveCwd((prev) => rewritePath(prev) ?? prev);
+    setNewSessionCwd((prev) => rewritePath(prev) ?? prev);
+    setSelectedSession((prev) => {
+      if (!prev) return prev;
+      const nextCwd = rewritePath(prev.cwd);
+      const nextRoot = rewritePath(prev.projectRoot);
+      if (!nextCwd && !nextRoot) return prev;
+      return {
+        ...prev,
+        ...(nextCwd ? { cwd: nextCwd } : {}),
+        ...(nextRoot ? { projectRoot: nextRoot } : {}),
+      };
+    });
+    setExplorerRefreshKey((k) => k + 1);
+    setWorktreeCtx((prev) => (prev && rewritePath(prev.projectRoot) ? null : prev));
+  }, []);
+
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false) => {
     // Re-picking the already-open session (sidebar double-click, palette
     // re-select, notification click) must not bump sessionKey: that remounts
@@ -1596,7 +1575,12 @@ export function AppShell({ appName }: { appName: string }) {
     if (!isRestore && selectedSession && sameSessionTarget(session, selectedSession)) return;
     if (!isRestore) {
       const primaryTarget = primaryFoxTargetRef.current;
-      if (primaryTarget.sessionId && sameSessionTarget(session, { id: primaryTarget.sessionId, hostId: primaryTarget.hostId })) {
+      const foxDir = foxWorkspaceDirRef.current;
+      const isFoxSession = Boolean(
+        (primaryTarget.sessionId && sameSessionTarget(session, { id: primaryTarget.sessionId, hostId: primaryTarget.hostId }))
+        || (foxDir && (session.hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID && comparableProjectPath(session.cwd) === comparableProjectPath(foxDir)),
+      );
+      if (isFoxSession) {
         setPrimaryFoxMode(true);
       } else {
         closeFoxOverlaysRef.current?.();
@@ -1622,15 +1606,6 @@ export function AppShell({ appName }: { appName: string }) {
       router.replace(sessionNavigationUrl(session));
     }
   }, [router, isMobile, selectedSession]);
-
-  // Close one session tab: forget it here only, never delete the session.
-  // Closing the selected tab shows its neighbour (picked by SessionTabs), or
-  // the empty state when it was the last tab.
-  const handleCloseSessionTab = useCallback((tab: SessionTab, next: SessionInfo | null) => {
-    setOpenSessionTabs((prev) => prev.filter((entry) => !(entry.id === tab.id && (entry.hostId ?? "local") === (tab.hostId ?? "local"))));
-    if (next) handleSelectSession(next);
-    else if (selectedSession?.id === tab.id) setSelectedSession(null);
-  }, [handleSelectSession, selectedSession?.id]);
 
   const handleNewSession = useCallback((creationId: string, cwd: string | null, hostId?: string, project?: ManagedProject, initialization?: string) => {
     setSettingsTab(null);
@@ -1803,7 +1778,18 @@ export function AppShell({ appName }: { appName: string }) {
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
-    onNewSession: (cwd: string) => handleNewSession(randomUUID(), activePoolProject ? null : cwd, activeHostId, activePoolProject ?? undefined),
+    onNewSession: (cwd: string) => {
+      if (
+        !activePoolProject
+        && foxWorkspaceDirRef.current
+        && (activeHostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID
+        && comparableProjectPath(cwd) === comparableProjectPath(foxWorkspaceDirRef.current)
+      ) {
+        void handleOpenPrimaryFoxRef.current?.();
+        return;
+      }
+      handleNewSession(randomUUID(), activePoolProject ? null : cwd, activeHostId, activePoolProject ?? undefined);
+    },
     onNavigateBack: handleNavigateBack,
     onNavigateForward: handleNavigateForward,
     activeCwd: activePoolProject ? projectIdentity(activePoolProject) : activeCwd,
@@ -1896,23 +1882,6 @@ export function AppShell({ appName }: { appName: string }) {
     rebindMovedPrimaryFoxRef.current?.(oldId, newId);
     rebindMovedFoxMissionRef.current?.(oldId, newId);
     setSelectedSession((current) => current && sameSessionTarget(current, { id: oldId, hostId }) ? { ...current, id: newId, path: "" } : current);
-    setOpenSessionTabs((prev) => {
-      const targetTab: SessionTab = { id: newId, ...(hostId ? { hostId } : {}) };
-      const targetKey = sessionTabKey(targetTab);
-      let replaced = false;
-      const next: SessionTab[] = [];
-      for (const entry of prev) {
-        if (entry.id === oldId && (entry.hostId ?? LOCAL_HOST_ID) === (hostId ?? LOCAL_HOST_ID)) {
-          if (!replaced && !prev.some((candidate) => sessionTabKey(candidate) === targetKey)) {
-            next.push(targetTab);
-          }
-          replaced = true;
-        } else {
-          next.push(entry);
-        }
-      }
-      return replaced ? next : prev;
-    });
     setRefreshKey((key) => key + 1);
     hydrateSelectedSession(newId, hostId);
     // This is the same conversation. Preserve ChatWindow's run/edit fences
@@ -2028,7 +1997,6 @@ export function AppShell({ appName }: { appName: string }) {
       saveRightPanelStore(prunedStore);
       setRightPanelStore(prunedStore);
     }
-    setOpenSessionTabs((prev) => prev.filter((tab) => tab.id !== sessionId));
     setRefreshKey((k) => k + 1);
     if (selectedSession?.id === sessionId) {
       const cwd = selectedSession.cwd;
@@ -2222,7 +2190,7 @@ export function AppShell({ appName }: { appName: string }) {
     }
     setPendingOpens((queue) => [...queue, { kind: "url", target: url, name: url, sessionId, crossSession }]);
     return crossSession
-      ? `Asked the user to confirm opening ${url}; they are viewing another omp-web session.`
+      ? `Asked the user to confirm opening ${url}; they are viewing another FOXNIO session.`
       : `Asked the user to confirm opening ${url}.`;
   }, [openUrlAutomatically]);
   const handleSessionOpenUrl = useCallback((url: string) => requestOpenUrl(url, selectedSession?.id ?? "", false), [requestOpenUrl, selectedSession?.id]);
@@ -2242,7 +2210,7 @@ export function AppShell({ appName }: { appName: string }) {
           const source = owner ? { ...call, sessionId: owner } : call;
           if (viewing()) return handleOpenFile(path, name, source);
           setPendingOpens((queue) => [...queue, { kind: "file", target: path, name, sessionId: call.sessionId, source, crossSession: true }]);
-          return `Asked the user to confirm opening ${path}; they are viewing another omp-web session.`;
+          return `Asked the user to confirm opening ${path}; they are viewing another FOXNIO session.`;
         },
       }, call.sessionId, controller.signal);
       if (controller.signal.aborted) return;
@@ -2427,12 +2395,13 @@ export function AppShell({ appName }: { appName: string }) {
   const newSessionProject = effectivePoolProject ? projectIdentity(effectivePoolProject) : (workspaceOptions.cwd === effectiveNewSessionCwd && workspaceOptions.hostId === newSessionHostKey ? workspaceOptions.selectedProject : null) ?? effectiveNewSessionCwd ?? "";
   // The panel's target is the group the sidebar lists the project under: the cluster for a member's pinned project. The real host (above) is where the session runs.
   const newSessionGroupKey = projectTargetId(effectivePoolProject ?? { hostId: newSessionHostKey }, pools);
-  // Pool projects first (stable), as in the sidebar's cluster group.
-  const hostProjects = workspaceOptions.projects.filter((project) => projectTargetId(project, pools) === newSessionGroupKey).sort((a, b) => Number(Boolean(b.poolId)) - Number(Boolean(a.poolId)));
-  // Two members' projects can share a path, so a non-pool option's value carries its host.
-  const newSessionWorkspaceValue = effectivePoolProject ? projectIdentity(effectivePoolProject) : effectiveNewSessionCwd ? hostProjectKey(newSessionHost, effectiveNewSessionCwd) : "";
   const memberIds = new Set(pools.flatMap((pool) => pool.members.map((member) => member.hostId)));
   const creationTargets = [...(hosts ?? []).filter((host) => !memberIds.has(host.id) && (poolsLoaded || host.id === LOCAL_HOST_ID)).map((host) => ({ id: host.id, label: hostName(t, host) })), ...pools.map((pool) => ({ id: `pool:${pool.id}`, label: pool.label }))];
+  const hasNewSessionHostPicker = creationTargets.length > 1;
+  const hasNewSessionWorktreePicker = Boolean(
+    worktreeCtx && !worktreeCtx.error && worktreeCtx.hostId === newSessionHostKey && worktreeCtx.worktrees.length > 1
+    && comparableProjectPath(worktreeCtx.projectRoot) === comparableProjectPath(newSessionProject),
+  );
   const chatHost = remoteHost ? hosts?.find((host) => host.id === currentHostId) : undefined;
   const settingsHostId = activeCwd ? activeHostId : currentHostId;
   // What Settings act for, as settingsHostId picks it: the sidebar's project, else the open session, the new chat, the pool project.
@@ -2482,80 +2451,15 @@ export function AppShell({ appName }: { appName: string }) {
   const activeBlankProjectKey = selectedSession === null && !primaryFoxMode && (effectiveNewSessionCwd || effectivePoolProject)
     ? blankProjectKeyForTarget(effectivePoolProject, effectiveNewSessionCwd, newSessionHost, newSessionProject)
     : null;
-  const disambiguatedWorkspaceNames = useMemo(() => disambiguateWorkspaceLabels(
-    hostProjects,
-    (project) => project.alias ?? project.name ?? projectLabel(project.path),
-    (project) => project.origin ?? project.path,
-  ), [hostProjects]);
-  const currentRate = generationSpeed?.current;
-  const rate = currentRate ?? generationSpeed?.average;
-  const speed = showChat ? formatGenerationSpeed(rate) : null;
-  const hasGenerationSpeed = speed !== null;
-  const showInlineSessionTabs = !isMobile && showChat && sessionTabsEnabled && openSessionTabs.length > 0;
-  useLayoutEffect(() => {
-    const header = topBarRef.current;
-    const details = mobileToolsRef.current;
-    const content = mobileToolsContentRef.current;
-    const right = header?.querySelector<HTMLElement>("[data-topbar-right-group]");
-    const tools = header?.querySelector<HTMLElement>(".shell-topbar-tools");
-    if (!header || !details || !content || !right || !tools) return;
-    const update = () => {
-      const hadControlsFocus = content.contains(document.activeElement);
-      // Measure the real controls even while their disclosure is closed.
-      const closed = !details.open;
-      const display = content.style.display;
-      const visibility = content.style.visibility;
-      content.style.visibility = "hidden";
-      content.style.display = "flex";
-      details.open = true;
-      const children = Array.from(content.children).filter((child) =>
-        !["absolute", "fixed"].includes(getComputedStyle(child).position));
-      const contentStyle = getComputedStyle(content);
-      const headerStyle = getComputedStyle(header);
-      const controlsWidth = children.reduce((width, child) => {
-        const style = getComputedStyle(child);
-        return width + child.getBoundingClientRect().width
-          + parseFloat(style.marginLeft) + parseFloat(style.marginRight);
-      }, 0) + Math.max(0, children.length - 1) * parseFloat(contentStyle.columnGap);
-      const leftNeed = controlsWidth
-        + (tools.firstElementChild?.getBoundingClientRect().width ?? 0)
-        + parseFloat(getComputedStyle(tools).columnGap)
-        + parseFloat(headerStyle.paddingLeft);
-      const rightNeed = parseFloat(headerStyle.paddingRight) + right.offsetWidth;
-      const required = leftNeed + parseFloat(headerStyle.columnGap) + rightNeed;
-      if (closed) details.open = false;
-      content.style.display = display;
-      content.style.visibility = visibility;
-      // Title pill: same inset on both sides = widest real cluster (+8px gap), so it
-      // is truly centered and never under a control. Expand the tools only if the
-      // pill still keeps >= 200px (the container-query hide threshold) with them.
-      header.style.setProperty(
-        "--topbar-side",
-        `${Math.ceil(Math.max(tools.offsetLeft + tools.offsetWidth, header.clientWidth - right.offsetLeft)) + 8}px`,
-      );
-      const titleFits = showInlineSessionTabs
-        ? leftNeed + rightNeed + 220 <= header.clientWidth
-        : header.querySelector(".shell-topbar-center") === null
-          || 2 * Math.max(leftNeed, rightNeed) + 216 <= header.clientWidth;
-      const compact = required > header.clientWidth || !titleFits;
-      if (compact && details.dataset.compact !== "true" && hadControlsFocus) {
-        restoreToolsFocusRef.current = true;
-      }
-      setCompactTopbar(compact);
-    };
-    const observer = new ResizeObserver(update);
-    observer.observe(header);
-    observer.observe(right);
-    observer.observe(tools);
-    observer.observe(content);
-    for (const child of content.children) observer.observe(child);
-    document.fonts.addEventListener("loadingdone", update);
-    update();
-    return () => {
-      observer.disconnect();
-      document.fonts.removeEventListener("loadingdone", update);
-    };
-  }, [isMobile, locale, settingsTab, showChat, showInlineSessionTabs]);
+  const rawSessionCost = sessionStats?.cost;
+  const hasSessionCost = showChat
+    && rawSessionCost != null
+    && Number.isFinite(rawSessionCost)
+    && (rawSessionCost > 0 || (selectedSession !== null && sessionStats !== null));
+  const sessionCostNumber = hasSessionCost
+    ? (rawSessionCost > 0 && rawSessionCost < 0.01 ? rawSessionCost.toFixed(4) : rawSessionCost.toFixed(2))
+    : null;
+  const sessionCostDisplay = sessionCostNumber !== null ? `$${sessionCostNumber}` : null;
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
@@ -2573,20 +2477,6 @@ export function AppShell({ appName }: { appName: string }) {
       toast.info(t("appShell.exitNativeBackTitle"), t("appShell.exitNativeBackDescription"));
     }
   }, [sidebarHistory.exitNeedsNativeBack, t]);
-
-  const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
-  const windowTitle = activeCwdName ? `${activeCwdName} - ${appName}` : appName;
-
-  useEffect(() => {
-    const syncWindowTitle = () => {
-      if (document.title !== windowTitle) document.title = windowTitle;
-    };
-
-    syncWindowTitle();
-    const observer = new MutationObserver(syncWindowTitle);
-    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
-  }, [windowTitle]);
 
   // The sidebar search drives the chat's find-in-page highlights.
   const [chatSearchQuery, setChatSearchQuery] = useState("");
@@ -2613,6 +2503,20 @@ export function AppShell({ appName }: { appName: string }) {
     }
     return { onlineHostCount: online, offlineHostCount: hosts.length - online };
   }, [hosts]);
+  const [localStartupGraceDone, setLocalStartupGraceDone] = useState(false);
+  const localHostRow = useMemo(
+    () => hosts?.find(isLocalRow) ?? null,
+    [hosts],
+  );
+  const localHostStarting = !localStartupGraceDone && (
+    hosts === null
+    || (localHostRow?.daemonManaged === true && localHostRow.status === "offline" && localHostRow.hostVersion === null)
+  );
+  useEffect(() => {
+    if (!localHostStarting) return;
+    const timer = window.setTimeout(() => setLocalStartupGraceDone(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [localHostStarting]);
   const foxBriefing = useFoxBriefing({
     live: liveSessions,
     onlineHostCount,
@@ -2621,13 +2525,23 @@ export function AppShell({ appName }: { appName: string }) {
   const foxState = useFoxState({ live: liveSessions });
   const {
     state: foxStateData,
+    ensureWorkspace: ensureFoxWorkspaceRequest,
     bindPrimarySession: bindPrimaryFoxSessionRequest,
-    createMission: createFoxMissionRequest,
     updateMission: updateFoxMissionRequest,
-    archiveMission: archiveFoxMissionRequest,
     decideApproval: decideFoxApprovalRequest,
   } = foxState;
+  const foxWorkspaceDir = foxStateData?.workspaceDir ?? null;
+  const isFoxCwd = useCallback(
+    (cwd: string | null | undefined, hostId?: string | null) => Boolean(
+      cwd
+      && foxWorkspaceDir
+      && (hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID
+      && comparableProjectPath(cwd) === comparableProjectPath(foxWorkspaceDir),
+    ),
+    [foxWorkspaceDir],
+  );
   useEffect(() => {
+    foxWorkspaceDirRef.current = foxWorkspaceDir;
     primaryFoxTargetRef.current = {
       sessionId: foxStateData?.primary.sessionId ?? null,
       hostId: foxStateData?.primary.hostId ?? LOCAL_HOST_ID,
@@ -2647,7 +2561,7 @@ export function AppShell({ appName }: { appName: string }) {
       const moved = foxStateData?.missions.find((mission) => mission.sessionId === oldId);
       if (moved) void updateFoxMissionRequest(moved.missionId, { sessionId: newId });
     };
-  }, [bindPrimaryFoxSessionRequest, updateFoxMissionRequest, foxStateData]);
+  }, [bindPrimaryFoxSessionRequest, updateFoxMissionRequest, foxStateData, foxWorkspaceDir]);
   const {
     briefing: foxBriefingData,
     loading: foxBriefingLoading,
@@ -2708,77 +2622,180 @@ export function AppShell({ appName }: { appName: string }) {
   }, [liveSessions.sessions, fetchSessionForNavigation, handleSelectSession, setFoxBriefingOpen]);
   const isViewingPrimaryFox = Boolean(
     (selectedSession && foxStateData?.primary.sessionId && sameSessionTarget(selectedSession, { id: foxStateData.primary.sessionId, hostId: foxStateData.primary.hostId }))
+    || (selectedSession && isFoxCwd(selectedSession.cwd, selectedSession.hostId))
     || (selectedSession === null && primaryFoxMode),
   );
+  isViewingPrimaryFoxRef.current = isViewingPrimaryFox;
+
+  const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
+  const windowTitle = isViewingPrimaryFox
+    ? `${t("fox.primaryTitle")} - ${appName}`
+    : activeCwdName
+      ? `${activeCwdName} - ${appName}`
+      : appName;
+
+  useEffect(() => {
+    const syncWindowTitle = () => {
+      if (document.title !== windowTitle) document.title = windowTitle;
+    };
+
+    syncWindowTitle();
+    const observer = new MutationObserver(syncWindowTitle);
+    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [windowTitle]);
 
   const handleOpenPrimaryFox = useCallback(async () => {
     if (isMobile) setSidebarOpen(false);
     setSettingsTab(null);
     setActiveFoxMissionId(null);
 
+    const workspace = await ensureFoxWorkspaceRequest();
+    const foxCwd = workspace?.cwd ?? foxWorkspaceDir ?? null;
+    if (foxCwd) {
+      foxWorkspaceDirRef.current = foxCwd;
+      setActivePoolProject(null);
+      setActiveCwd(foxCwd);
+      setActiveHostId(undefined);
+    }
+
     const boundSessionId = foxStateData?.primary.sessionId ?? null;
     const boundHostId = foxStateData?.primary.hostId ?? LOCAL_HOST_ID;
-    if (boundSessionId) {
+    const boundMatchesFoxWorkspace = Boolean(
+      foxCwd
+      && (!foxStateData?.primary.cwd || comparableProjectPath(foxStateData.primary.cwd) === comparableProjectPath(foxCwd)),
+    );
+    let failedBoundSessionId: string | null = null;
+    if (boundSessionId && boundMatchesFoxWorkspace) {
       const opened = await handleOpenFoxSession(boundSessionId, boundHostId);
       if (opened) {
         setPrimaryFoxMode(true);
         return;
       }
-      void bindPrimaryFoxSessionRequest({ sessionId: null });
+      failedBoundSessionId = boundSessionId;
     }
 
-    const fallbackProject = workspaceOptions.projects[0];
-    const explicitCwd = foxStateData?.primary.cwd ?? activeCwd ?? selectedSession?.cwd ?? newSessionCwd ?? null;
-    const targetCwd = explicitCwd ?? (!fallbackProject?.poolId ? fallbackProject?.path : null) ?? null;
-    const targetHost = (boundSessionId ? null : foxStateData?.primary.hostId)
-      ?? activeHostId
-      ?? selectedSession?.hostId
-      ?? newSessionHostId
-      ?? fallbackProject?.hostId
-      ?? LOCAL_HOST_ID;
+    if (foxCwd) {
+      const foxCwdKey = comparableProjectPath(foxCwd);
+      const existingFoxSession = [...liveSessions.sessions]
+        .filter((session) =>
+          (session.hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID
+          && comparableProjectPath(session.cwd) === foxCwdKey
+          && session.id !== failedBoundSessionId,
+        )
+        .sort((a, b) => (Date.parse(b.lastMessageAt ?? b.modified) || 0) - (Date.parse(a.lastMessageAt ?? a.modified) || 0))[0];
+      if (existingFoxSession) {
+        const openedExisting = await handleOpenFoxSession(existingFoxSession.id, LOCAL_HOST_ID);
+        if (openedExisting) {
+          void bindPrimaryFoxSessionRequest({ sessionId: existingFoxSession.id, hostId: LOCAL_HOST_ID, cwd: foxCwd });
+          setPrimaryFoxMode(true);
+          return;
+        }
+      }
+    }
 
-    handleNewSession(
-      randomUUID(),
-      targetCwd,
-      targetHost,
-      explicitCwd ? undefined : fallbackProject,
-    );
+    if (boundSessionId && foxCwd) {
+      void bindPrimaryFoxSessionRequest({ sessionId: null, hostId: LOCAL_HOST_ID, cwd: foxCwd });
+    }
+
+    handleNewSession(randomUUID(), foxCwd, LOCAL_HOST_ID);
     pendingPrimaryFoxRef.current = true;
     setPrimaryFoxMode(true);
-    const hasActionableBriefing = Boolean(
-      foxBriefingData && (foxBriefingData.partial || foxBriefingData.items.length > 0),
+    const hasUrgentBriefing = Boolean(
+      foxBriefingData
+      && (foxBriefingData.partial || foxBriefingData.items.some((item) => item.kind === "attention" || item.kind === "error")),
     );
-    setFoxBriefingOpen(hasActionableBriefing);
+    setFoxBriefingOpen(hasUrgentBriefing);
     void refreshFoxBriefing();
     requestAnimationFrame(() => chatInputRef.current?.focus());
   }, [
     isMobile,
     setSidebarOpen,
+    ensureFoxWorkspaceRequest,
+    foxWorkspaceDir,
     foxStateData?.primary.sessionId,
     foxStateData?.primary.hostId,
     foxStateData?.primary.cwd,
+    liveSessions.sessions,
     foxBriefingData,
     handleOpenFoxSession,
     bindPrimaryFoxSessionRequest,
-    workspaceOptions.projects,
-    activeCwd,
-    selectedSession?.cwd,
-    selectedSession?.hostId,
-    newSessionCwd,
-    activeHostId,
-    newSessionHostId,
     handleNewSession,
     setFoxBriefingOpen,
     refreshFoxBriefing,
   ]);
-  const handleFoxRailClick = useCallback(() => {
-    const target = pickHighestPriorityFoxTarget(liveSessions, foxBriefingData);
-    if (target && (!selectedSession || !sameSessionTarget(selectedSession, { id: target.sessionId, hostId: target.hostId }))) {
-      void handleOpenFoxSession(target.sessionId, target.hostId);
+  handleOpenPrimaryFoxRef.current = handleOpenPrimaryFox;
+
+  const pendingFoxPromptRef = useRef<string | null>(null);
+  const handleRunFoxPrompt = useCallback(async (prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    pendingFoxPromptRef.current = trimmed;
+    await handleOpenPrimaryFox();
+    const deliver = () => {
+      const text = pendingFoxPromptRef.current;
+      if (!text) return false;
+      const handle = chatInputRef.current;
+      if (!handle) return false;
+      pendingFoxPromptRef.current = null;
+      handle.insertText(text);
+      handle.focus();
+      return true;
+    };
+    if (!deliver()) {
+      requestAnimationFrame(() => {
+        void deliver();
+      });
+    }
+  }, [handleOpenPrimaryFox]);
+
+  useEffect(() => {
+    const text = pendingFoxPromptRef.current;
+    if (!text || settingsTab !== null || !isViewingPrimaryFox) return;
+    let rafId = 0;
+    const deliver = () => {
+      const queued = pendingFoxPromptRef.current;
+      if (!queued) return true;
+      const handle = chatInputRef.current;
+      if (!handle) return false;
+      pendingFoxPromptRef.current = null;
+      handle.insertText(queued);
+      handle.focus();
+      return true;
+    };
+    if (!deliver()) {
+      rafId = requestAnimationFrame(() => {
+        void deliver();
+      });
+    }
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [isViewingPrimaryFox, settingsTab, selectedSession?.id, newSessionCwd]);
+
+  useEffect(() => {
+    if (initialFoxLandedRef.current || initialSessionId !== null || initialNavigation.requestedCwd !== null) {
       return;
     }
+    if (selectedSession !== null || newSessionCwd !== null || newSessionPoolProject !== null) {
+      initialFoxLandedRef.current = true;
+      return;
+    }
+    if (foxStateData === null || localHostStarting) {
+      return;
+    }
+    initialFoxLandedRef.current = true;
     void handleOpenPrimaryFox();
-  }, [liveSessions, foxBriefingData, selectedSession, handleOpenFoxSession, handleOpenPrimaryFox]);
+  }, [
+    initialSessionId,
+    initialNavigation.requestedCwd,
+    selectedSession,
+    newSessionCwd,
+    newSessionPoolProject,
+    foxStateData,
+    localHostStarting,
+    handleOpenPrimaryFox,
+  ]);
   const handleOpenFoxBriefingItem = useCallback(async (sessionId: string, hostId: string, item?: FoxBriefingItem) => {
     if (item && item.kind !== "attention") {
       void acknowledgeFoxBriefingItem(item.id);
@@ -2789,50 +2806,6 @@ export function AppShell({ appName }: { appName: string }) {
       toast.info(t("fox.briefingSessionUnavailable"));
     }
   }, [acknowledgeFoxBriefingItem, handleOpenFoxSession, t]);
-  const handleCreateFoxMission = useCallback(async ({ title, objective }: { title: string; objective: string }) => {
-    const targetCwd = activeCwd ?? selectedSession?.cwd ?? newSessionCwd;
-    if (!targetCwd) {
-      openAddProject(true, newSessionGroupKey);
-      return;
-    }
-    const targetHost = activeHostId ?? selectedSession?.hostId ?? newSessionHostId ?? LOCAL_HOST_ID;
-    const created = await createFoxMissionRequest({
-      title,
-      objective,
-      sessionId: `fox-mission:${randomUUID()}`,
-      hostId: targetHost,
-      cwd: targetCwd,
-    });
-    if (!created) return;
-    handleNewSession(
-      randomUUID(),
-      created.cwd,
-      created.hostId,
-      undefined,
-      `[FOX Mission: ${created.title}]\n${created.objective}`,
-    );
-    pendingFoxMissionIdRef.current = created.missionId;
-    setActiveFoxMissionId(created.missionId);
-    if (isMobile) setSidebarOpen(false);
-  }, [activeCwd, selectedSession?.cwd, selectedSession?.hostId, newSessionCwd, openAddProject, newSessionGroupKey, activeHostId, newSessionHostId, createFoxMissionRequest, handleNewSession, isMobile, setSidebarOpen]);
-  const handleSelectFoxMission = useCallback((mission: FoxMissionLiveSummary) => {
-    setActiveFoxMissionId(mission.missionId);
-    if (!mission.sessionId.startsWith("fox-mission:")) {
-      void handleOpenFoxSession(mission.sessionId, mission.hostId);
-    } else {
-      handleNewSession(randomUUID(), mission.cwd, mission.hostId);
-      pendingFoxMissionIdRef.current = mission.missionId;
-      setActiveFoxMissionId(mission.missionId);
-    }
-    if (isMobile) setSidebarOpen(false);
-  }, [handleOpenFoxSession, handleNewSession, isMobile, setSidebarOpen]);
-  const handleToggleFoxMissionPause = useCallback((mission: FoxMissionLiveSummary) => {
-    const nextStatus = mission.status === "paused" ? "active" : "paused";
-    void updateFoxMissionRequest(mission.missionId, { status: nextStatus });
-  }, [updateFoxMissionRequest]);
-  const handleArchiveFoxMission = useCallback((mission: FoxMissionLiveSummary) => {
-    void archiveFoxMissionRequest(mission.missionId);
-  }, [archiveFoxMissionRequest]);
   const handleDecideFoxApproval = useCallback(async (
     approvalId: string,
     input: { decision: "allow_once" | "always_allow" | "deny"; ruleScope?: "mission" | "workspace"; denyReason?: string },
@@ -2847,42 +2820,29 @@ export function AppShell({ appName }: { appName: string }) {
 
   const heroFoxBriefingAuto = selectedSession === null
     && !foxBriefingDismissed
+    && !localHostStarting
     && foxBriefingData !== null
-    && (foxBriefingData.partial || foxBriefingData.items.length > 0);
+    && (
+      foxBriefingData.items.length > 0
+      || (foxBriefingData.partial && foxBriefingData.hosts.some((host) => host.online))
+    );
   const showFoxBriefingCard = foxBriefingOpen || heroFoxBriefingAuto;
 
-  const canCreateMission = Boolean(activeCwd ?? selectedSession?.cwd ?? newSessionCwd);
-  const foxPresenceNode = (
-    <FoxPresenceSection
-      visualState={primaryFox.summary.visualState}
-      statusKind={primaryFox.statusKind}
+  const foxBrandButton = (
+    <FoxBrandButton
+      state={primaryFox.summary.visualState}
       hasError={primaryFox.hasError}
       runningCount={primaryFox.runningCount}
       attentionCount={primaryFox.attentionCount}
       deliverableCount={primaryFox.deliverableCount}
       offlineHostCount={primaryFox.offlineHostCount}
+      statusLine={foxStatusLine}
       active={isViewingPrimaryFox}
-      onOpenBriefing={() => { void handleOpenPrimaryFox(); }}
-      missions={foxStateData?.missions}
-      activeMissionId={resolvedActiveMissionId}
-      canCreateMission={canCreateMission}
-      onSelectMission={handleSelectFoxMission}
-      onCreateMission={handleCreateFoxMission}
-      onToggleMissionPause={handleToggleFoxMissionPause}
-      onArchiveMission={handleArchiveFoxMission}
+      appVersion={process.env.OMP_WEB_PUBLIC_APP_VERSION}
+      disableHoverCard={isMobile}
+      onClick={() => { void handleOpenPrimaryFox(); }}
     />
   );
-  const foxRailConfig = useMemo(() => ({
-    state: primaryFox.summary.visualState,
-    hasError: primaryFox.hasError,
-    runningCount: primaryFox.runningCount,
-    attentionCount: primaryFox.attentionCount,
-    deliverableCount: primaryFox.deliverableCount,
-    offlineHostCount: primaryFox.offlineHostCount,
-    statusLine: foxStatusLine,
-    active: isViewingPrimaryFox,
-    onClick: handleFoxRailClick,
-  }), [primaryFox, foxStatusLine, isViewingPrimaryFox, handleFoxRailClick]);
 
   const foxBriefingNode = showFoxBriefingCard ? (
     <FoxBriefingCard
@@ -3118,6 +3078,8 @@ export function AppShell({ appName }: { appName: string }) {
           briefingOpen={showFoxBriefingCard}
           briefingBadgeCount={foxBriefingData?.items.length ?? 0}
           isNewConversation={selectedSession === null}
+          workspaceCount={workspaceOptions.projects.length}
+          onOpenMemory={() => setSettingsTab("fox")}
           onToggleBriefing={() => {
             if (showFoxBriefingCard) {
               dismissFoxBriefing();
@@ -3174,20 +3136,20 @@ export function AppShell({ appName }: { appName: string }) {
       onNewSession={handleNewSession}
       initialSessionId={initialSessionId}
       initialSessionHostId={initialNavigation.hostId}
-      skipInitialProjectSelection={initialNavigation.requestedCwd !== null}
+      skipInitialProjectSelection={initialNavigation.requestedCwd !== null || initialSessionId === null}
       onInitialRestoreDone={handleInitialRestoreDone}
       refreshKey={refreshKey}
       onSessionDeleted={handleSessionDeleted}
-      selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
-      selectedHostId={selectedSession ? selectedSession.hostId ?? LOCAL_HOST_ID : newSessionHostId ?? LOCAL_HOST_ID}
+      selectedCwd={isViewingPrimaryFox ? (activeCwd ?? foxWorkspaceDir) : (selectedSession?.cwd ?? newSessionCwd ?? null)}
+      selectedHostId={isViewingPrimaryFox ? (activeHostId ?? LOCAL_HOST_ID) : (selectedSession ? selectedSession.hostId ?? LOCAL_HOST_ID : newSessionHostId ?? LOCAL_HOST_ID)}
       selectedLogicalProjectKey={selectedSession?.poolId ? selectedSession.projectKey : effectivePoolProject ? projectIdentity(effectivePoolProject) : null}
       onCwdChange={handleCwdChange}
       onWorkspaceOptionsChange={handleWorkspaceOptionsChange}
       onWorktreeContextChange={setWorktreeCtx}
+      onProjectRenamed={handleProjectRenamed}
       addProjectOpen={addProjectOpen}
       addProjectHostId={addProjectHostId}
       setAddProjectOpen={openAddProject}
-      usageVisible={providerUsageVisible}
       settingsOpen={Boolean(settingsTab)}
       onOpenSettings={() => setSettingsTab((prev) => prev ? null : "general")}
       onOpenArchive={() => setArchiveBrowserOpen(true)}
@@ -3201,8 +3163,7 @@ export function AppShell({ appName }: { appName: string }) {
       onExpandAndSearch={handleExpandAndSearch}
       activeBlankProjectKey={activeBlankProjectKey}
       onFocusBlankSession={() => chatInputRef.current?.focus()}
-      foxPresence={foxPresenceNode}
-      foxRail={foxRailConfig}
+      unifiedTopBar={!isMobile}
       onSearchQueryChange={handleSearchQueryChange}
       onOpenSearchMatch={setSearchMatchTarget}
     />
@@ -3243,14 +3204,14 @@ export function AppShell({ appName }: { appName: string }) {
         onNewSession={() => {
           // An empty cwd is truthy, so showChat would render the shell while
           // useAgentSession refuses to start — every send a silent no-op.
-          // Fall back to the server's default cwd (~/omp-cwd-<date>) instead.
-          if (activeCwd || activePoolProject) {
+          // Fall back to the server's default workspace (~/foxnio-workspace) instead.
+          if (activePoolProject || (activeCwd && !isFoxCwd(activeCwd, activeHostId))) {
             handleNewSession(randomUUID(), activeCwd, activeHostId, activePoolProject ?? undefined);
             return;
           }
           const targetHost = currentHostId ?? LOCAL_HOST_ID;
           const sourceVersion = navViewVersionRef.current;
-          void fetch(`/api/default-cwd?${new URLSearchParams({ hostId: targetHost })}`, { method: "POST" })
+          void fetch(`/api/default-cwd?${new URLSearchParams({ hostId: targetHost, register: "1" })}`, { method: "POST" })
             .then(async (response) => {
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               const data = (await response.json()) as { cwd?: string };
@@ -3321,70 +3282,32 @@ export function AppShell({ appName }: { appName: string }) {
     `}
     </style>
     <a href="#main-content" className="skip-link">{t("appShell.skipToContent")}</a>
-    <div style={{ display: "flex", height: "100%", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg)" }}>
-      {/* Left sidebar: kept mounted even while Settings modal is open */}
-      <nav
-        id="workspace-sidebar"
-        role={isMobile ? "dialog" : undefined}
-        aria-modal={isMobile ? true : undefined}
-        tabIndex={-1}
-        ref={sidebarContainerRef}
-        className={`sidebar-container${isMobile ? (sidebarOpen ? " sidebar-open" : " sidebar-closed") : (shellColumns.sidebarCollapsed ? " sidebar-rail" : " sidebar-open")}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizing ? " sidebar-resizing" : ""}`}
-        aria-label={t("projects.heading")}
-        aria-hidden={isMobile
-          ? (mobileSidebarReady && (!sidebarOpen || rightPanelIsModal || Boolean(settingsTab)) ? true : undefined)
-          : (rightPanelIsModal || Boolean(settingsTab) ? true : undefined)}
-        inert={isMobile
-          ? (mobileSidebarReady && (!sidebarOpen || rightPanelIsModal || Boolean(settingsTab)) ? true : undefined)
-          : (rightPanelIsModal || Boolean(settingsTab) ? true : undefined)}
+    <div className="app-shell-frame" style={{ display: "flex", height: "100%", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg-panel)" }}>
+      <div
+        ref={primaryShellRef}
+        className="app-shell-primary"
         style={{
-          background: "var(--bg-panel)",
-          borderRight: isMobile ? "none" : "1px solid var(--border)",
+          flex: 1,
           display: "flex",
           flexDirection: "column",
-          flexShrink: 0,
-          zIndex: 200,
+          minHeight: 0,
+          minWidth: 0,
+          overflow: "hidden",
           ...(!isMobile ? { "--sidebar-width": `${shellColumns.sidebarTrackWidth}px` } : {}),
         }}
       >
-        {sidebarContent}
-      </nav>
-
-      {/* Resize handle — desktop only, hidden while the sidebar is collapsed to 56px rail */}
-      {!isMobile && !shellColumns.sidebarCollapsed && (
-        <div
-          className="sidebar-resize-handle"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("appShell.resizeSidebar")}
-          tabIndex={0}
-          onMouseDown={handleSidebarResizeStart}
-          onDoubleClick={resetSidebarWidth}
-          onKeyDown={handleSidebarResizeKey}
-          title={t("appShell.resizeSidebarTitle")}
-          style={{
-            width: 5,
-            flexShrink: 0,
-            marginLeft: -5,
-            cursor: "col-resize",
-            background: "transparent",
-            zIndex: 205,
-            outline: "none",
-            transition: "background var(--dur-fast) var(--ease-out-warm)",
-          }}
-          onMouseEnter={(e) => { e.currentTarget.style.background = "color-mix(in srgb, var(--accent) 35%, transparent)"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
-          onFocus={(e) => { e.currentTarget.style.background = "color-mix(in srgb, var(--accent) 35%, transparent)"; }}
-          onBlur={(e) => { e.currentTarget.style.background = "transparent"; }}
-        />
-      )}
-
-      {/* Center: chat */}
-      <main id="main-content" tabIndex={-1} inert={rightPanelIsModal || Boolean(settingsTab) ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
-        {/* Top bar: single-row adaptive workbench when inline session tabs are active */}
+        {/* Unified top chrome bar (desktop: logo, single sidebar toggle, history, search, breadcrumb, right controls) */}
         {(() => {
           const effectiveProject = selectedSession?.projectRoot ?? selectedSession?.cwd ?? activeCwd ?? "";
-          const sessionTitle = selectedSession?.name || selectedSession?.firstMessage || (isViewingPrimaryFox ? t("fox.primaryTitle") : t("appShell.newSession"));
+          const rawSessionTitle = selectedSession?.name || selectedSession?.firstMessage || "";
+          const hasCustomFoxTitle = Boolean(rawSessionTitle && rawSessionTitle !== t("fox.primaryTitle"));
+          const sessionTitle = isViewingPrimaryFox
+            ? (hasCustomFoxTitle ? rawSessionTitle : t("fox.primaryTitle"))
+            : (rawSessionTitle || t("appShell.newSession"));
+          const breadcrumbProjectLabel = isViewingPrimaryFox
+            ? (hasCustomFoxTitle ? t("fox.primaryTitle") : "")
+            : (effectiveProject ? projectLabel(effectiveProject) : "");
+          const breadcrumbProjectTitle = isViewingPrimaryFox ? t("fox.primary.badge") : effectiveProject;
           const hasMessages = Boolean(
             selectedSession
             && (sessionStats?.userMessages ?? selectedSession.messageCount) > 0,
@@ -3413,10 +3336,8 @@ export function AppShell({ appName }: { appName: string }) {
               disabled={wandDisabled}
               title={wandTooltip}
               aria-label={wandLabel}
-              className={showInlineSessionTabs ? "shell-toolbar-btn ui-focus-ring" : "ui-focus-ring"}
-              style={showInlineSessionTabs ? {
-                color: wandIsSuccess ? "var(--accent)" : wandIsError ? "var(--status-error)" : undefined,
-              } : {
+              className="ui-focus-ring"
+              style={{
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -3440,186 +3361,103 @@ export function AppShell({ appName }: { appName: string }) {
                   <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                 </svg>
               ) : wandIsSuccess ? (
-                <Check size={showInlineSessionTabs ? 15 : 12} strokeWidth={2} aria-hidden="true" />
+                <Check size={12} strokeWidth={2} aria-hidden="true" />
               ) : (
-                <Wand2 size={showInlineSessionTabs ? 15 : 12} strokeWidth={1.8} aria-hidden="true" />
+                <Wand2 size={12} strokeWidth={1.8} aria-hidden="true" />
               )}
             </button>
           ) : null;
-          const newTabTargetLabel = effectivePoolProject
-            ? (effectivePoolProject.alias ?? effectivePoolProject.name ?? projectLabel(effectivePoolProject.path))
-            : effectiveProject
-              ? projectLabel(effectiveProject)
-              : effectiveNewSessionCwd
-                ? projectLabel(effectiveNewSessionCwd)
-                : null;
 
           return (
-        <div ref={topBarRef} className={`shell-topbar${showInlineSessionTabs ? " has-session-tabs" : ""}`} style={{
-          position: "relative",
-          alignItems: "center",
-          flexShrink: 0,
-          borderBottom: "1px solid var(--border)",
-          minHeight: "var(--shell-topbar-height)",
-          background: "var(--bg-panel)",
-          padding: isMobile ? "env(safe-area-inset-top, 0px) max(4px, env(safe-area-inset-right, 0px)) 0 max(4px, env(safe-area-inset-left, 0px))" : "0 8px",
-          gap: "0 8px",
-          minWidth: 0,
-        }}>
-          {/* Left Zone: Utility group (sidebar, theme, language) & session controls (history, branches, system) */}
-          <div className="shell-topbar-tools" style={{ display: "flex", alignItems: "center", gap: 4, height: isMobile ? 43 : 35, minWidth: 0, flexShrink: 0 }}>
-            <button
-              onClick={handleSidebarToggle}
-              aria-expanded={isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed}
-              aria-controls="workspace-sidebar"
-              title={(isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed) ? t("appShell.hideSidebar") : t("appShell.showSidebar")}
-              aria-label={(isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed) ? t("appShell.hideSidebar") : t("appShell.showSidebar")}
-              className="shell-toolbar-btn ui-focus-ring"
-            >
-              {(isMobile ? sidebarOpen : !shellColumns.sidebarCollapsed) ? <PanelLeft size={16} strokeWidth={1.8} aria-hidden="true" /> : <Menu size={16} strokeWidth={1.8} aria-hidden="true" />}
-            </button>
-            <details
-              ref={mobileToolsRef}
-              className="shell-topbar-overflow"
-              data-compact={isMobile ? "true" : compactTopbar === null ? "pending" : compactTopbar}
-              open={isMobile ? undefined : compactTopbar ? undefined : true}
-              onToggle={(event) => {
-                if (!event.currentTarget.open) setActiveTopPanel(null);
-              }}
-            >
-              <summary
-                className="shell-toolbar-btn ui-focus-ring"
-                title={t("chatInput.moreControls")}
-                aria-label={t("chatInput.moreControls")}
-              >
-                <Ellipsis size={16} strokeWidth={1.8} aria-hidden="true" />
-              </summary>
-              <div ref={mobileToolsContentRef} className="shell-topbar-overflow-content">
-            <ThemeSwitcher />
-            <LanguageSwitcher />
+        <div
+          ref={topBarRef}
+          className={`shell-topbar${!isMobile ? " is-unified-desktop" : ""}${!isMobile && !shellColumns.sidebarCollapsed ? " is-sidebar-expanded" : ""}`}
+          style={{
+            position: "relative",
+            alignItems: "center",
+            flexShrink: 0,
+            borderBottom: isMobile ? "1px solid var(--border)" : "none",
+            minHeight: "var(--shell-topbar-height)",
+            background: "var(--bg-panel)",
+            padding: isMobile ? "env(safe-area-inset-top, 0px) max(4px, env(safe-area-inset-right, 0px)) 0 max(4px, env(safe-area-inset-left, 0px))" : "0 10px 0 14px",
+            gap: "0 8px",
+            minWidth: 0,
+          }}
+        >
+          {/* Left Zone: Mobile drawer trigger OR Desktop unified logo + sidebar toggle + history + search */}
+          <div className="shell-topbar-tools" style={{ display: "flex", alignItems: "center", gap: isMobile ? 4 : 3, height: isMobile ? 43 : "100%", minWidth: 0, flexShrink: 0 }}>
+            {isMobile ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (isMobile && mobileToolsRef.current) {
-                      mobileToolsRef.current.open = false;
-                      setActiveTopPanel(null);
-                    }
-                    window.dispatchEvent(new Event("omp:open-command-palette"));
-                  }}
+                  onClick={handleSidebarToggle}
+                  aria-expanded={sidebarOpen}
+                  aria-controls="workspace-sidebar"
+                  title={t("appShell.showSidebar")}
+                  aria-label={t("appShell.showSidebar")}
+                  className="shell-toolbar-btn ui-focus-ring"
+                >
+                  <Menu size={16} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                {foxBrandButton}
+              </>
+            ) : (
+              <>
+                {foxBrandButton}
+                <button
+                  type="button"
+                  onClick={handleSidebarToggle}
+                  aria-expanded={!shellColumns.sidebarCollapsed}
+                  aria-controls="workspace-sidebar"
+                  title={shellColumns.sidebarCollapsed ? t("appShell.showSidebar") : t("sessionSidebar.collapseSidebar")}
+                  aria-label={shellColumns.sidebarCollapsed ? t("appShell.showSidebar") : t("sessionSidebar.collapseSidebar")}
+                  className="shell-toolbar-btn ui-focus-ring"
+                  style={!shellColumns.sidebarCollapsed ? { color: "var(--text)" } : undefined}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect width="18" height="18" x="3" y="3" rx="2" />
+                    {!shellColumns.sidebarCollapsed && (
+                      <path d="M5 3h4v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" fill="currentColor" stroke="none" />
+                    )}
+                    <path d="M9 3v18" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={sidebarNavigation.onBack}
+                  disabled={!sidebarNavigation.canBack}
+                  title={`${t("sessionSidebar.navigateBack")} (${sidebarNavigation.backShortcut})`}
+                  aria-label={t("sessionSidebar.navigateBack")}
+                  className="shell-toolbar-btn ui-focus-ring"
+                >
+                  <ArrowLeft size={15} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={sidebarNavigation.onForward}
+                  disabled={!sidebarNavigation.canForward}
+                  title={`${t("sessionSidebar.navigateForward")} (${sidebarNavigation.forwardShortcut})`}
+                  aria-label={t("sessionSidebar.navigateForward")}
+                  className="shell-toolbar-btn ui-focus-ring"
+                >
+                  <ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event("omp:open-command-palette"))}
                   title={`${t("commandPalette.label")} (Ctrl/⌘ K)`}
                   aria-label={t("commandPalette.label")}
                   aria-keyshortcuts="Control+K Meta+K"
                   className="shell-toolbar-btn ui-focus-ring"
                 >
-                  <Command size={16} strokeWidth={1.8} aria-hidden="true" />
+                  <Search size={15} strokeWidth={1.8} aria-hidden="true" />
                 </button>
-            {showChat && (
-              <>
-                <div className="shell-toolbar-divider" aria-hidden="true" />
-                <button
-                  onClick={handleViewFullHistory}
-                  disabled={!selectedSession}
-                  title={selectedSession ? t("appShell.fullHistory") : t("appShell.fullHistoryUnavailable")}
-                  aria-label={t("appShell.fullHistory")}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <History size={16} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-                <BranchNavigator
-                  tree={branchTree}
-                  activeLeafId={branchActiveLeafId}
-                  onLeafChange={handleBranchLeafChange}
-                  inline
-                  containerRef={compactTopbar ? mobileToolsContentRef : topBarRef}
-                  open={activeTopPanel === "branches"}
-                  onToggle={() => toggleTopPanel("branches")}
-                  hasSession
-                />
-                <button
-                  ref={systemBtnRef}
-                  onClick={handleSystemPromptToggle}
-                  title={t("appShell.system")}
-                  aria-label={t("appShell.system")}
-                  aria-pressed={activeTopPanel === "system"}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <Terminal size={16} strokeWidth={1.8} aria-hidden="true" style={{ color: systemPrompt ? "var(--accent)" : undefined }} />
-                </button>
-                {showInlineSessionTabs && autoNameButton}
               </>
             )}
-              </div>
-          {activeTopPanel === "system" && (
-            <div data-top-panel className="dropdown-surface" style={{
-              position: "absolute",
-              // Compact: below the 48px tools bar, which clips its overflow (it scrolls sideways).
-              top: isMobile || compactTopbar ? "calc(100% + 56px)" : "calc(100% + 4px)",
-              left: isMobile ? 4 : 8,
-              right: "auto",
-              width: "auto",
-              minWidth: isMobile ? undefined : 420,
-              maxWidth: "min(680px, calc(100vw - 24px))",
-              maxHeight: isMobile || compactTopbar ? "min(70vh, calc(100dvh - 108px))" : "min(70vh, calc(100dvh - 56px))",
-              overflowY: "auto",
-              overflowX: "hidden",
-              zIndex: 500,
-            }}>
-              {activeTopPanel === "system" && (
-                <div className="session-info-popover" style={{
-                  background: "var(--bg-panel)",
-                  borderBottom: "1px solid var(--border)",
-                  boxShadow: "var(--shadow-pop)",
-                  minWidth: isMobile ? undefined : 420,
-                }}>
-                  {systemPrompt ? (
-                    <div style={{
-                      maxHeight: "min(600px, 75vh)",
-                      overflowY: "auto",
-                      padding: "12px 16px",
-                      color: "var(--text-muted)",
-                      fontSize: 12,
-                      lineHeight: 1.6,
-                      whiteSpace: "pre-wrap",
-                      fontFamily: "var(--font-mono)",
-                    }}>
-                      {systemPrompt}
-                    </div>
-                  ) : systemPrompt === "" ? (
-                    <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
-                      {t("appShell.systemPromptEmpty")}
-                    </div>
-                  ) : (
-                    <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
-                      {systemPromptLoading ? t("appShell.systemPromptLoading") : t("appShell.systemPromptLoadHint")}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-            </details>
           </div>
 
-          {/* Center Zone: single-row adaptive SessionTabs on desktop, or fallback breadcrumb */}
-          {showInlineSessionTabs ? (
-            <SessionTabs
-              variant="inline"
-              tabs={openSessionTabs}
-              selectedId={selectedSession?.id ?? null}
-              selectedHostId={selectedSession ? (selectedSession.hostId ?? LOCAL_HOST_ID) : undefined}
-              onSelect={handleSelectSession}
-              onClose={handleCloseSessionTab}
-              onReorder={handleReorderSessionTabs}
-              newSessionTargetLabel={newTabTargetLabel}
-              newSessionDisabled={!newTabTargetLabel}
-              onNewSession={() => {
-                const targetProject = effectivePoolProject ?? null;
-                const targetCwd = targetProject ? null : (selectedSession?.cwd ?? effectiveNewSessionCwd ?? activeCwd ?? null);
-                const targetHostId = targetProject ? undefined : (selectedSession ? remoteHostId(selectedSession.hostId) : newSessionHost);
-                handleNewSession(randomUUID(), targetCwd, targetHostId, targetProject ?? undefined);
-              }}
-            />
-          ) : showChat ? (
+          {/* Center Zone: borderless breadcrumb */}
+          {showChat ? (
               <div
                 className="shell-topbar-center"
                 style={{
@@ -3628,12 +3466,12 @@ export function AppShell({ appName }: { appName: string }) {
                   containerName: "breadcrumb",
                   display: "flex",
                   alignItems: "center",
-                  justifyContent: "center",
+                  justifyContent: isMobile ? "center" : "flex-start",
                 }}
               >
                 <div
                   className="shell-topbar-breadcrumb"
-                  style={{
+                  style={isMobile ? {
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 6,
@@ -3649,26 +3487,35 @@ export function AppShell({ appName }: { appName: string }) {
                     width: "fit-content",
                     justifyContent: "center",
                     flexShrink: 1,
+                  } : {
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 7,
+                    whiteSpace: "nowrap",
+                    minWidth: 0,
+                    maxWidth: "100%",
+                    fontSize: 13,
+                    color: "var(--text-muted)",
                   }}
                 >
-                  {effectiveProject ? (
+                  {breadcrumbProjectLabel ? (
                     <span className="shell-topbar-project-context" style={{ display: "contents" }}>
-                      <Folder size={12} strokeWidth={1.8} style={{ opacity: 0.6, flexShrink: 0 }} aria-hidden="true" />
+                      {isMobile && !isViewingPrimaryFox && <Folder size={12} strokeWidth={1.8} style={{ opacity: 0.6, flexShrink: 0 }} aria-hidden="true" />}
                       <span
                         style={{
-                          fontWeight: 600,
-                          color: "var(--text)",
+                          fontWeight: isMobile ? 600 : 400,
+                          color: isMobile ? "var(--text)" : "var(--text-muted)",
                           flexShrink: 0,
-                          maxWidth: 120,
+                          maxWidth: isMobile ? 120 : 160,
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
                         }}
-                        title={effectiveProject}
+                        title={breadcrumbProjectTitle}
                       >
-                        {projectLabel(effectiveProject)}
+                        {breadcrumbProjectLabel}
                       </span>
-                      <span style={{ color: "var(--text-dim)", flexShrink: 0, opacity: 0.5 }}>/</span>
+                      <span style={{ color: "var(--text-dim)", flexShrink: 0, opacity: isMobile ? 0.5 : 0.6 }}>/</span>
                     </span>
                   ) : null}
                   <span
@@ -3689,7 +3536,7 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
           ) : null}
 
-          {/* Right zone: speed, mobile session information, and the file-panel opener. */}
+          {/* Right zone: session cost, mobile session information, session actions, notifications, and the file-panel opener. */}
           <div
             data-topbar-right-group
             style={{
@@ -3702,73 +3549,162 @@ export function AppShell({ appName }: { appName: string }) {
               minWidth: 0,
             }}
           >
-            {hasGenerationSpeed && <div
-              className="shell-topbar-metrics"
-              style={{
-                flex: "0 1 calc(10ch + 33px)",
-                // Inline-size containment zeroes the content width, so without an
-                // explicit width the right group sizes this box to 0 and the
-                // `topbar-speed` container query hides the pill even with room to spare.
-                width: "calc(10ch + 33px)",
-                minWidth: 0,
-                fontSize: 11,
-                fontFamily: "var(--font-mono)",
-                containerType: "inline-size",
-                containerName: "topbar-speed",
-              }}
-            >
-            {/* Generation speed pill */}
-            {showChat && (() => {
-              if (!speed || rate == null) return null;
-              const isLive = currentRate != null;
-              const speedTitle = t(isLive ? "appShell.tooltipCurrentSpeed" : "appShell.tooltipAverageSpeed", {
-                value: `${rate.toFixed(1)} t/s`,
-              });
-
+            {isViewingPrimaryFox && (() => {
+              const briefingCount = foxBriefingData?.items.length ?? 0;
+              const briefingTooltip = briefingCount > 0
+                ? t("ompMemory.topbarBriefingTooltip", { count: briefingCount })
+                : t("ompMemory.topbarBriefingIdleTooltip");
+              return (
+                <>
+                  <button
+                    type="button"
+                    data-testid="fox-topbar-memory-btn"
+                    onClick={() => setSettingsTab("fox")}
+                    title={t("ompMemory.topbarMemoryTooltip")}
+                    aria-label={t("ompMemory.topbarMemoryTooltip")}
+                    className="shell-toolbar-btn ui-focus-ring"
+                  >
+                    <Brain size={15} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="fox-topbar-briefing-btn"
+                    aria-pressed={showFoxBriefingCard}
+                    onClick={() => {
+                      if (showFoxBriefingCard) {
+                        dismissFoxBriefing();
+                      } else {
+                        setFoxBriefingOpen(true);
+                        void refreshFoxBriefing();
+                      }
+                    }}
+                    title={briefingTooltip}
+                    aria-label={briefingTooltip}
+                    className="shell-toolbar-btn ui-focus-ring"
+                    style={{
+                      position: "relative",
+                      ...(showFoxBriefingCard ? { background: "var(--bg-selected)", color: "var(--text)" } : undefined),
+                    }}
+                  >
+                    <Inbox size={15} strokeWidth={1.8} aria-hidden="true" />
+                    {briefingCount > 0 && (
+                      <span className="fox-topbar-badge">
+                        {briefingCount > 99 ? "99+" : briefingCount}
+                      </span>
+                    )}
+                  </button>
+                </>
+              );
+            })()}
+            {hasSessionCost && sessionCostDisplay !== null && sessionCostNumber !== null && (() => {
+              const costTitle = t("appShell.tooltipCost", { value: sessionCostNumber });
               return (
                 <div
-                  title={speedTitle}
-                  role="img"
-                  aria-label={speedTitle}
-                  className="shell-metric-pill shell-pill-extra"
+                  className="shell-topbar-metrics"
                   style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    height: 26,
-                    padding: "0 8px",
-                    borderRadius: "var(--radius-control)",
-                    border: "1px solid var(--border)",
-                    background: "var(--bg-subtle)",
-                    color: isLive ? "var(--accent)" : "var(--text-muted)",
+                    flex: "0 0 auto",
                     fontSize: 11,
                     fontFamily: "var(--font-mono)",
-                    fontVariantNumeric: "tabular-nums",
-                    whiteSpace: "nowrap",
-                    cursor: "default",
-                    width: "calc(10ch + 33px)",
-                    flexShrink: 0,
                   }}
                 >
-                  {isLive ? (
-                    <Zap size={11} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0, color: "var(--accent)" }} />
-                  ) : (
-                    <span aria-hidden="true" style={{ width: 11, lineHeight: "11px", textAlign: "center", flexShrink: 0, color: "var(--text-dim)" }}>~</span>
-                  )}
-                  <span style={{ display: "inline-flex", gap: "1ch", fontWeight: isLive ? 600 : 400 }}>
-                    <span style={{ width: "5ch", textAlign: "right" }}>{speed.value}</span>
-                    <span style={{ width: "4ch" }}>{speed.unit}</span>
-                  </span>
+                  <button
+                    type="button"
+                    onClick={openSessionStatsPanel}
+                    title={costTitle}
+                    aria-label={costTitle}
+                    className="shell-metric-pill shell-pill-extra ui-focus-ring"
+                  >
+                    {sessionCostDisplay}
+                  </button>
                 </div>
               );
             })()}
-            </div>}
             {isMobile && showChat && (
               <div
                 ref={setSessionInfoContainer}
                 className="shell-session-info"
                 style={{ display: "flex", height: 44, flexShrink: 0, alignSelf: "flex-start" }}
               />
+            )}
+            {isMobile && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event("omp:open-command-palette"))}
+                title={`${t("commandPalette.label")} (Ctrl/⌘ K)`}
+                aria-label={t("commandPalette.label")}
+                aria-keyshortcuts="Control+K Meta+K"
+                className="shell-toolbar-btn ui-focus-ring"
+              >
+                <Search size={15} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            )}
+            {showChat && selectedSession !== null && (
+              <div ref={sessionMenuRef} className="session-actions-anchor" style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                <button
+                  type="button"
+                  onClick={() => setSessionMenuOpen((open) => !open)}
+                  title={t("chatInput.moreControls")}
+                  aria-label={t("chatInput.moreControls")}
+                  aria-haspopup="menu"
+                  aria-expanded={sessionMenuOpen}
+                  className="shell-toolbar-btn ui-focus-ring"
+                  style={sessionMenuOpen ? { background: "var(--bg-selected)", color: "var(--text)" } : undefined}
+                >
+                  <Ellipsis size={16} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                {sessionMenuOpen && (
+                  <div className="picker-panel session-actions-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="session-actions-menu-item ui-focus-ring"
+                      onClick={() => {
+                        setSessionMenuOpen(false);
+                        handleViewFullHistory();
+                      }}
+                    >
+                      <History size={14} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{t("appShell.fullHistory")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="session-actions-menu-item ui-focus-ring"
+                      onClick={() => {
+                        setSessionMenuOpen(false);
+                        toggleTopPanel("branches");
+                      }}
+                    >
+                      <GitBranch size={14} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{t("branchNavigator.branches")}</span>
+                    </button>
+                    <button
+                      ref={systemBtnRef}
+                      type="button"
+                      role="menuitem"
+                      className="session-actions-menu-item ui-focus-ring"
+                      onClick={() => {
+                        setSessionMenuOpen(false);
+                        handleSystemPromptToggle();
+                      }}
+                    >
+                      <Terminal size={14} strokeWidth={1.8} aria-hidden="true" style={{ color: systemPrompt ? "var(--accent)" : undefined }} />
+                      <span>{t("appShell.system")}</span>
+                    </button>
+                  </div>
+                )}
+                <BranchNavigator
+                  tree={branchTree}
+                  activeLeafId={branchActiveLeafId}
+                  onLeafChange={handleBranchLeafChange}
+                  inline
+                  hideTrigger
+                  containerRef={topBarRef}
+                  open={activeTopPanel === "branches"}
+                  onToggle={() => toggleTopPanel("branches")}
+                  hasSession
+                />
+              </div>
             )}
             {!isMobile && <NotificationBell open={notificationsOpen} onOpenChange={setNotificationsOpen} />}
             {(isMobile || !rightPanelOpen || shellColumns.rightDerivedCollapsed) && (
@@ -3802,10 +3738,117 @@ export function AppShell({ appName }: { appName: string }) {
               </button>
             )}
           </div>
+          {activeTopPanel === "system" && (
+            <div data-top-panel className="dropdown-surface" style={{
+              position: "absolute",
+              top: "calc(100% + 6px)",
+              right: isMobile ? 4 : 8,
+              left: "auto",
+              width: "auto",
+              minWidth: isMobile ? undefined : 420,
+              maxWidth: "min(680px, calc(100vw - 24px))",
+              maxHeight: "min(70vh, calc(100dvh - 56px))",
+              overflowY: "auto",
+              overflowX: "hidden",
+              zIndex: 500,
+            }}>
+              <div className="session-info-popover" style={{
+                background: "var(--bg-panel)",
+                borderBottom: "1px solid var(--border)",
+                boxShadow: "var(--shadow-pop)",
+                minWidth: isMobile ? undefined : 420,
+              }}>
+                {systemPrompt ? (
+                  <div style={{
+                    maxHeight: "min(600px, 75vh)",
+                    overflowY: "auto",
+                    padding: "12px 16px",
+                    color: "var(--text-muted)",
+                    fontSize: 12,
+                    lineHeight: 1.6,
+                    whiteSpace: "pre-wrap",
+                    fontFamily: "var(--font-mono)",
+                  }}>
+                    {systemPrompt}
+                  </div>
+                ) : systemPrompt === "" ? (
+                  <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+                    {t("appShell.systemPromptEmpty")}
+                  </div>
+                ) : (
+                  <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+                    {systemPromptLoading ? t("appShell.systemPromptLoading") : t("appShell.systemPromptLoadHint")}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
         </div>
           );
         })()}
+
+        <div className="app-shell-body" style={{ flex: 1, display: "flex", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
+          {/* Left sidebar: kept mounted even while Settings modal is open */}
+          <nav
+            id="workspace-sidebar"
+            role={isMobile ? "dialog" : undefined}
+            aria-modal={isMobile ? true : undefined}
+            tabIndex={-1}
+            ref={sidebarContainerRef}
+            className={`sidebar-container${isMobile ? (sidebarOpen ? " sidebar-open" : " sidebar-closed") : (shellColumns.sidebarCollapsed ? " sidebar-rail" : " sidebar-open")}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizing ? " sidebar-resizing" : ""}`}
+            aria-label={t("projects.heading")}
+            aria-hidden={isMobile
+              ? (mobileSidebarReady && (!sidebarOpen || rightPanelIsModal || Boolean(settingsTab)) ? true : undefined)
+              : (rightPanelIsModal || Boolean(settingsTab) ? true : undefined)}
+            inert={isMobile
+              ? (mobileSidebarReady && (!sidebarOpen || rightPanelIsModal || Boolean(settingsTab)) ? true : undefined)
+              : (rightPanelIsModal || Boolean(settingsTab) ? true : undefined)}
+            style={{
+              background: "var(--bg-panel)",
+              borderRight: "none",
+              display: "flex",
+              flexDirection: "column",
+              flexShrink: 0,
+              zIndex: 200,
+              ...(!isMobile ? { "--sidebar-width": `${shellColumns.sidebarTrackWidth}px` } : {}),
+            }}
+          >
+            {sidebarContent}
+          </nav>
+
+          {/* Resize handle — desktop only, hidden while the sidebar is collapsed to 56px rail */}
+          {!isMobile && !shellColumns.sidebarCollapsed && (
+            <div
+              className="sidebar-resize-handle"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t("appShell.resizeSidebar")}
+              tabIndex={0}
+              onMouseDown={handleSidebarResizeStart}
+              onDoubleClick={resetSidebarWidth}
+              onKeyDown={handleSidebarResizeKey}
+              title={t("appShell.resizeSidebarTitle")}
+              style={{
+                width: 5,
+                flexShrink: 0,
+                marginLeft: -2,
+                marginRight: -3,
+                cursor: "col-resize",
+                background: "transparent",
+                zIndex: 205,
+                outline: "none",
+                transition: "background var(--dur-fast) var(--ease-out-warm)",
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "color-mix(in srgb, var(--accent) 35%, transparent)"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+              onFocus={(e) => { e.currentTarget.style.background = "color-mix(in srgb, var(--accent) 35%, transparent)"; }}
+              onBlur={(e) => { e.currentTarget.style.background = "transparent"; }}
+            />
+          )}
+
+          {/* Center: chat */}
+          <main id="main-content" className="app-shell-main" tabIndex={-1} inert={rightPanelIsModal || Boolean(settingsTab) ? true : undefined} style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
@@ -3820,114 +3863,61 @@ export function AppShell({ appName }: { appName: string }) {
               newSessionProjectId={effectivePoolProject?.projectId}
               newSessionInitialization={effectivePoolProject ? newSessionCreation.initialization : undefined}
               onNewSessionInitialization={handleNewSessionInitialization}
-              onOpenWorkspacePicker={workspaceOptions.projects.length === 0 ? () => openAddProject(true, newSessionGroupKey) : undefined}
+              onOpenWorkspacePicker={!isViewingPrimaryFox && workspaceOptions.projects.length === 0 ? () => openAddProject(true, newSessionGroupKey) : undefined}
               hostStatus={chatHost?.status}
               hostLabel={chatHost ? hostName(t, chatHost) : undefined}
-              newSessionWorkspace={(effectiveNewSessionCwd || effectivePoolProject) && (
-                <div className={isViewingPrimaryFox && selectedSession === null ? "new-session-workspace is-compact" : "new-session-workspace"}>
-                  {creationTargets.length > 1 && (
-                    <>
-                      <label htmlFor="new-session-host" className="new-session-workspace-label">
-                        {t("hosts.pickerLabel")}
-                      </label>
-                      <div className="new-session-workspace-control">
-                        <span className="new-session-workspace-icon" aria-hidden="true">
-                          <Server size={17} strokeWidth={1.8} />
-                        </span>
-                        <ThemedSelect
-                          className="workspace-select-trigger"
-                          id="new-session-host"
-                          value={newSessionGroupKey}
-                          onChange={(key) => {
-                            const matches = workspaceOptions.projects.filter((project) => projectTargetId(project, pools) === key);
-                            const first = matches.find((project) => project.poolId) ?? matches[0];
-                            if (!first || key === newSessionGroupKey) return;
-                            handleSwitchNewSessionWorkspace(first);
-                          }}
-                          options={creationTargets.map((target) => ({
-                            value: target.id,
-                            label: target.label,
-                            disabled: !workspaceOptions.projects.some((project) => projectTargetId(project, pools) === target.id),
-                          }))}
-                        />
-                        <ChevronDown className="new-session-workspace-chevron" size={16} strokeWidth={1.8} aria-hidden="true" />
-                      </div>
-                    </>
-                  )}
-                  <label id="new-session-workspace-label" htmlFor="new-session-workspace" className="new-session-workspace-label">
-                    {t("settingsConfig.chipWorkspace")}
-                  </label>
-                  {workspaceOptions.projects.length === 0 ? (
-                    <button
-                      type="button"
-                      id="new-session-workspace"
-                      onClick={() => openAddProject(true, newSessionGroupKey)}
-                      className="new-session-workspace-control workspace-select-trigger ui-focus-ring"
-                      style={{ cursor: "pointer" }}
+              newSessionWorkspace={!isViewingPrimaryFox && (effectiveNewSessionCwd || effectivePoolProject) && (hasNewSessionHostPicker || hasNewSessionWorktreePicker) ? (
+                <div className="new-session-workspace">
+                  {hasNewSessionHostPicker && (
+                    <div
+                      className="new-session-workspace-control"
+                      title={creationTargets.find((target) => target.id === newSessionGroupKey)?.label}
                     >
                       <span className="new-session-workspace-icon" aria-hidden="true">
-                        <Folder size={17} strokeWidth={1.8} />
+                        <Server size={13} strokeWidth={1.8} />
                       </span>
-                      <span>{t("projects.add")}</span>
-                    </button>
-                  ) : (
-                  <div className="new-session-workspace-control">
-                    <span className="new-session-workspace-icon" aria-hidden="true">
-                      <Folder size={17} strokeWidth={1.8} />
-                    </span>
-                    <ThemedSelect
-                      className="workspace-select-trigger"
-                      id="new-session-workspace"
-                      aria-describedby="new-session-workspace-path"
-                      value={newSessionWorkspaceValue}
-                      onChange={(key) => {
-                        if (!key) { openAddProject(true, newSessionGroupKey); return; }
-                        const project = hostProjects.find((candidate) => projectIdentity(candidate) === key || (!candidate.poolId && hostProjectKey(candidate.hostId, candidate.path) === key));
-                        if (!project) return;
-                        handleSwitchNewSessionWorkspace(project);
-                      }}
-                      options={[
-                        ...(!effectivePoolProject && effectiveNewSessionCwd && !hostProjects.some((project) => foldedHostProjectKey(project.hostId, project.path) === foldedHostProjectKey(newSessionHost, newSessionProject))
-                          ? [{ value: newSessionWorkspaceValue, label: projectLabel(effectiveNewSessionCwd) }] : []),
-                        ...hostProjects.map((project) => {
-                          const name = disambiguatedWorkspaceNames.get(project) ?? project.alias ?? project.name ?? projectLabel(project.path);
-                          // A member's pinned project: its option names the node.
-                          const node = !project.poolId && projectTargetId(project, pools) !== (project.hostId ?? LOCAL_HOST_ID) ? hosts?.find((host) => host.id === (project.hostId ?? LOCAL_HOST_ID)) : undefined;
-                          return {
-                            value: project.poolId ? projectIdentity(project) : hostProjectKey(project.hostId, foldedHostProjectKey(project.hostId, project.path) === foldedHostProjectKey(newSessionHost, newSessionProject) ? effectiveNewSessionCwd ?? project.path : project.path),
-                            label: node ? t("hosts.projectOnNode", { name, node: hostName(t, node) }) : name,
-                          };
-                        }),
-                        { value: "", label: t("projects.add"), action: true },
-                      ]}
-                    />
-                    <ChevronDown className="new-session-workspace-chevron" size={16} strokeWidth={1.8} aria-hidden="true" />
-                  </div>
+                      <ThemedSelect
+                        className="workspace-select-trigger"
+                        id="new-session-host"
+                        aria-label={t("hosts.pickerLabel")}
+                        value={newSessionGroupKey}
+                        onChange={(key) => {
+                          const matches = workspaceOptions.projects.filter((project) => projectTargetId(project, pools) === key);
+                          const first = matches.find((project) => project.poolId) ?? matches[0];
+                          if (!first || key === newSessionGroupKey) return;
+                          handleSwitchNewSessionWorkspace(first);
+                        }}
+                        options={creationTargets.map((target) => ({
+                          value: target.id,
+                          label: target.label,
+                          disabled: !workspaceOptions.projects.some((project) => projectTargetId(project, pools) === target.id),
+                        }))}
+                      />
+                      <ChevronDown className="new-session-workspace-chevron" size={12} strokeWidth={1.8} aria-hidden="true" />
+                    </div>
                   )}
                   {/* The workspace's worktrees: picking one sets where the new
                       session starts (same switch as the file panel's Worktrees tab). */}
-                  {worktreeCtx && !worktreeCtx.error && worktreeCtx.hostId === newSessionHostKey && worktreeCtx.worktrees.length > 1
-                    && comparableProjectPath(worktreeCtx.projectRoot) === comparableProjectPath(newSessionProject) && (
-                    <div className="new-session-workspace-control">
+                  {hasNewSessionWorktreePicker && worktreeCtx && (
+                    <div
+                      className="new-session-workspace-control"
+                      title={worktreeCtx.currentPath}
+                    >
                       <span className="new-session-workspace-icon" aria-hidden="true">
-                        <GitBranch size={17} strokeWidth={1.8} />
+                        <GitBranch size={13} strokeWidth={1.8} />
                       </span>
                       <ThemedSelect
                         className="workspace-select-trigger"
                         aria-label={t("sessionSidebar.switchWorktree")}
-                        aria-describedby="new-session-workspace-path"
                         value={worktreeCtx.currentPath}
                         onChange={(path) => worktreeCtx.select(path)}
                         options={worktreeCtx.worktrees.map((wt) => ({ value: wt.path, label: wt.branch ?? getFileName(wt.path) }))}
                       />
-                      <ChevronDown className="new-session-workspace-chevron" size={16} strokeWidth={1.8} aria-hidden="true" />
+                      <ChevronDown className="new-session-workspace-chevron" size={12} strokeWidth={1.8} aria-hidden="true" />
                     </div>
                   )}
-                  <div id="new-session-workspace-path" className="new-session-workspace-path" title={effectivePoolProject?.origin ?? effectiveNewSessionCwd ?? undefined}>
-                    {effectivePoolProject?.origin ?? effectiveNewSessionCwd}
-                  </div>
                 </div>
-              )}
+              ) : undefined}
               onAgentEnd={handleAgentEnd}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
@@ -3945,7 +3935,6 @@ export function AppShell({ appName }: { appName: string }) {
               onSessionStatsChange={handleSessionStatsChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
               sessionInfoContainer={sessionInfoContainer}
-              onGenerationSpeedChange={handleGenerationSpeedChange}
               onOpenProviders={() => setSettingsTab("providers")}
               toolCallsDefaultCollapsed={toolCallsDefaultCollapsed}
               hideToolActivity={hideToolActivity}
@@ -3977,7 +3966,15 @@ export function AppShell({ appName }: { appName: string }) {
                 </>
               )}
             />
-          ) : !showPlaceholder ? (
+          ) : !showPlaceholder || (
+            initialSessionId === null
+            && initialNavigation.requestedCwd === null
+            && !initialFoxLandedRef.current
+            && !selectedSession
+            && !newSessionCwd
+            && !newSessionPoolProject
+            && !activeCwd
+          ) || ((!workspaceOptions.ready || localHostStarting) && !activeCwd && !selectedSession && !newSessionCwd && !initialNavigation.requestedCwd) ? (
             <PanelLoadingFallback />
           ) : activeCwd ? (
             foxTopExtensionNode ? (
@@ -3995,24 +3992,22 @@ export function AppShell({ appName }: { appName: string }) {
           ) : (
               <div className="chat-window-layout chat-window-phase-hero relative flex h-full flex-col overflow-hidden" data-chat-phase="hero">
                 <div className="chat-hero-stage" style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "flex-start", alignItems: "center", overflowY: "auto", overflowX: "hidden", padding: "24px 16px" }}>
-                  <div style={{ width: "100%", maxWidth: 640, marginBlock: "auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
-                    <div className="empty-session-intro" style={{ textAlign: "center" }}>
-                      <h1 className="display-serif">{t("appShell.newSessionTitle")}</h1>
-                      <p>{t("appShell.getStartedStep1")}</p>
+                  <div className="zero-workspace-card">
+                    <div className="empty-chat-brand" style={{ marginBottom: 4 }}>
+                      <div className="empty-chat-brand-mark">
+                        <FoxnioLogo size={34} />
+                      </div>
+                    </div>
+                    <div className="empty-session-intro" style={{ textAlign: "center", marginBottom: 6 }}>
+                      <h1>{t("appShell.newSessionTitle")}</h1>
+                      <p className="empty-session-subtitle">{t("appShell.getStartedStep1")}</p>
                     </div>
                     <button
                       type="button"
                       onClick={() => openAddProject(true, newSessionGroupKey)}
-                      className="new-session-empty-picker ui-focus-ring"
+                      className="zero-workspace-composer-anchor zero-workspace-cta ui-focus-ring"
                     >
                       <Folder size={15} strokeWidth={1.8} aria-hidden="true" />
-                      <span>{t("projects.add")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openAddProject(true, newSessionGroupKey)}
-                      className="zero-workspace-composer-anchor ui-focus-ring"
-                    >
                       <span>{t("appShell.pickWorkspaceToStart")}</span>
                     </button>
                     {foxTopExtensionNode && (
@@ -4025,7 +4020,9 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
           )}
         </div>
-      </main>
+          </main>
+        </div>
+      </div>
       {rightPanelIsModal && (
         <div
           className="right-panel-backdrop"
@@ -4129,10 +4126,6 @@ export function AppShell({ appName }: { appName: string }) {
             expandThinkingByDefault={expandThinkingByDefault}
             onExpandThinkingByDefaultChange={handleExpandThinkingByDefaultChange}
             onHideThinkingBlockChange={setHideThinkingBlock}
-            sessionTabsEnabled={sessionTabsEnabled}
-            onSessionTabsEnabledChange={handleSessionTabsEnabledChange}
-            providerUsageVisible={providerUsageVisible}
-            onProviderUsageVisibleChange={handleProviderUsageVisibleChange}
             scopeNativeSelectAll={scopeNativeSelectAll}
             onScopeNativeSelectAllChange={handleScopeNativeSelectAllChange}
             openUrlAutomatically={openUrlAutomatically}
@@ -4143,16 +4136,22 @@ export function AppShell({ appName }: { appName: string }) {
             sessionId={selectedSession?.id ?? null}
             onModelsSaved={() => setModelsRefreshKey((k) => k + 1)}
             onPluginsReloaded={() => setSessionKey((k) => k + 1)}
+            onSessionsMerged={() => setRefreshKey((k) => k + 1)}
             appUpdate={appUpdate}
             onRefreshAppUpdate={refreshAppUpdate}
             onRequestAppUpdate={requestAppUpdateFromSettings}
             onSelectTab={setSettingsTab}
+            onRunFoxPrompt={(prompt) => { void handleRunFoxPrompt(prompt); }}
             onClose={() => setSettingsTab(null)}
           />
         </div>
       </div>
     )}
     <LocalDaemonBanner />
+    <OmpAgentDiscoveryBanner
+      onMerged={() => setRefreshKey((k) => k + 1)}
+      onOpenSettings={() => setSettingsTab("system")}
+    />
     <AppUpdateDialog open={appUpdateDialogOpen} update={appUpdate} phase={appUpdatePhase} visibleStage={appUpdateVisibleStage} error={appUpdateError} plan={appUpdatePlan} planStatus={appUpdatePlanStatus} onRefreshPlan={refreshAppUpdatePlan} onCheckStatus={checkStalledAppUpdate} onProceed={(approval) => void proceedWithAppUpdate(approval)} onNotNow={dismissAppUpdate} />
     {archiveBrowserOpen && (
       <ArchiveBrowser

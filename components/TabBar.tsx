@@ -91,12 +91,13 @@ function PinnedTab({ id, panelId, label, title, icon, selected, badge, badgeColo
       style={{
         display: "flex",
         alignItems: "center",
-        gap: 6,
+        gap: 2,
         height: "var(--tab-height)",
-        paddingLeft: 12,
+        paddingLeft: 10,
         paddingRight: 10,
-        borderRight: "1px solid var(--border)",
-        background: selected ? "var(--bg)" : "var(--bg-panel)",
+        border: "none",
+        borderRadius: 0,
+        background: "transparent",
         cursor: "pointer",
         fontSize: "var(--text-sm)",
         color: selected ? "var(--text)" : "var(--text-muted)",
@@ -112,13 +113,12 @@ function PinnedTab({ id, panelId, label, title, icon, selected, badge, badgeColo
           aria-hidden="true"
           style={{
             position: "absolute",
-            left: 0,
-            right: 0,
+            left: 8,
+            right: 8,
             bottom: 0,
             height: 2,
             background: "var(--accent)",
-            borderTopLeftRadius: "var(--radius-control)",
-            borderTopRightRadius: "var(--radius-control)",
+            borderRadius: 2,
           }}
         />
       )}
@@ -255,6 +255,8 @@ export function TabBar({
       className="tabbar-scroll"
       style={{
         display: "flex",
+        gap: 2,
+        padding: "0 6px",
         background: "var(--bg-panel)",
         overflowX: "auto",
         flexShrink: 0,
@@ -374,10 +376,10 @@ export function TabBar({
               alignItems: "center",
               gap: 6,
               height: "var(--tab-height)",
-              paddingLeft: 12,
+              paddingLeft: 10,
               paddingRight: 6,
-              borderRight: "1px solid var(--border)",
-              background: isActive ? "var(--bg)" : "var(--bg-panel)",
+              border: "none",
+              background: "transparent",
               cursor: "pointer",
               fontSize: "var(--text-sm)",
               color: isActive ? "var(--text)" : "var(--text-muted)",
@@ -395,13 +397,12 @@ export function TabBar({
                 aria-hidden="true"
                 style={{
                   position: "absolute",
-                  left: 0,
-                  right: 0,
+                  left: 8,
+                  right: 8,
                   bottom: 0,
                   height: 2,
                   background: "var(--accent)",
-                  borderTopLeftRadius: "var(--radius-control)",
-                  borderTopRightRadius: "var(--radius-control)",
+                  borderRadius: 2,
                 }}
               />
             )}

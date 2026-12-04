@@ -51,10 +51,15 @@ export function MessageCopyActions({ texts, bodyRef }: {
         { label: t("messageView.copyMessage"), text: t("messageView.copy"), copied: plain.copied, onClick: copyPlain, Icon: Copy },
         { label: t("messageView.copyMarkdown"), text: t("messageView.markdown"), copied: markdown.copied, onClick: () => markdown.copy(texts.join("\n\n")), Icon: FileText },
       ].map(({ label, text, copied, onClick, Icon }) => (
-        <Tooltip key={label} content={label}>
-          <button type="button" className="message-copy-action" onClick={onClick} aria-label={label}>
-            {copied ? <Check size={13} aria-hidden="true" /> : <Icon size={13} aria-hidden="true" />}
-            <span aria-live="polite">{copied ? t("messageView.copied") : text}</span>
+        <Tooltip key={label} content={copied ? t("messageView.copied") : label}>
+          <button
+            type="button"
+            className={`message-copy-action msg-action-btn ui-focus-ring${copied ? " is-copied" : ""}`}
+            onClick={onClick}
+            aria-label={label}
+          >
+            {copied ? <Check size={13} strokeWidth={2} aria-hidden="true" /> : <Icon size={13} strokeWidth={1.8} aria-hidden="true" />}
+            <span className="sr-only" aria-live="polite">{copied ? t("messageView.copied") : text}</span>
           </button>
         </Tooltip>
       ))}

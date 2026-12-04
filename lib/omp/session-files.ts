@@ -37,6 +37,7 @@ import type {
   SessionTreeNode,
 } from "../types";
 import { getArchivedSessionsDir, getBlobsDir, getSessionsDir } from "./paths";
+import { comparableProjectPath } from "../comparable-path";
 import { sessionPathKey } from "../paths";
 
 /**
@@ -1494,4 +1495,93 @@ export function listSessionArtifactTranscripts(sessionFile: string, complete = f
     }
   }
   return transcripts;
+}
+
+/**
+ * Rewrite `value` if it equals `oldRoot` or lives inside it, preserving trailing
+ * relative path segments beneath `newRoot`. Returns null when unrelated.
+ */
+export function rewriteSessionCwdPrefix(value: string, oldRoot: string, newRoot: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const compVal = comparableProjectPath(trimmed);
+  const compOld = comparableProjectPath(oldRoot);
+  if (!compOld) return null;
+  if (compVal === compOld) return newRoot;
+  const prefix = compOld === "/" ? "/" : `${compOld}/`;
+  if (!compVal.startsWith(prefix)) return null;
+  const normalizedVal = trimmed.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+  const suffix = normalizedVal.slice(prefix.length).replace(/^\/+/, "");
+  return suffix ? path.join(newRoot, ...suffix.split("/")) : newRoot;
+}
+
+/**
+ * Atomically update `header.cwd` inside every OMP session JSONL whose workspace
+ * lived at or inside `oldRoot`, leaving any 256-byte title slot and all
+ * transcript entries untouched byte-for-byte.
+ */
+export function migrateSessionFilesCwd(oldRoot: string, newRoot: string, sessionsRoot = getSessionsDir()): number {
+  const files = collectSessionFiles(sessionsRoot);
+  let migrated = 0;
+  for (const file of files) {
+    let header: SessionHeader | null;
+    try {
+      header = readSessionHeaderSync(file);
+    } catch {
+      continue;
+    }
+    if (!header?.cwd) continue;
+    const nextCwd = rewriteSessionCwdPrefix(header.cwd, oldRoot, newRoot);
+    if (!nextCwd || nextCwd === header.cwd) continue;
+
+    let raw: string;
+    try {
+      raw = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const nl1 = raw.indexOf("\n");
+    const line1 = nl1 === -1 ? raw : raw.slice(0, nl1);
+    const hasTitleSlot = Boolean(parseTitleSlotLine(line1.trimEnd()));
+    let headerStart = 0;
+    let headerEnd = nl1 === -1 ? raw.length : nl1;
+    if (hasTitleSlot) {
+      if (nl1 === -1) continue;
+      headerStart = nl1 + 1;
+      const nl2 = raw.indexOf("\n", headerStart);
+      headerEnd = nl2 === -1 ? raw.length : nl2;
+    }
+    const eol = headerEnd > headerStart && raw[headerEnd - 1] === "\r" ? "\r" : "";
+    const headerSliceEnd = headerEnd - eol.length;
+    const headerRaw = raw.slice(headerStart, headerSliceEnd);
+    let parsedHeader: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(headerRaw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      parsedHeader = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (parsedHeader.type !== "session") continue;
+    parsedHeader.cwd = nextCwd;
+    const updatedContent = raw.slice(0, headerStart) + JSON.stringify(parsedHeader) + raw.slice(headerSliceEnd);
+
+    const temp = `${file}.tmp-${process.pid}-${Date.now()}-${migrated}`;
+    try {
+      writeFileSync(temp, updatedContent, "utf8");
+      renameSync(temp, file);
+      migrated += 1;
+    } finally {
+      try {
+        if (existsSync(temp)) unlinkSync(temp);
+      } catch {
+        // best-effort temp cleanup
+      }
+    }
+  }
+  if (migrated > 0) {
+    invalidateAllSessionScanCaches();
+    invalidateSessionFileListCache();
+  }
+  return migrated;
 }

@@ -1,7 +1,7 @@
 export const SIDEBAR_RAIL_WIDTH = 56;
-export const SIDEBAR_MIN_WIDTH = 264;
-export const SIDEBAR_MAX_WIDTH = 420;
-export const SIDEBAR_DEFAULT_WIDTH = 280;
+export const SIDEBAR_MIN_WIDTH = 188;
+export const SIDEBAR_MAX_WIDTH = 360;
+export const SIDEBAR_DEFAULT_WIDTH = 216;
 
 export const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1024;
 export const MOBILE_BREAKPOINT = 640;
@@ -36,7 +36,7 @@ export interface ShellColumnsLayout {
   rightDerivedCollapsed: boolean;
 }
 
-/** Clamp a sidebar width into the deterministic [264, 420] range. */
+/** Clamp a sidebar width into the deterministic [188, 360] range. */
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return SIDEBAR_DEFAULT_WIDTH;
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
@@ -89,9 +89,13 @@ export function computeShellColumns(input: ShellLayoutInput): ShellColumnsLayout
   const sidebarCollapsed = belowAutoCollapse
     ? !(sidebarManualOverride && !rightPanelOpen)
     : !sidebarPreferredOpen;
+  const clampedPreferred = clampSidebarWidth(sidebarPreferredWidth);
+  const maxNarrowSidebar = Math.max(SIDEBAR_MIN_WIDTH, Math.round(viewportWidth * 0.28));
   const sidebarTrackWidth = sidebarCollapsed
     ? SIDEBAR_RAIL_WIDTH
-    : clampSidebarWidth(sidebarPreferredWidth);
+    : belowAutoCollapse
+      ? Math.min(clampedPreferred, maxNarrowSidebar)
+      : clampedPreferred;
 
   if (!rightPanelOpen) {
     return {

@@ -1,9 +1,9 @@
 "use client";
 
-import { memo, useCallback, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { AgentMessage, ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
+import { memo, useCallback, useId, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode, type RefObject } from "react";
+import type { AgentMessage, ExitedRpcSession, ManagedProject, SessionInfo } from "@/lib/types";
 import { formatExitedSessionNotice, useI18n } from "@/lib/i18n";
-import { ChevronDown, ChevronRight, Folder, FolderOpen, GitBranch, MoreHorizontal, Pencil, Pin, Plus } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Folder, FolderMinus, FolderOpen, GitBranch, MoreVertical, Pencil, Pin, Plus, Sparkles } from "lucide-react";
 import { ConfirmDialog } from "./ui/field";
 import {
   SessionHoverCard,
@@ -121,15 +121,18 @@ interface ProjectRowProps {
   canCollapseSessions?: boolean;
   nestedProjects?: ReactNode;
   onRemoveProject: (project: ManagedProject) => void;
-  onEditLaunchConfig: (project: ManagedProject) => void;
-  onUpdatePresentation: (project: ManagedProject, updates: { alias?: string | null; sortOrder?: number | null; launchConfig?: ProjectLaunchConfig | null }) => Promise<void>;
-  onDragProjectChange: (project: ManagedProject | null) => void;
-  onDropProject: (project: ManagedProject) => void;
+  onOpenRename: (project: ManagedProject) => void;
+  onToggleAdvisor: (project: ManagedProject) => Promise<void>;
   onMoveProject: (project: ManagedProject, delta: -1 | 1) => void;
   /** A sort is active: show the pin toggle; only pinned rows reorder by hand. */
   pinnable: boolean;
   onTogglePin: (project: ManagedProject) => Promise<void>;
-  isDragTarget: boolean;
+  dragKey: string;
+  dragGroup: string;
+  isDragging: boolean;
+  dropPosition: "before" | "after" | null;
+  onPointerDragStart?: (project: ManagedProject, event: PointerEvent<HTMLDivElement>) => void;
+  suppressClickRef?: RefObject<boolean>;
   removeBusy: boolean;
   onSelectSession: (s: SessionInfo) => void;
   onRenamed?: () => void;
@@ -171,14 +174,17 @@ function ProjectRow({
   canCollapseSessions = false,
   nestedProjects,
   onRemoveProject,
-  onEditLaunchConfig,
-  onUpdatePresentation,
-  onDragProjectChange,
-  onDropProject,
+  onOpenRename,
+  onToggleAdvisor,
   onMoveProject,
   pinnable,
   onTogglePin,
-  isDragTarget,
+  dragKey,
+  dragGroup,
+  isDragging,
+  dropPosition,
+  onPointerDragStart,
+  suppressClickRef,
   removeBusy,
   onSelectSession,
   onRenamed,
@@ -198,29 +204,7 @@ function ProjectRow({
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const actionButtonRef = useRef<HTMLButtonElement>(null);
-  const [aliasEditing, setAliasEditing] = useState(false);
-  const [aliasValue, setAliasValue] = useState("");
-  const aliasInputRef = useRef<HTMLInputElement>(null);
-  const aliasCancelRef = useRef(false);
 
-  const startAliasEdit = useCallback(() => {
-    setAliasValue(project.alias ?? "");
-    setAliasEditing(true);
-    setTimeout(() => aliasInputRef.current?.select(), 0);
-  }, [project.alias]);
-
-  const commitAliasEdit = useCallback(() => {
-    if (aliasCancelRef.current) {
-      aliasCancelRef.current = false;
-      setAliasEditing(false);
-      return;
-    }
-    const alias = aliasValue.trim();
-    setAliasEditing(false);
-    if (alias === (project.alias ?? "")) return;
-    // The sidebar already reports failed presentation writes in a toast.
-    void onUpdatePresentation(project, { alias }).catch(() => {});
-  }, [aliasValue, project, onUpdatePresentation]);
   const label = project.alias ?? project.name ?? projectLabel(project.path);
   const pinned = pinnable && project.pinOrder !== undefined;
   const canReorder = !pinnable || pinned;
@@ -234,160 +218,120 @@ function ProjectRow({
   const projectHeaderRow = (
       <div
         className="sidebar-project-header"
-        draggable={!aliasEditing && canReorder}
-        onDragStart={(event) => { event.dataTransfer.setData("text/plain", project.path); event.dataTransfer.effectAllowed = "move"; onDragProjectChange(project); }}
-        onDragOver={(event) => { if (isDragTarget) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }}
-        onDrop={(event) => { event.preventDefault(); onDropProject(project); }}
-        onDragEnd={() => onDragProjectChange(null)}
+        data-menu-open={actionMenuOpen ? "true" : undefined}
+        data-project-drag-key={dragKey}
+        data-project-group={dragGroup}
+        data-project-reorderable={canReorder ? "true" : "false"}
+        data-dragging={isDragging ? "true" : undefined}
+        data-drop-position={dropPosition ?? undefined}
+        onPointerDown={(event) => {
+          if (canReorder) onPointerDragStart?.(project, event);
+        }}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onKeyDown={(event) => {
           if (event.key === "Escape" && actionMenuOpen) {
             event.stopPropagation();
             setActionMenuOpen(false);
+          } else if (canReorder && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            event.preventDefault();
+            void onMoveProject(project, event.key === "ArrowUp" ? -1 : 1);
           }
         }}
         style={{
           display: "flex",
           alignItems: "center",
           gap: 2,
-          minHeight: 34,
+          minHeight: 30,
           margin: 0,
-          padding: depth > 0 ? `0 6px 0 ${depth * 16}px` : "0 6px 0 0",
-          borderRadius: 8,
-          background: isActive
-            ? (hovered ? "var(--bg-hover)" : "var(--bg-subtle)")
-            : (hovered ? "var(--bg-hover)" : "transparent"),
+          padding: depth > 0 ? `0 4px 0 ${depth * 14}px` : "0 4px 0 0",
+          borderRadius: 7,
+          background: hovered || actionMenuOpen ? "var(--bg-hover)" : "transparent",
           transition: SIDEBAR_BUTTON_TRANSITION,
-          ...(isDragTarget ? { outline: "1px solid var(--accent)", outlineOffset: -1 } : {}),
         }}
       >
         <div style={{ flex: 1, minWidth: 0, alignSelf: "stretch", display: "flex", alignItems: "center", gap: SIDEBAR_STATUS_GAP }}>
-          {aliasEditing ? (
-            <div
-              className="sidebar-project-identity"
-              onClick={(event) => event.stopPropagation()}
+          <button
+            className="sidebar-project-identity"
+            onClick={() => {
+              if (suppressClickRef?.current) return;
+              onToggleExpand(project);
+            }}
+            aria-expanded={isExpanded}
+            aria-current={isActive ? "true" : undefined}
+            title={node?.unavailableReason ? `${projectCopyPath}\n${node.unavailableReason}` : projectCopyPath}
+            aria-describedby={node?.unavailableReason ? reasonId : undefined}
+            style={{
+              flex: 1,
+              width: "100%",
+              minWidth: 0,
+              alignSelf: "stretch",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "0 6px 0 8px",
+              background: "none", border: "none",
+              color: isActive || hovered ? "var(--text)" : "var(--text-muted)",
+              cursor: "pointer",
+              textAlign: "left",
+            }}
+          >
+            <span
+              className="sidebar-project-icon-slot"
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 14, height: 14, flexShrink: 0, color: isActive ? "var(--accent)" : hovered ? "var(--text-muted)" : "var(--text-dim)", transition: "color var(--dur-fast) var(--ease-out-warm)" }}
+              aria-hidden="true"
+            >
+              {isExpanded ? <FolderOpen size={14} strokeWidth={1.8} /> : <Folder size={14} strokeWidth={1.8} />}
+            </span>
+            <span
               style={{
-                flex: 1,
                 minWidth: 0,
-                alignSelf: "stretch",
-                display: "flex",
-                alignItems: "center",
-                gap: 7,
-                padding: "0 4px 0 10px",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                fontFamily: "var(--font-sans)",
+                fontSize: 13,
+                fontWeight: 500,
+                letterSpacing: "-0.01em",
+                lineHeight: 1.25,
               }}
             >
-              <Folder
-                size={15}
-                strokeWidth={1.8}
-                style={{ flexShrink: 0, color: "var(--text-muted)" }}
-                aria-hidden="true"
-              />
-              <input
-                ref={aliasInputRef}
-                autoFocus
-                aria-label={t("projects.aliasPrompt")}
-                value={aliasValue}
-                onChange={(event) => setAliasValue(event.target.value)}
-                onBlur={commitAliasEdit}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    if (isImeConfirmEnter(event)) return;
-                    event.preventDefault();
-                    commitAliasEdit();
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    aliasCancelRef.current = true;
-                    setAliasEditing(false);
-                  }
-                }}
-                style={{ flex: 1, minWidth: 0, height: 22, padding: "2px 6px", border: "1px solid var(--accent)", borderRadius: "var(--radius-control)", outline: "none", background: "var(--bg)", color: "var(--text)", fontSize: 12, fontFamily: "var(--font-mono)", fontWeight: 600 }}
-              />
-            </div>
-          ) : (
-            <button
-              className="sidebar-project-identity"
-              onClick={() => onActivate(project)}
-              aria-current={isActive ? "true" : undefined}
-              title={node?.unavailableReason ? `${projectCopyPath}\n${node.unavailableReason}` : projectCopyPath}
-              aria-describedby={node?.unavailableReason ? reasonId : undefined}
-              style={{
-                flex: "0 1 auto",
-                minWidth: 0,
-                alignSelf: "stretch",
-                display: "flex",
-                alignItems: "center",
-                gap: 7,
-                padding: "0 4px 0 10px",
-                background: "none", border: "none",
-                color: isActive ? "var(--text)" : hovered ? "var(--text)" : "var(--text-muted)",
-                cursor: "pointer",
-                textAlign: "left",
-              }}
-            >
-              <span
-                className="sidebar-project-icon-slot"
-                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 15, height: 15, flexShrink: 0, color: isActive ? "var(--accent)" : hovered ? "var(--text-muted)" : "var(--text-dim)", transition: "color var(--dur-fast) var(--ease-out-warm)" }}
-                aria-hidden="true"
-              >
-                <span className="sidebar-project-folder">
-                  {isExpanded ? <FolderOpen size={15} strokeWidth={1.8} /> : <Folder size={15} strokeWidth={1.8} />}
+              {label}
+            </span>
+            {node && (
+              <>
+                <span className="sr-only">{t("hosts.onNode", { node: node.label })}</span>
+                <span
+                  aria-hidden="true"
+                  title={t("hosts.onNode", { node: node.label })}
+                  style={{ flexShrink: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10.5, color: "var(--text-dim)" }}
+                >
+                  {node.statusText ? `${node.label} · ${node.statusText}` : node.label}
                 </span>
-                <span className="sidebar-project-hover-chevron">
-                  <ChevronRight size={13} strokeWidth={2} style={{ transform: isExpanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }} />
-                </span>
-              </span>
-              <span
-                style={{
-                  minWidth: 0,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 12,
-                  fontWeight: 600,
-                  letterSpacing: "-0.01em",
-                  lineHeight: 1.25,
-                }}
-              >
-                {label}
-              </span>
-              {node && (
-                <>
-                  <span className="sr-only">{t("hosts.onNode", { node: node.label })}</span>
-                  <span
-                    aria-hidden="true"
-                    title={t("hosts.onNode", { node: node.label })}
-                    style={{ flexShrink: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10.5, color: "var(--text-dim)" }}
-                  >
-                    {node.statusText ? `${node.label} · ${node.statusText}` : node.label}
-                  </span>
-                </>
-              )}
-            </button>
-          )}
-            {hasActivity && (
-              <span
-                aria-label={t("projects.activity", { running: activity?.running ?? 0, unread: activity?.unread ?? 0, exited: activity?.exited ?? 0 })}
-                title={t("projects.activity", { running: activity?.running ?? 0, unread: activity?.unread ?? 0, exited: activity?.exited ?? 0 })}
-                className="sidebar-project-activity"
-                data-running={(activity?.running ?? 0) > 0 ? "true" : "false"}
-                role="status"
-                aria-live="polite"
-                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: SIDEBAR_STATUS_SLOT, height: SIDEBAR_STATUS_SLOT, flexShrink: 0, lineHeight: 0 }}
-              >
-                {(activity?.exited ?? 0) > 0 ? (
-                  <ExitedSessionIndicator title={t("projects.exited", { count: activity?.exited ?? 0 })} size={11} />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="sidebar-project-activity-dot"
-                    style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--accent)" }}
-                  />
-                )}
-              </span>
+              </>
             )}
+          </button>
+          {!isExpanded && hasActivity && (
+            <span
+              aria-label={t("projects.activity", { running: activity?.running ?? 0, unread: activity?.unread ?? 0, exited: activity?.exited ?? 0 })}
+              title={t("projects.activity", { running: activity?.running ?? 0, unread: activity?.unread ?? 0, exited: activity?.exited ?? 0 })}
+              className="sidebar-project-activity"
+              data-running={(activity?.running ?? 0) > 0 ? "true" : "false"}
+              role="status"
+              aria-live="polite"
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: SIDEBAR_STATUS_SLOT, height: SIDEBAR_STATUS_SLOT, flexShrink: 0, lineHeight: 0 }}
+            >
+              {(activity?.exited ?? 0) > 0 ? (
+                <ExitedSessionIndicator title={t("projects.exited", { count: activity?.exited ?? 0 })} size={11} />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="sidebar-project-activity-dot"
+                  style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--accent)" }}
+                />
+              )}
+            </span>
+          )}
         </div>
         <div
           className="sidebar-project-actions"
@@ -399,19 +343,6 @@ function ProjectRow({
             alignItems: "center",
           }}
         >
-          {pinnable && (
-            <button
-              type="button"
-              className="sidebar-project-action"
-              onClick={() => void onTogglePin(project)}
-              aria-label={t("projects.pin", { name: label })}
-              title={pinned ? t("projects.unpin", { name: label }) : t("projects.pin", { name: label })}
-              aria-pressed={pinned}
-              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: pinned ? "var(--accent)" : "var(--text-dim)", cursor: "pointer", lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
-            >
-              <Pin size={13} strokeWidth={2} fill={pinned ? "currentColor" : "none"} aria-hidden="true" />
-            </button>
-          )}
           <button
             type="button"
             ref={actionButtonRef}
@@ -422,9 +353,9 @@ function ProjectRow({
             title={t("commandPalette.actions")}
             aria-expanded={actionMenuOpen}
             aria-haspopup="menu"
-            style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: actionMenuOpen ? "var(--bg-selected)" : "transparent", color: "var(--text-dim)", cursor: removeBusy ? "default" : "pointer", opacity: removeBusy ? 0.5 : 1, lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: actionMenuOpen ? "var(--bg-selected)" : "transparent", color: "var(--text-dim)", cursor: removeBusy ? "default" : "pointer", opacity: removeBusy ? 0.5 : 1, lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
           >
-            <MoreHorizontal size={13} strokeWidth={2} aria-hidden="true" />
+            <MoreVertical size={14} strokeWidth={1.9} aria-hidden="true" />
           </button>
           {onNewSessionForProject && (
             <button
@@ -436,9 +367,9 @@ function ProjectRow({
               }}
               aria-label={t("sessionSidebar.newSessionIn", { cwd: projectCopyPath })}
               title={t("sessionSidebar.newSessionIn", { cwd: projectCopyPath })}
-              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text-dim)", cursor: "pointer", lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
+              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text-dim)", cursor: "pointer", lineHeight: 0, transition: SIDEBAR_BUTTON_TRANSITION }}
             >
-              <Plus size={13} strokeWidth={2} aria-hidden="true" />
+              <Plus size={14} strokeWidth={1.9} aria-hidden="true" />
             </button>
           )}
           <SidebarPortalMenu
@@ -446,58 +377,79 @@ function ProjectRow({
             open={actionMenuOpen}
             onClose={() => setActionMenuOpen(false)}
             placement="below"
-            minWidth={136}
+            minWidth={172}
           >
-            <button type="button" role="menuitem" className="sidebar-menu-item" onClick={() => { startAliasEdit(); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}>
-              {project.alias ? t("projects.editAlias") : t("projects.nameAlias")}
-            </button>
-            <button type="button" role="menuitem" className="sidebar-menu-item" onClick={() => { onEditLaunchConfig(project); setActionMenuOpen(false); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}>
-              {project.launchConfig ? t("sessionSidebar.editLaunchConfig") : t("sessionSidebar.configureLaunchConfig")}
-            </button>
-            {canReorder && (
-              <>
-                <button type="button" role="menuitem" className="sidebar-menu-item" onClick={() => { setActionMenuOpen(false); void onMoveProject(project, -1); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}>
-                  {t("projects.moveUp")}
-                </button>
-                <button type="button" role="menuitem" className="sidebar-menu-item" onClick={() => { setActionMenuOpen(false); void onMoveProject(project, 1); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11 }}>
-                  {t("projects.moveDown")}
-                </button>
-              </>
+            {pinnable && (
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-menu-item sidebar-menu-item-row"
+                onClick={() => {
+                  setActionMenuOpen(false);
+                  void onTogglePin(project);
+                }}
+                style={{ width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+              >
+                <Pin size={13} strokeWidth={1.85} fill={pinned ? "currentColor" : "none"} style={{ color: pinned ? "var(--accent)" : undefined }} aria-hidden="true" />
+                <span style={{ flex: 1 }}>{pinned ? t("projects.unpin", { name: label }) : t("projects.pin", { name: label })}</span>
+              </button>
             )}
-            <button type="button" role="menuitem" className="sidebar-menu-item" disabled={removeBusy} onClick={() => { setActionMenuOpen(false); setConfirmRemove(true); }} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--status-error)", cursor: removeBusy ? "default" : "pointer", textAlign: "left", fontSize: 11 }}>
-              {t("projects.remove", { name: label })}
+            <button
+              type="button"
+              role="menuitem"
+              className="sidebar-menu-item sidebar-menu-item-row"
+              onClick={() => {
+                setActionMenuOpen(false);
+                onOpenRename(project);
+              }}
+              style={{ width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+            >
+              <Pencil size={13} strokeWidth={1.85} aria-hidden="true" />
+              <span style={{ flex: 1 }}>{t("projects.rename")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={Boolean(project.launchConfig?.advisor)}
+              className="sidebar-menu-item sidebar-menu-item-row"
+              onClick={() => {
+                setActionMenuOpen(false);
+                void onToggleAdvisor(project);
+              }}
+              style={{ width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 11.5 }}
+            >
+              <Sparkles size={13} strokeWidth={1.85} style={{ color: project.launchConfig?.advisor ? "var(--accent)" : undefined }} aria-hidden="true" />
+              <span style={{ flex: 1 }}>{t("projects.advisorMode")}</span>
+              <span
+                aria-hidden="true"
+                className="sidebar-menu-toggle-pill"
+                data-checked={project.launchConfig?.advisor ? "true" : "false"}
+              >
+                {project.launchConfig?.advisor && <Check size={10} strokeWidth={2.5} />}
+              </span>
+            </button>
+            <div style={{ height: 1, margin: "4px 6px", background: "var(--border)" }} role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              disabled={removeBusy}
+              className="sidebar-menu-item sidebar-menu-item-row"
+              onClick={() => {
+                setActionMenuOpen(false);
+                setConfirmRemove(true);
+              }}
+              style={{ width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: "var(--status-error)", cursor: removeBusy ? "default" : "pointer", opacity: removeBusy ? 0.5 : 1, textAlign: "left", fontSize: 11.5 }}
+            >
+              <FolderMinus size={13} strokeWidth={1.85} aria-hidden="true" />
+              <span style={{ flex: 1 }}>{t("projects.remove", { name: label })}</span>
             </button>
           </SidebarPortalMenu>
         </div>
-        <button
-          className="sidebar-project-toggle"
-          onClick={() => onToggleExpand(project)}
-          aria-label={isExpanded ? t("projects.collapseProject", { name: label }) : t("projects.expandProject", { name: label })}
-          aria-expanded={isExpanded}
-          title={isExpanded ? t("projects.collapseProjectTitle", { path: project.poolId ? label : project.path }) : t("projects.expandProjectTitle", { path: project.poolId ? label : project.path })}
-          onPointerEnter={() => setProjectActionHover(true)}
-          onPointerLeave={() => setProjectActionHover(false)}
-          style={{
-            display: "flex", alignItems: "center", justifyContent: "center",
-            width: 22, height: 26, padding: 0, flexShrink: 0,
-            background: "none", border: "none",
-            color: "var(--text-dim)", cursor: "pointer", lineHeight: 0,
-            borderRadius: "var(--radius-control)",
-            transition: "color var(--dur-fast) var(--ease-out-warm)",
-          }}
-        >
-          <ChevronRight
-            size={13}
-            strokeWidth={1.8}
-            style={{ transform: isExpanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-out-warm)" }}
-            aria-hidden="true"
-          />
-        </button>
       </div>
   );
 
   return (
-    <section className="sidebar-project" data-active={isActive ? "true" : "false"} style={{ marginBottom: 12, opacity: node?.unavailableReason ? 0.55 : 1 }}>
+    <section className="sidebar-project" data-active={isActive ? "true" : "false"} style={{ marginBottom: 4, opacity: node?.unavailableReason ? 0.55 : 1 }}>
       {node?.unavailableReason && <span id={reasonId} className="sr-only">{node.unavailableReason}</span>}
       <ConfirmDialog
         open={confirmRemove}
@@ -517,7 +469,7 @@ function ProjectRow({
       <SessionHoverCard
         anchor={projectHeaderRow}
         openDelayMs={800}
-        disabled={actionMenuOpen || confirmRemove || aliasEditing || projectActionHover || Boolean(node?.unavailableReason)}
+        disabled={actionMenuOpen || confirmRemove || projectActionHover || isDragging || Boolean(node?.unavailableReason)}
         copyText={projectCopyPath}
         copyLabel={t("sessionSidebar.copy")}
         copiedLabel={t("sessionSidebar.copied")}
@@ -550,7 +502,7 @@ function ProjectRow({
             </button>
           )}
           {visibleRoots.length === 0 ? (!nestedProjects && !showBlankSessionRow && (
-            <div style={{ padding: "6px 12px 8px 34px", color: "var(--text-dim)", fontSize: 11 }}>
+            <div style={{ padding: "4px 12px 6px 28px", color: "var(--text-dim)", fontSize: 12 }}>
               {t("projects.emptyProject")}
             </div>
           )) : (
@@ -878,13 +830,11 @@ const SessionItem = memo(function SessionItem({
   const inputRef = useRef<HTMLInputElement>(null);
   const contentButtonRef = useRef<HTMLButtonElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const titleWrapRef = useRef<HTMLDivElement>(null);
-  const titleTextRef = useRef<HTMLSpanElement>(null);
-  const [titleScroll, setTitleScroll] = useState<{ x: string; dur: string } | null>(null);
   const title = session.name || session.firstMessage.slice(0, 50) || session.id.slice(0, 12);
   // A session's composer draft is keyed by its id (ChatWindow's `draftKey`).
   const hasUnsentDraft = useSyncExternalStore(subscribeDrafts, () => hasDraft(session.id), () => false);
-  const relativeTime = formatRelativeTime(session.modified, locale, relativeTimeNow);
+  const activityTimestamp = session.lastMessageAt ?? session.modified;
+  const relativeTime = formatRelativeTime(activityTimestamp, locale, relativeTimeNow);
   const status = resolveSessionStatus({ awaitingInput: isAwaitingInput, isRunning, exited: Boolean(exited), isUnread });
   const statusTitle = status === "warning"
     ? t("sessionSidebar.awaitingInput")
@@ -900,19 +850,8 @@ const SessionItem = memo(function SessionItem({
   if (isRunning) hoverStatuses.push({ state: "ongoing", label: t("sessionSidebar.agentRunningAria") });
   if (exited) hoverStatuses.push({ state: "error", label: exitTitle || t("sessionSidebar.agentExited", { reason: t("sessionSidebar.exitUnknown") }) });
   if (isUnread) hoverStatuses.push({ state: "done", label: t("sessionSidebar.completedUnread") });
-  const updateTitleScroll = useCallback(() => {
-    const wrap = titleWrapRef.current;
-    const text = titleTextRef.current;
-    if (!wrap || !text) { setTitleScroll(null); return; }
-    const overflow = Math.ceil(text.scrollWidth - wrap.clientWidth);
-    if (overflow > 4) {
-      setTitleScroll({ x: `-${overflow}px`, dur: `${Math.max(600, Math.round(overflow * 18))}ms` });
-    } else {
-      setTitleScroll(null);
-    }
-  }, []);
   const rowBackground = isSelected
-    ? "color-mix(in srgb, var(--bg-selected) 70%, transparent)"
+    ? "var(--bg-selected)"
     : hovered ? "var(--bg-hover)" : "transparent";
 
   const startRename = useCallback((event: React.MouseEvent) => {
@@ -1004,7 +943,7 @@ const SessionItem = memo(function SessionItem({
  requestAnimationFrame(() => contentButtonRef.current?.focus());
  }, []);
 
-  const rowPaddingLeft = (flat ? 10 : 12) + depth * 14;
+  const rowPaddingLeft = (flat ? 10 : 28) + depth * 14;
   const rowHalf = (event: React.DragEvent<HTMLDivElement>): "before" | "after" => {
     const rect = event.currentTarget.getBoundingClientRect();
     return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
@@ -1039,14 +978,8 @@ const SessionItem = memo(function SessionItem({
         setActionMenuOpen(true);
       }}
       onClick={confirmDelete || stopArchiveConfirmOpen || renaming ? undefined : onClick}
-      onPointerEnter={(event) => {
-        setHovered(true);
-        if (event.pointerType !== "touch") updateTitleScroll();
-      }}
-      onPointerLeave={() => {
-        setHovered(false);
-        setTitleScroll(null);
-      }}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
       onKeyDown={(event) => {
         if (!renaming && !confirmDelete && !stopArchiveConfirmOpen && !deleting
           && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
@@ -1069,29 +1002,15 @@ const SessionItem = memo(function SessionItem({
         margin: "1px 0",
         padding: `0 8px 0 ${rowPaddingLeft}px`,
         borderRadius: 8,
+        border: isSelected ? "1px solid color-mix(in srgb, var(--border) 90%, transparent)" : "1px solid transparent",
         position: "relative",
         overflow: "hidden",
         background: rowBackground,
         opacity: deleting ? 0.5 : 1,
         cursor: renaming ? "default" : "pointer",
-        transition: "background var(--dur-fast) var(--ease-out-warm), opacity var(--dur-fast) var(--ease-out-warm)",
+        transition: "background var(--dur-fast) var(--ease-out-warm), border-color var(--dur-fast) var(--ease-out-warm), opacity var(--dur-fast) var(--ease-out-warm)",
       }}
     >
-      {isSelected && (
-        <span
-          aria-hidden="true"
-          style={{
-            position: "absolute",
-            left: (flat ? 4 : 6) + depth * 14,
-            top: 4,
-            bottom: 4,
-            width: 2,
-            borderRadius: 1,
-            background: "var(--accent)",
-            pointerEvents: "none",
-          }}
-        />
-      )}
       {onToggleMatches && !renaming && (
         <button
           type="button"
@@ -1109,32 +1028,18 @@ const SessionItem = memo(function SessionItem({
         <input ref={inputRef} autoFocus aria-label={t("sessionSidebar.rename")} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onBlur={commitRename} onKeyDown={(event) => { if (event.key === "Enter" && !isImeConfirmEnter(event)) void commitRename(); if (event.key === "Escape") { event.preventDefault(); renameCancelRef.current = true; setRenaming(false); } }} style={{ flex: 1, height: 25, padding: "3px 7px", border: "1px solid var(--accent)", borderRadius: "var(--radius-control)", outline: "none", background: "var(--bg)", color: "var(--text)", fontSize: 12 }} />
       ) : (
         <>
-          {(!flat || status !== null) && (
-            <span className="session-item-status-slot" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 16, height: 16, flexShrink: 0 }}>
-              {status !== null && (
-                <StateDot
-                  state={status}
-                  size={10}
-                  title={statusTitle}
-                  doneCheckLabel={status === "done" ? t("sessionSidebar.completedUnread") : undefined}
-                />
-              )}
-            </span>
-          )}
           {depth > 0 && <GitBranch size={11} strokeWidth={2} style={{ flexShrink: 0, color: "var(--text-dim)" }} aria-hidden="true" />}
           <button ref={contentButtonRef} type="button" className="session-item-button" aria-current={isSelected ? "true" : undefined} onKeyDown={(event) => { if (event.key === "Delete" && !deleting) { event.preventDefault(); setConfirmDelete(true); } }} style={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0 }}>
-            <div ref={titleWrapRef} className="session-row-title-wrap">
+            <div className="session-row-title-wrap">
               <span
-                ref={titleTextRef}
                 title={title}
-                className={`session-row-title-text${titleScroll ? " is-scrolling" : ""}`}
+                className="session-row-title-text"
                 style={{
                   color: "var(--text)",
                   fontSize: 12.5,
                   fontWeight: isSelected ? 600 : 500,
                   lineHeight: 1.35,
                   letterSpacing: "-0.005em",
-                  ...(titleScroll ? ({ "--title-scroll-x": titleScroll.x, "--title-scroll-dur": titleScroll.dur } as React.CSSProperties) : {}),
                 }}
               >
                 {title}
@@ -1160,9 +1065,18 @@ const SessionItem = memo(function SessionItem({
                   >
                     {t("sessionSidebar.awaitingInputShort")}
                   </span>
+                ) : status !== null ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 14, height: 14, flexShrink: 0 }}>
+                    <StateDot
+                      state={status}
+                      size={9}
+                      title={statusTitle}
+                      doneCheckLabel={status === "done" ? t("sessionSidebar.completedUnread") : undefined}
+                    />
+                  </span>
                 ) : (
                   relativeTime && (
-                    <span className="session-item-time" title={new Date(session.modified).toLocaleString(locale)} style={{ flexShrink: 0, whiteSpace: "nowrap", textAlign: "right", color: isSelected ? "var(--accent)" : "var(--text-dim)", fontSize: 10, fontVariantNumeric: "tabular-nums" }}>
+                    <span className="session-item-time" title={new Date(activityTimestamp).toLocaleString(locale)} style={{ flexShrink: 0, whiteSpace: "nowrap", textAlign: "right", color: isSelected ? "var(--text-muted)" : "var(--text-dim)", fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
                       {relativeTime}
                     </span>
                   )
@@ -1175,7 +1089,7 @@ const SessionItem = memo(function SessionItem({
                 style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 2 }}
               >
                 <button type="button" ref={menuButtonRef} className="session-item-icon-button session-item-menu-button" onClick={(event) => { event.stopPropagation(); setMenuPoint(null); setActionMenuOpen((open) => !open); }} title={t("projects.actions")} aria-label={t("projects.actions")} aria-expanded={actionMenuOpen} style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: 0, lineHeight: 0, border: "none", borderRadius: "var(--radius-control)", background: actionMenuOpen ? "var(--bg-selected)" : "transparent", color: actionMenuOpen ? "var(--text)" : "var(--text-dim)", cursor: "pointer" }}>
-                  <MoreHorizontal size={14} strokeWidth={2} aria-hidden="true" />
+                  <MoreVertical size={14} strokeWidth={1.9} aria-hidden="true" />
                 </button>
                 <SidebarPortalMenu anchor={menuButtonRef} open={actionMenuOpen} onClose={() => setActionMenuOpen(false)} placement="below" point={menuPoint} minWidth={150}>
                   <button type="button" role="menuitem" data-menu-shortcut="a" aria-keyshortcuts="A" className="sidebar-menu-item" onClick={(event) => { event.stopPropagation(); setActionMenuOpen(false); requestArchive(); }} disabled={archiveBlocked} title={archiveTitle} style={{ display: "block", width: "100%", padding: "6px 9px", border: "none", borderRadius: 6, background: "transparent", color: archiveBlocked ? "var(--text-dim)" : "var(--text-muted)", cursor: archiveBlocked ? "not-allowed" : "pointer", textAlign: "left", fontSize: 11, opacity: archiveBlocked ? 0.55 : 1 }}><span>{t("sessionSidebar.archive")}</span><kbd style={{ float: "right", marginLeft: 16, color: "var(--text-dim)", fontFamily: "inherit" }}>A</kbd></button>

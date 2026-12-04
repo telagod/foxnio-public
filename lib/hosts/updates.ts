@@ -125,7 +125,7 @@ function hostArguments(binary: boolean): string[] {
   if (!binary && ["omp-web.js", "omp-web-host.js"].includes(basename(realpathSync(process.argv[1] || "")))) {
     return process.argv[2] === "host" ? process.argv.slice(3) : process.argv.slice(2);
   }
-  throw new Error("Host updates require the standalone ompweb host daemon, not the web server or a development process");
+  throw new Error("Host updates require the standalone FOXNIO host daemon, not the web server or a development process");
 }
 
 /** `execPath` lies physically inside `installDir` (a bundled Bun the swap replaces), as opposed to a system or Homebrew runtime. */

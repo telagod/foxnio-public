@@ -127,7 +127,7 @@ function startGateway(state: AuthGatewayState): Gateway {
 }
 
 /**
- * Run one request (`POST path` with a JSON `body`) through omp's auth gateway.
+ * Run one request (`POST path` with a JSON `body`, or `GET path` when `body` is undefined) through omp's auth gateway.
  * Abort rejects the caller only; the gateway finishes the request and drops the reply.
  */
 export async function authGatewayRequest(path: string, body: unknown, signal: AbortSignal): Promise<AuthGatewayResponse> {
@@ -145,7 +145,8 @@ export async function authGatewayRequest(path: string, body: unknown, signal: Ab
     const id = state.nextId++;
     const { promise, resolve, reject } = Promise.withResolvers<AuthGatewayResponse>();
     gateway.pending.set(id, { resolve, reject });
-    gateway.child.stdin.write(`${JSON.stringify({ id, path, body })}\n`);
+    const frame = body === undefined ? { id, method: "GET", path } : { id, path, body };
+    gateway.child.stdin.write(`${JSON.stringify(frame)}\n`);
     try {
       return await Promise.race([promise, aborted]);
     } finally {
@@ -156,5 +157,59 @@ export async function authGatewayRequest(path: string, body: unknown, signal: Ab
       state.idleTimer = setTimeout(disposeAuthGateway, IDLE_KILL_MS);
       state.idleTimer.unref?.();
     }
+  }
+}
+
+export async function authGatewayGet(path: string, signal: AbortSignal): Promise<AuthGatewayResponse> {
+  return authGatewayRequest(path, undefined, signal);
+}
+
+export interface AuthGatewayJudgeModel {
+  id: string;
+  name: string;
+  provider: string;
+  api: string;
+  kind: "judge";
+  input?: string[];
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+/** Query omp's auth-gateway `/v1/models` for native non-chat `kind: "judge"` System-1 models (e.g. `commandcode/typesafe/jev`). */
+export async function listAuthGatewayJudgeModels(signal?: AbortSignal): Promise<AuthGatewayJudgeModel[]> {
+  try {
+    const effectiveSignal = signal ?? AbortSignal.timeout(15_000);
+    const res = await authGatewayGet("/v1/models", effectiveSignal);
+    if (res.status !== 200 || !res.body || typeof res.body !== "object") return [];
+    const data = (res.body as { data?: unknown }).data;
+    if (!Array.isArray(data)) return [];
+    const out: AuthGatewayJudgeModel[] = [];
+    for (const row of data) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      if (r.kind !== "judge") continue;
+      const rawId = typeof r.id === "string" ? r.id.trim() : "";
+      const provider = typeof r.owned_by === "string" ? r.owned_by.trim() : "";
+      const api = typeof r.api === "string" ? r.api.trim() : "";
+      if (!rawId || !provider || !api) continue;
+      const id = rawId.startsWith(`${provider}/`) ? rawId.slice(provider.length + 1) : rawId;
+      const name = typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : id;
+      const input = Array.isArray(r.input_modalities)
+        ? r.input_modalities.filter((x): x is string => typeof x === "string")
+        : undefined;
+      out.push({
+        id,
+        name,
+        provider,
+        api,
+        kind: "judge",
+        ...(input ? { input } : {}),
+        ...(typeof r.context_length === "number" ? { contextWindow: r.context_length } : {}),
+        ...(typeof r.max_output_tokens === "number" ? { maxTokens: r.max_output_tokens } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
   }
 }

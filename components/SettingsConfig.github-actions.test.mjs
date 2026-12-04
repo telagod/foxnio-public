@@ -8,7 +8,7 @@ const { SettingsConfig } = await import("./SettingsConfig");
 const noop = () => {};
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 const settingsProps = {
-  activeTab: "system",
+  activeTab: "safety",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
   hideToolActivity: false, onHideToolActivityChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,
@@ -54,11 +54,11 @@ test("GitHub Actions permission controls stay disabled until their settings load
   installFetch(t, () => pending.promise.then(() => Response.json({ githubActionsPermissions: { dispatch: "ask", cancel: "ask", rerun: "ask" } })));
   const { container } = render(createElement(SettingsConfig, settingsProps));
   const page = within(container);
-  const selects = [
+  const selects = await waitFor(() => [
     page.getByRole("combobox", { name: "Dispatch workflows" }),
     page.getByRole("combobox", { name: "Cancel workflow runs" }),
     page.getByRole("combobox", { name: "Rerun workflow runs" }),
-  ];
+  ]);
   assert.ok(selects.every((select) => select.disabled));
   pending.resolve();
   await settle();

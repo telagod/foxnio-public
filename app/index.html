@@ -3,17 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <title>omp web</title>
-    <meta name="description" content="Web UI for the oh-my-pi (omp) coding agent" />
+    <title>FOXNIO</title>
+    <meta name="description" content="FOXNIO AI Coding Workspace" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="omp web" />
+    <meta name="apple-mobile-web-app-title" content="FOXNIO" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="format-detection" content="telephone=no" />
     <meta name="google" content="notranslate" />
     <link rel="icon" href="../public/icon.svg" type="image/svg+xml" sizes="any" />
     <link rel="icon" href="../public/favicon.ico" sizes="any" />
-    <meta name="theme-color" content="#000000" />
-    <script>(function(){try{var t;try{t=localStorage.getItem("omp-theme")}catch(e){}var d=matchMedia("(prefers-color-scheme: dark)").matches;var dt={"dark":1,"omp":1,"dracula":1,"harbor":1,"one-dark-pro":1,"rose-pine":1,"catppuccin-mocha":1,"gruvbox-dark":1,"nord":1,"tokyo-night":1};var lt={"light":1,"one-light":1,"catppuccin-latte":1,"rose-pine-dawn":1};var res=t==="system"?(d?"dark":"light"):(!t?"omp":t);if(!dt[res]&&!lt[res]&&res!=="omp")res="omp";var dark=!!dt[res]&&res!=="omp";if(dark)document.documentElement.classList.add("dark");if(res==="omp"){document.documentElement.classList.add("omp")}else{document.documentElement.classList.add("theme-"+res)}document.documentElement.setAttribute("data-theme",res);var m=document.querySelector('meta[name="theme-color"]'),c=getComputedStyle(document.documentElement).getPropertyValue("--bg-panel").trim();if(m&&c)m.setAttribute("content",c);}catch(e){}})();</script>
+    <meta name="theme-color" content="#141416" />
+    <script>(function(){try{var m,s,legacy;try{m=localStorage.getItem("omp-theme-mode");s=localStorage.getItem("omp-theme-scheme");legacy=localStorage.getItem("omp-theme");}catch(e){}var lm={"graphite":["dark","foxnio"],"light":["light","warm"],"rose-pine-dawn":["light","warm"],"dark":["dark","warm"],"gruvbox-dark":["dark","warm"],"rose-pine":["dark","warm"],"harbor":["dark","warm"],"omp":["dark","midnight"],"dracula":["dark","midnight"],"one-light":["light","slate"],"catppuccin-latte":["light","slate"],"tokyo-night":["dark","slate"],"nord":["dark","slate"],"one-dark-pro":["dark","slate"],"catppuccin-mocha":["dark","slate"],"system":["system","foxnio"]};var vm={light:1,dark:1,system:1},vs={foxnio:1,warm:1,midnight:1,slate:1};var mm=!lm[legacy]&&legacy?legacy.match(/^(foxnio|warm|midnight|slate)-(light|dark)$/):null;var mig=legacy?(lm[legacy]||(mm?[mm[2],mm[1]]:null)):null;var mode=vm[m]?m:(mig?mig[0]:"dark");var scheme=vs[s]?s:(mig?mig[1]:"foxnio");var d=matchMedia("(prefers-color-scheme: dark)").matches;var rm=mode==="system"?(d?"dark":"light"):mode;var th=scheme+"-"+rm;var el=document.documentElement;if(rm==="dark")el.classList.add("dark");if(th==="midnight-dark")el.classList.add("omp");el.classList.add("theme-"+th);el.setAttribute("data-theme",th);el.setAttribute("data-color-scheme",scheme);el.setAttribute("data-color-mode",rm);var mt=document.querySelector('meta[name="theme-color"]'),c=getComputedStyle(el).getPropertyValue("--bg-panel").trim();if(mt&&c)mt.setAttribute("content",c);}catch(e){}})();</script>
     <script>(function(){try{var l=localStorage.getItem("omp-lang");if(l!=="en"&&l!=="zh-CN"&&l!=="zh-TW"&&l!=="ja"){var n=(navigator.language||"").toLowerCase();l=n.indexOf("zh")===0?(/^zh-(tw|hk|mo|hant)\b/.test(n)?"zh-TW":"zh-CN"):n.indexOf("ja")===0?"ja":"en"}document.documentElement.lang=l}catch(e){}})();</script>
     <script>(function(){try{var f=localStorage.getItem("omp-font-size");if(f==="sm"||f==="md"||f==="lg"||f==="xl")document.documentElement.setAttribute("data-font-size",f)}catch(e){}})();</script>
     <script>(function(){try{var s=localStorage.getItem("omp-ui-scale");if(s==="compact"||s==="standard"||s==="comfortable"||s==="large")document.documentElement.setAttribute("data-ui-scale",s)}catch(e){}})();</script>
@@ -24,7 +24,7 @@
     <!-- Static copies of components/RouteLoadingFallback.tsx and of LoginForm's first render, painted before the bundle
          runs; createRoot replaces them. RouteLoadingFallback.test.mjs and LoginForm.test.mjs keep them in sync. -->
     <div id="root" style="display: contents">
-      <div class="route-fallback" role="status" aria-busy="true" aria-label="Loading omp web">
+      <div class="route-fallback" role="status" aria-busy="true" aria-label="Loading FOXNIO">
         <aside class="route-fallback-sidebar" aria-hidden="true">
           <div class="skeleton route-fallback-sidebar-title"></div>
           <div class="skeleton route-fallback-sidebar-button"></div>
@@ -60,7 +60,7 @@
               </svg>
             </div>
             <h1 id="login-title" class="display-serif" style="margin:0;font-size:28px;line-height:1.1;color:var(--text)">Welcome back</h1>
-            <p style="margin:10px 0 24px;color:var(--text-muted);font-size:13px;line-height:1.5">Enter the password for this omp web workspace.</p>
+            <p style="margin:10px 0 24px;color:var(--text-muted);font-size:13px;line-height:1.5">Enter the password for this FOXNIO workspace.</p>
             <form style="display:grid;gap:14px">
               <label for="web-password" style="display:grid;gap:6px;color:var(--text-muted);font-size:12px;font-weight:600">Password<input id="web-password" class="ui-focus-ring" type="password" autoComplete="current-password" autofocus="" required="" style="width:100%;min-height:44px;padding:9px 10px;border:1px solid var(--border);border-radius:var(--radius-control);background:var(--bg);color:var(--text);font-size:14px;transition:border-color var(--dur-fast) var(--ease-out-warm), box-shadow var(--dur-fast) var(--ease-out-warm)" value=""/></label>
               <button type="submit" class="ui-focus-ring" style="min-height:44px;border:0;border-radius:var(--radius-control);background:var(--accent-strong);color:var(--on-accent);font-weight:600;cursor:pointer;opacity:1">Unlock workspace</button>

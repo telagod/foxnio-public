@@ -1,6 +1,6 @@
 "use client";
 
-import { Newspaper, Settings2, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { FoxDotVisualState } from "@/lib/fox/types";
 import { LivingFoxDot } from "./LivingFoxDot";
@@ -12,74 +12,54 @@ export interface FoxPrimaryHeaderProps {
   briefingOpen: boolean;
   briefingBadgeCount: number;
   isNewConversation: boolean;
+  workspaceCount?: number;
   onToggleBriefing: () => void;
   onOpenSettings: () => void;
+  onOpenMemory?: () => void;
   onInsertStarter?: (prompt: string) => void;
 }
 
 /**
- * Primary FOX Talk header (Claude Duet Main Thread + Channels):
- * Gives clicking Primary FOX a dedicated conversation workspace with quick briefing
- * toggle, FOX settings shortcut, and starter prompts before the first turn.
+ * Minimalist T3-Code style canvas header for Primary FOX:
+ * Returns null once a thread has messages so the chat occupies 100% of focus;
+ * only shows a quiet borderless welcome + starter chips on an empty canvas.
  */
 export function FoxPrimaryHeader({
   visualState,
   hasError,
   statusLine,
-  briefingOpen,
-  briefingBadgeCount,
   isNewConversation,
-  onToggleBriefing,
-  onOpenSettings,
+  workspaceCount,
   onInsertStarter,
 }: FoxPrimaryHeaderProps) {
   const { t } = useI18n();
+  if (!isNewConversation) {
+    return null;
+  }
+
   const starters = [
     t("fox.primary.starterPrompt1"),
     t("fox.primary.starterPrompt2"),
     t("fox.primary.starterPrompt3"),
   ];
+  const fullStatusLine = workspaceCount !== undefined && workspaceCount > 0
+    ? `${statusLine} · ${t("fox.primary.workspaceScope", { count: workspaceCount })}`
+    : statusLine;
 
   return (
     <div className="fox-primary-header" data-testid="fox-primary-header">
-      <div className="fox-primary-header-top">
-        <div className="fox-primary-identity">
-          <LivingFoxDot state={visualState} size={22} hasError={hasError} />
-          <div className="fox-primary-titles">
-            <div className="fox-primary-title-row">
-              <span className="fox-primary-title">{t("fox.primaryTitle")}</span>
-              <span className="fox-briefing-readonly-pill">{t("fox.primary.badge")}</span>
-            </div>
-            <div className="fox-primary-status">{statusLine}</div>
+      <div className="fox-primary-identity">
+        <LivingFoxDot state={visualState} size={22} hasError={hasError} />
+        <div className="fox-primary-titles">
+          <div className="fox-primary-title-row">
+            <span className="fox-primary-title">{t("fox.primaryTitle")}</span>
+            <span className="fox-companion-badge">{t("fox.primary.badge")}</span>
           </div>
-        </div>
-        <div className="fox-primary-actions">
-          <button
-            type="button"
-            className={`fox-approval-btn ${briefingOpen ? "fox-approval-btn-secondary" : "fox-approval-btn-ghost"} ui-focus-ring`}
-            data-testid="fox-primary-toggle-briefing"
-            aria-pressed={briefingOpen}
-            onClick={onToggleBriefing}
-          >
-            <Newspaper size={12} aria-hidden="true" />
-            <span>{t("fox.primary.toggleBriefing")}</span>
-            {briefingBadgeCount > 0 && (
-              <span className="fox-primary-count">{briefingBadgeCount}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className="fox-approval-btn fox-approval-btn-ghost ui-focus-ring"
-            data-testid="fox-primary-open-settings"
-            onClick={onOpenSettings}
-          >
-            <Settings2 size={12} aria-hidden="true" />
-            <span>{t("fox.primary.openSettings")}</span>
-          </button>
+          <div className="fox-primary-status">{fullStatusLine}</div>
         </div>
       </div>
 
-      {isNewConversation && onInsertStarter && (
+      {onInsertStarter && (
         <div className="fox-starter-strip" data-testid="fox-starter-chips">
           <span className="fox-starter-hint">
             <Sparkles size={11} aria-hidden="true" />

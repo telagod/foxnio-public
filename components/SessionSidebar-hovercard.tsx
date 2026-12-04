@@ -107,6 +107,7 @@ export function StateDot({
 export function SessionHoverCard({
   anchor,
   content,
+  placement = "right",
   openDelayMs = DEFAULT_OPEN_DELAY_MS,
   disabled = false,
   copyText,
@@ -115,6 +116,7 @@ export function SessionHoverCard({
 }: {
   anchor: ReactNode;
   content: ReactNode;
+  placement?: "right" | "bottom";
   openDelayMs?: number;
   disabled?: boolean;
   copyText?: string;
@@ -220,6 +222,18 @@ export function SessionHoverCard({
       const cardWidth = cardRef.current?.offsetWidth ?? 244;
       const vw = window.innerWidth / scale;
       const vh = window.innerHeight / scale;
+      if (placement === "bottom") {
+        let left = r.left / scale;
+        if (left + cardWidth > vw - 8) {
+          left = Math.max(8, vw - cardWidth - 8);
+        }
+        let top = r.bottom / scale + 8;
+        if (top + cardHeight > vh - 8) {
+          top = Math.max(8, r.top / scale - cardHeight - 8);
+        }
+        setPos({ left, top });
+        return;
+      }
       let left = r.right / scale + 8;
       if (left + cardWidth > vw - 8) {
         left = Math.max(8, r.left / scale - cardWidth - 8);
@@ -237,15 +251,19 @@ export function SessionHoverCard({
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
-  }, [open]);
+  }, [open, placement]);
 
   useLayoutEffect(() => {
     if (!open || pos === null || !cardRef.current) return;
     const scale = readUiScale();
+    const vw = window.innerWidth / scale;
     const vh = window.innerHeight / scale;
+    const w = cardRef.current.offsetWidth;
     const h = cardRef.current.offsetHeight;
-    if (pos.top + h > vh - 8) {
-      setPos((prev) => (prev ? { ...prev, top: Math.max(8, vh - h - 8) } : prev));
+    const nextLeft = pos.left + w > vw - 8 ? Math.max(8, vw - w - 8) : pos.left;
+    const nextTop = pos.top + h > vh - 8 ? Math.max(8, vh - h - 8) : pos.top;
+    if (nextLeft !== pos.left || nextTop !== pos.top) {
+      setPos((prev) => (prev ? { ...prev, left: nextLeft, top: nextTop } : prev));
     }
   }, [open, pos]);
 

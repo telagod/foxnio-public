@@ -17,6 +17,8 @@ export function GET(): Response {
     capabilities: {
       /** `GET /api/events?heartbeat=<15..110>` chooses this connection's keep-alive. */
       heartbeatParam: true,
+      /** App Device Bearer tokens (`Authorization: Bearer fox_app_...`) and pairing codes. */
+      appDeviceAuth: true,
     },
   }, { headers: { "Cache-Control": "no-store" } });
 }

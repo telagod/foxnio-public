@@ -90,23 +90,23 @@ test("an offline this-machine row says to start the service, with the server's i
   const send = (hosts) => act(() => workers[0].onmessage({ data: { id, type: "message", data: JSON.stringify({ hosts }) } }));
 
   send([row({})]);
-  const hint = await screen.findByText(/ompweb-host service/);
-  assert.deepEqual([...hint.closest("li").querySelectorAll("code")].map((code) => code.textContent), ["ompweb launchd install", "ompweb host"]);
-  assert.match(hint.closest("li").textContent, /in a terminal or with npx/);
+  const hint = await screen.findByText(/FOXNIO host service/);
+  assert.deepEqual([...hint.closest("li").querySelectorAll("code")].map((code) => code.textContent), ["foxnio launchd install", "foxnio host"]);
+  assert.match(hint.closest("li").textContent, /Running FOXNIO in a terminal or via CLI/);
   // The commands are copyable; the local row still has no Revoke.
   assert.equal(within(hint.closest("li")).queryByRole("button", { name: "Revoke" }), null);
 
   send([row({ serverPlatform: "linux" })]);
-  assert.equal((await screen.findByText(/ompweb-host service/)).closest("li").querySelector("code").textContent, "ompweb systemd install");
+  assert.equal((await screen.findByText(/FOXNIO host service/)).closest("li").querySelector("code").textContent, "foxnio systemd install");
   send([row({ serverPlatform: "win32" })]);
-  assert.equal((await screen.findByText(/ompweb-host service/)).closest("li").querySelector("code").textContent, "ompweb-tray install");
+  assert.equal((await screen.findByText(/FOXNIO host service/)).closest("li").querySelector("code").textContent, "foxnio-tray install");
 
   // Dev mode: offline by design, nothing to install.
   send([row({ daemonManaged: false })]);
-  await waitFor(() => assert.equal(screen.queryByText(/ompweb-host service/), null));
+  await waitFor(() => assert.equal(screen.queryByText(/FOXNIO host service/), null));
 
   send([row({ status: "online", hostVersion: 2, serverVersion: 3 })]);
-  await waitFor(() => assert.equal(screen.queryByText(/ompweb-host service/), null));
+  await waitFor(() => assert.equal(screen.queryByText(/FOXNIO host service/), null));
   // The daemon's protocol on its row, the web app's in the header; a needs-upgrade status already names both.
   assert.match(screen.getByRole("button", { name: "Rename This machine" }).closest("li").textContent, /link protocol v2/);
   screen.getByText("This web app expects link protocol v3.");
@@ -161,10 +161,10 @@ test("local host shows both installed versions and a blocked candidate with its 
   await showHosts([hostRow()]);
   const row = screen.getByRole("button", { name: "Rename This machine" }).closest("li");
   await within(row).findByText(/Update the web server first: protocol 4 is not supported\./);
-  assert.ok(within(row).getByRole("button", { name: "Update ompweb host" }).disabled);
+  assert.ok(within(row).getByRole("button", { name: "Update FOXNIO host" }).disabled);
   // omp is read-only: it updates with ompweb.
   assert.equal(within(row).queryByRole("button", { name: "Update omp runtime" }), null);
-  within(row).getByText("Updated with ompweb");
+  within(row).getByText("Updated with FOXNIO");
   assert.match(row.textContent, /Current: 1\.0\.0/);
   assert.match(row.textContent, /Current: 2\.0\.0/);
   assert.match(row.textContent, /Available: 1\.1\.0/);
@@ -187,13 +187,13 @@ test("remote daemon update requires closing host sessions and targets only that 
   });
   const view = await showHosts([hostRow({ id: "h/remote", label: "Laptop", allowAgentStart: false })]);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Update ompweb host" }));
+  await user.click(await screen.findByRole("button", { name: "Update FOXNIO host" }));
   assert.equal(posts.length, 0);
   assert.match(screen.getByRole("dialog").textContent, /Close all sessions and stop subagents on Laptop first/i);
   assert.match(screen.getByRole("dialog").textContent, /restarts the host daemon/i);
   assert.match(screen.getByRole("dialog").textContent, /sessions will not resume automatically/i);
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update" }));
-  await screen.findByText("Updating ompweb host to 1.1.0…");
+  await screen.findByText("Updating FOXNIO host to 1.1.0…");
   assert.deepEqual(posts, [["/api/hosts/h%2Fremote/updates", { target: "ompweb", version: "1.1.0" }]]);
   assert.equal(screen.queryByText("Update completed."), null);
   operation = { ...operation, state: "succeeded" };
@@ -206,7 +206,7 @@ test("offline and protocol-incompatible hosts render unavailable rows without re
   const calls = [];
   mockHostRequests(t, async (url) => { calls.push(url); return Response.json({}); });
   await showHosts([hostRow({ status: "offline" }), hostRow({ id: "old", label: "Old", status: "needs-upgrade", allowAgentStart: false })]);
-  assert.equal(screen.getAllByText("ompweb host").length, 2);
+  assert.equal(screen.getAllByText("FOXNIO host").length, 2);
   assert.equal(screen.getAllByText("omp runtime").length, 2);
   screen.getByText("Updates unavailable while this host is offline.");
   screen.getByText("This host daemon does not support updates. Upgrade it manually first.");
@@ -258,7 +258,7 @@ for (const [lost, answer] of [
     });
     await showHosts([hostRow()]);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Update ompweb host" }));
+    await user.click(await screen.findByRole("button", { name: "Update FOXNIO host" }));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update" }));
     await screen.findByText(/Install failed; restored previous host/, {}, { timeout: 3500 });
     assert.deepEqual(calls, ["GET", "POST", "GET"]);
@@ -280,8 +280,8 @@ test("an unknown update outcome keeps Update disabled until a status read succee
   });
   await showHosts([hostRow()]);
   const user = userEvent.setup();
-  const updateButton = () => screen.getByRole("button", { name: "Update ompweb host" });
-  assert.equal((await screen.findByRole("button", { name: "Update ompweb host" })).disabled, false);
+  const updateButton = () => screen.getByRole("button", { name: "Update FOXNIO host" });
+  assert.equal((await screen.findByRole("button", { name: "Update FOXNIO host" })).disabled, false);
   await user.click(updateButton());
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update" }));
 
@@ -317,7 +317,7 @@ test("idle host checks stop, and a manual check bypasses cached release data", a
     return Response.json(updateInfo());
   });
   await showHosts([hostRow()]);
-  await screen.findByRole("button", { name: "Update ompweb host" });
+  await screen.findByRole("button", { name: "Update FOXNIO host" });
   await act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
   assert.deepEqual(urls, ["/api/hosts/local/updates"]);
   await userEvent.setup().click(screen.getByRole("button", { name: "Check updates" }));
@@ -334,10 +334,10 @@ test("reconnect polling is bounded and requires a status check before any retry"
     return Response.json(updateInfo({ operation: { id: "running", target: "ompweb", version: "1.1.0", state: "running" } }));
   });
   await showHosts([hostRow()]);
-  await screen.findByText("Updating ompweb host to 1.1.0…");
+  await screen.findByText("Updating FOXNIO host to 1.1.0…");
   offset = 24 * 60 * 60 * 1000;
   await act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
-  assert.ok(screen.getByRole("button", { name: "Update ompweb host" }).disabled);
+  assert.ok(screen.getByRole("button", { name: "Update FOXNIO host" }).disabled);
   assert.equal(calls, 1);
   assert.ok(screen.getByRole("button", { name: "Retry" }));
 });
@@ -370,7 +370,7 @@ test("a registry version that is not newer is not shown as an available candidat
   screen.getByText("Current: 20.1.0-beta.1");
   screen.getByText("Up to date");
   assert.equal(screen.queryByText(/^Available:/), null);
-  assert.equal(screen.queryByRole("button", { name: /^Update (ompweb host|omp runtime)$/ }), null);
+  assert.equal(screen.queryByRole("button", { name: /^Update (FOXNIO host|omp runtime)$/ }), null);
 });
 
 test("resident-session blocking stays readable with a disabled daemon update; the omp row stays read-only", async (t) => {
@@ -379,9 +379,9 @@ test("resident-session blocking stays readable with a disabled daemon update; th
   })));
   await showHosts([hostRow({ id: "laptop", label: "Laptop", allowAgentStart: false })]);
   await screen.findByText(/Close all sessions on Laptop before updating the host daemon/);
-  assert.ok(screen.getByRole("button", { name: "Update ompweb host" }).disabled);
+  assert.ok(screen.getByRole("button", { name: "Update FOXNIO host" }).disabled);
   assert.equal(screen.queryByRole("button", { name: "Update omp runtime" }), null);
-  screen.getByText("Updated with ompweb");
+  screen.getByText("Updated with FOXNIO");
 });
 
 test("sharing credentials is confirmed before it is turned on, and turned off at once", async (t) => {

@@ -1488,3 +1488,52 @@ test("user-bubble overflow toggle appears when a late-loading image pushes past 
   fireEvent.load(img);
   assert.ok(view.getByRole("button", { name: "Show full input" }), "image load must re-measure overflow and reveal the toggle");
 });
+
+test("collapsed thinking shows a live single-line peek only while streaming and text carries streaming-text-block caret class", () => {
+  const streamingMsg = {
+    role: "assistant",
+    provider: "t",
+    model: "m",
+    content: [
+      { type: "thinking", thinking: "Step one\nInspecting index handlers now" },
+    ],
+  };
+  const liveThinking = render(React.createElement(MessageView, {
+    message: streamingMsg,
+    isStreaming: true,
+    expandThinkingByDefault: false,
+  }));
+  assert.equal(
+    liveThinking.container.querySelector(".thinking-live-peek")?.textContent,
+    "Inspecting index handlers now",
+  );
+  assert.equal(
+    liveThinking.container.querySelector('[data-thinking-live="true"]')?.classList.contains("activity-row"),
+    true,
+  );
+
+  const settledThinking = render(React.createElement(MessageView, {
+    message: streamingMsg,
+    isStreaming: false,
+    expandThinkingByDefault: false,
+  }));
+  assert.equal(settledThinking.container.querySelector(".thinking-live-peek"), null);
+
+  const streamingReply = {
+    role: "assistant",
+    provider: "t",
+    model: "m",
+    content: [{ type: "text", text: "Streaming answer body" }],
+  };
+  const liveReply = render(React.createElement(MessageView, { message: streamingReply, isStreaming: true }));
+  assert.ok(liveReply.container.querySelector(".streaming-text-block"));
+  const settledReply = render(React.createElement(MessageView, { message: streamingReply, isStreaming: false }));
+  assert.equal(settledReply.container.querySelector(".streaming-text-block"), null);
+});
+
+test("user messages use refined chat-user-bubble class without legacy 3px left accent border", () => {
+  const view = render(React.createElement(MessageView, { message: { role: "user", content: "Hello FOX" } }));
+  const bubble = view.container.querySelector(".chat-message-card.chat-user-bubble");
+  assert.ok(bubble, "user bubble must have chat-user-bubble class");
+  assert.equal(bubble.style.borderLeft, "");
+});

@@ -53,7 +53,11 @@ test("SettingsTabs compact vertical mode omits descriptions while preserving acc
 test("SettingsConfig modal mode renders DSH nav rail, 3-cube Appearance selector, and single-scroller content", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalTheme = document.documentElement.getAttribute("data-theme");
-  const originalStored = localStorage.getItem("omp-theme");
+  const originalModeAttr = document.documentElement.getAttribute("data-color-mode");
+  const originalSchemeAttr = document.documentElement.getAttribute("data-color-scheme");
+  const originalMode = localStorage.getItem("omp-theme-mode");
+  const originalScheme = localStorage.getItem("omp-theme-scheme");
+  const originalLegacy = localStorage.getItem("omp-theme");
 
   globalThis.fetch = async (url) => {
     const u = String(url);
@@ -66,10 +70,22 @@ test("SettingsConfig modal mode renders DSH nav rail, 3-cube Appearance selector
   t.after(() => {
     cleanup();
     globalThis.fetch = originalFetch;
-    if (originalTheme === null) document.documentElement.removeAttribute("data-theme");
-    else document.documentElement.setAttribute("data-theme", originalTheme);
-    if (originalStored === null) localStorage.removeItem("omp-theme");
-    else localStorage.setItem("omp-theme", originalStored);
+    for (const [attr, val] of [
+      ["data-theme", originalTheme],
+      ["data-color-mode", originalModeAttr],
+      ["data-color-scheme", originalSchemeAttr],
+    ]) {
+      if (val === null) document.documentElement.removeAttribute(attr);
+      else document.documentElement.setAttribute(attr, val);
+    }
+    for (const [key, val] of [
+      ["omp-theme-mode", originalMode],
+      ["omp-theme-scheme", originalScheme],
+      ["omp-theme", originalLegacy],
+    ]) {
+      if (val === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, val);
+    }
   });
 
   const { container } = render(createElement(SettingsConfig, modalSettingsProps));
@@ -87,14 +103,23 @@ test("SettingsConfig modal mode renders DSH nav rail, 3-cube Appearance selector
 
   await act(async () => { fireEvent.click(lightBtn); });
   assert.equal(lightBtn.getAttribute("aria-pressed"), "true");
-  assert.equal(localStorage.getItem("omp-theme"), "light");
+  assert.equal(localStorage.getItem("omp-theme-mode"), "light");
 
   await act(async () => { fireEvent.click(darkBtn); });
   assert.equal(darkBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(localStorage.getItem("omp-theme-mode"), "dark");
 
   await act(async () => { fireEvent.click(systemBtn); });
   assert.equal(systemBtn.getAttribute("aria-pressed"), "true");
-  assert.equal(localStorage.getItem("omp-theme"), "system");
+  assert.equal(localStorage.getItem("omp-theme-mode"), "system");
+
+  const schemeGroup = within(container).getByRole("group", { name: "Color palette / Theme" });
+  const schemeButtons = within(schemeGroup).getAllByRole("button");
+  assert.equal(schemeButtons.length, 4, "renders 4 curated color scheme cards");
+  const warmCard = within(schemeGroup).getByRole("button", { name: /Warm Paper/ });
+  await act(async () => { fireEvent.click(warmCard); });
+  assert.equal(warmCard.getAttribute("aria-pressed"), "true");
+  assert.equal(localStorage.getItem("omp-theme-scheme"), "warm");
 });
 
 test("SettingsTabs horizontal compact mode renders pill tabs without visible descriptions while keeping aria-label and title", () => {

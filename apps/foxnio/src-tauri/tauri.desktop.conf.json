@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/foxnio-server",
+      "binaries/omp-core"
+    ],
+    "resources": {
+      "resources/runtime": "runtime"
+    }
+  }
+}

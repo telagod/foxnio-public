@@ -269,14 +269,13 @@ function SubagentsPanel({ subagents, onSelectSubagent, onOpenSubagentInPanel, de
   return (
     <section
       aria-label={t("chatWindow.subagentsPanel")}
-      className="overflow-hidden border border-border bg-bg-subtle"
-      style={{ borderRadius: "var(--radius-card)" }}
+      className="composer-tray-card overflow-hidden"
     >
       <button
         type="button"
         onClick={() => setCollapsed((value) => { saveCollapsed(SUBAGENTS_COLLAPSED_STORAGE_KEY, !value); return !value; })}
         title={collapsed ? t("chatWindow.expandPanel") : t("chatWindow.collapsePanel")}
-        className={`ui-focus-ring flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-text-muted ${collapsed ? "" : "border-b border-border"}`}
+        className={`ui-focus-ring flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs text-text-muted ${collapsed ? "" : "border-b border-border-subtle"}`}
         style={{ background: "none" }}
       >
         <Network size={14} strokeWidth={1.8} aria-hidden />

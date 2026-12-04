@@ -64,3 +64,13 @@ test("widget renders with a window toggle chip (#285)", () => {
   assert.match(html, /Switch usage window \(currently Auto\)/);
   assert.match(html, />Auto</);
 });
+
+test("settings variant renders expanded usage panel with empty state when no reports", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ProviderUsageBar, { variant: "settings" }),
+  );
+  assert.match(html, /Switch usage window \(currently Auto\)/);
+  assert.match(html, />Auto</);
+  assert.doesNotMatch(html, /aria-expanded=/);
+  assert.match(html, /No provider limits reported|appShell\.providerUsageNoData/);
+});

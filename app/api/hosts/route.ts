@@ -130,7 +130,7 @@ export async function POST(req: Request) {
       {
         host: listHosts().find((h) => h.id === host.id),
         token,
-        command: `ompweb host login --url ${requestOrigin(req)}`,
+        command: `foxnio host login --url ${requestOrigin(req)}`,
       },
       { headers: noStore },
     );

@@ -496,7 +496,17 @@ export interface AttachedImage {
 }
 
 export type SelectedModel = { provider: string; modelId: string };
-export type ModelEntry = { id: string; name: string; provider: string; supportsFastMode?: boolean; supportsSlowMode?: boolean; contextWindow?: number; maxTokens?: number };
+export type ModelEntry = {
+  id: string;
+  name: string;
+  provider: string;
+  supportsFastMode?: boolean;
+  supportsSlowMode?: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: string[];
+  supportsVision?: boolean;
+};
 export type ModelsResponse = {
   models: Record<string, string>;
   modelList?: ModelEntry[];

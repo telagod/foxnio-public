@@ -12,22 +12,26 @@ export function QueuedActionButton({
   title,
   accent = false,
   disabled = false,
+  testId,
   children,
 }: {
   onClick: () => void;
   title: string;
   accent?: boolean;
   disabled?: boolean;
+  testId?: string;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
+      data-testid={testId}
       onClick={onClick}
       title={title}
       disabled={disabled}
       style={{
         flexShrink: 0,
+        whiteSpace: "nowrap",
         padding: "4px 8px", minHeight: 24,
         border: "none",
         borderRadius: 6,

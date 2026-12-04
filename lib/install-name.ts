@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 
-const DEFAULT_NAME = "omp web";
+const DEFAULT_NAME = "FOXNIO";
 // OMP_WEB_NAME values (case-insensitive) that derive the name from the request.
 const FROM_REQUEST = ["url", "host", "domain"];
 

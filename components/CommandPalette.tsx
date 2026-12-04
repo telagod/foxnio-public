@@ -3,10 +3,10 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
-import { Check, MessageSquare, Monitor, Moon, Plus, Sparkles, Sun } from "lucide-react";
+import { Check, MessageSquare, Monitor, Moon, Plus, Sun } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
-import { ALL_THEMES, useTheme } from "@/hooks/useTheme";
+import { COLOR_SCHEMES, useTheme } from "@/hooks/useTheme";
 import { useModalDialog } from "@/hooks/useModalDialog";
 type Props = {
   onSelectSession: (session: SessionInfo) => void;
@@ -28,7 +28,7 @@ function relativeTime(value: string, locale: string): string {
 
 export const CommandPalette = memo(function CommandPalette({ onSelectSession, onNewSession, currentModel, initialOpen = false, openRequest = 0 }: Props) {
   const { t, locale } = useI18n();
-  const { isDark, toggleTheme, setTheme, preference } = useTheme();
+  const { isDark, mode, scheme, setMode, setScheme, toggleMode } = useTheme();
   const [open, setOpen] = useState(initialOpen);
   useEffect(() => {
     if (openRequest > 0) setOpen(true);
@@ -101,64 +101,74 @@ export const CommandPalette = memo(function CommandPalette({ onSelectSession, on
           </Command.Group>
           <Command.Group heading={t("commandPalette.actions")}>
             <Command.Item value={t("commandPalette.newSession")} onSelect={() => choose(onNewSession)} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}><Plus size={15} color="var(--accent)" />{t("commandPalette.newSession")}</Command.Item>
-            <Command.Item value={t("commandPalette.toggleTheme")} onSelect={() => choose(toggleTheme)} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}>{isDark ? <Sun size={15} color="var(--accent)" /> : <Moon size={15} color="var(--accent)" />}{t("commandPalette.toggleTheme")}</Command.Item>
+            <Command.Item value={t("commandPalette.toggleTheme")} onSelect={() => choose(toggleMode)} style={{ display: "flex", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}>{isDark ? <Sun size={15} color="var(--accent)" /> : <Moon size={15} color="var(--accent)" />}{t("commandPalette.toggleTheme")}</Command.Item>
           </Command.Group>
-          <Command.Group heading={t("commandPalette.themes") || "Themes"}>
-            {ALL_THEMES.map((theme) => (
-              <Command.Item
-                key={theme.id}
-                value={`${t("commandPalette.themes") || "Theme"}: ${theme.name}`}
-                onSelect={() => choose(() => setTheme(theme.id))}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "9px 10px",
-                  borderRadius: "var(--radius-control)",
-                  color: "var(--text)",
-                  cursor: "pointer",
-                }}
-              >
-                <span
-                  style={{
-                    width: 13,
-                    height: 13,
-                    borderRadius: "50%",
-                    backgroundColor: theme.bg,
-                    border: theme.id === "omp" ? "1.5px solid #7DD7E8" : "1px solid color-mix(in srgb, var(--border) 80%, transparent)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
-                >
-                  <span style={{ width: 5, height: 5, borderRadius: "50%", backgroundColor: theme.accent }} />
-                </span>
-                <span style={{ flex: 1, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  {theme.name}
-                  {theme.id === "omp" && <Sparkles size={12} color="var(--accent)" />}
-                </span>
-                {preference === theme.id && <Check size={14} color="var(--accent)" />}
-              </Command.Item>
-            ))}
+          <Command.Group heading={t("commandPalette.themes") || "Color palette / Theme"}>
             <Command.Item
-              key="system"
-              value={`${t("commandPalette.themes") || "Theme"}: ${t("appShell.themeSystem") || "System"}`}
-              onSelect={() => choose(() => setTheme("system"))}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "9px 10px",
-                borderRadius: "var(--radius-control)",
-                color: "var(--text)",
-                cursor: "pointer",
-              }}
+              key="mode-light"
+              value={`${t("commandPalette.themes") || "Theme"}: ${t("commandPalette.modeLight") || "Light"}`}
+              onSelect={() => choose(() => setMode("light"))}
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}
+            >
+              <Sun size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>{t("commandPalette.modeLight") || t("settingsConfig.appearanceLight")}</span>
+              {mode === "light" && <Check size={14} color="var(--accent)" />}
+            </Command.Item>
+            <Command.Item
+              key="mode-dark"
+              value={`${t("commandPalette.themes") || "Theme"}: ${t("commandPalette.modeDark") || "Dark"}`}
+              onSelect={() => choose(() => setMode("dark"))}
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}
+            >
+              <Moon size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>{t("commandPalette.modeDark") || t("settingsConfig.appearanceDark")}</span>
+              {mode === "dark" && <Check size={14} color="var(--accent)" />}
+            </Command.Item>
+            <Command.Item
+              key="mode-system"
+              value={`${t("commandPalette.themes") || "Theme"}: ${t("commandPalette.modeSystem") || t("appShell.themeSystem")}`}
+              onSelect={() => choose(() => setMode("system"))}
+              style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: "var(--radius-control)", color: "var(--text)", cursor: "pointer" }}
             >
               <Monitor size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-              <span style={{ flex: 1 }}>{t("appShell.themeSystem") || "System (Auto)"}</span>
-              {preference === "system" && <Check size={14} color="var(--accent)" />}
+              <span style={{ flex: 1 }}>{t("commandPalette.modeSystem") || t("appShell.themeSystem")}</span>
+              {mode === "system" && <Check size={14} color="var(--accent)" />}
             </Command.Item>
+            {COLOR_SCHEMES.map((item) => {
+              const label = t(item.nameKey) || item.fallbackName;
+              const activeVariant = isDark ? item.dark : item.light;
+              return (
+                <Command.Item
+                  key={item.id}
+                  value={`${t("commandPalette.themes") || "Theme"}: ${label} ${item.fallbackName}`}
+                  onSelect={() => choose(() => setScheme(item.id))}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "9px 10px",
+                    borderRadius: "var(--radius-control)",
+                    color: "var(--text)",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 14,
+                      height: 14,
+                      borderRadius: "50%",
+                      background: `linear-gradient(135deg, ${item.light.bg} 50%, ${item.dark.bg} 50%)`,
+                      border: `1.5px solid ${activeVariant.accent}`,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {label}
+                  </span>
+                  {scheme === item.id && <Check size={14} color="var(--accent)" />}
+                </Command.Item>
+              );
+            })}
           </Command.Group>
           <Command.Group heading={t("commandPalette.models")}>
             <Command.Item value={currentModel ?? t("commandPalette.currentModel")} disabled style={{ padding: "9px 10px", color: "var(--text-muted)", fontSize: 13 }}>{t("commandPalette.currentModel")}: {currentModel ?? t("commandPalette.notAvailable")}</Command.Item>

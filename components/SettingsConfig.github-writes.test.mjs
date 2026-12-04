@@ -10,7 +10,7 @@ const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20))
 const LABEL = "Allow agent GitHub writes without asking";
 
 const settingsProps = {
-  activeTab: "system",
+  activeTab: "safety",
   toolCallsDefaultCollapsed: false, onToolCallsDefaultCollapsedChange: noop,
   hideToolActivity: false, onHideToolActivityChange: noop,
   expandThinkingByDefault: false, onExpandThinkingByDefaultChange: noop, onHideThinkingBlockChange: noop,

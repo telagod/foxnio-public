@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
+import { AlertCircle, RefreshCw, Search, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { ThemedSelect } from "@/components/ui/primitives";
+import { formatCurrency, formatTokens } from "@/lib/usage-chart-helpers";
 import type {
   HostUsageSummary,
   UsageBreakdownView,
@@ -12,32 +13,16 @@ import type {
   UsageReport,
   UsageTimeRange,
 } from "@/lib/usage-types";
-
-function formatTokens(count: number): string {
-  if (count == null || isNaN(count) || count === 0) return "0";
-  if (count < 1000) return count.toLocaleString();
-  if (count < 1_000_000) {
-    const k = count / 1000;
-    return k % 1 === 0 ? `${k}K` : `${k.toFixed(1)}K`;
-  }
-  if (count < 1_000_000_000) {
-    const m = count / 1_000_000;
-    return m % 1 === 0 ? `${m}M` : `${m.toFixed(2)}M`;
-  }
-  const b = count / 1_000_000_000;
-  return `${b.toFixed(2)}B`;
-}
-
-function formatCurrency(amount: number): string {
-  if (amount == null || isNaN(amount) || amount === 0) return "$0.00";
-  if (amount < 0.01 && amount > 0) {
-    return `$${amount.toFixed(3)}`;
-  }
-  return `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
+import {
+  SettingsPageHeader,
+  SettingsSegmented,
+  SettingsStatusStrip,
+} from "./settings/SettingsPrimitives";
+import { UsageChart, type UsageChartMode } from "./settings/UsageChart";
 
 /** How long after a report with a host still syncing the next one is fetched. */
 const HOST_SYNC_POLL_MS = 2000;
+const VISIBLE_ROWS_LIMIT = 25;
 
 export function UsageConfig() {
   const { t } = useI18n();
@@ -45,18 +30,22 @@ export function UsageConfig() {
   const [timeRange, setTimeRange] = useState<UsageTimeRange>("30d");
   const [granularity, setGranularity] = useState<UsageGranularity>("daily");
   const [metricView, setMetricView] = useState<UsageMetricView>("cost");
+  const [chartMode, setChartMode] = useState<UsageChartMode>("bars");
   const [breakdownView, setBreakdownView] = useState<UsageBreakdownView>("model");
+  const [highlightedProvider, setHighlightedProvider] = useState<string | null>(null);
+  const [breakdownQuery, setBreakdownQuery] = useState("");
+  const [showAllRows, setShowAllRows] = useState(false);
 
   const [report, setReport] = useState<UsageReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Hover state for interactive chart tooltip
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
-  const chartSvgRef = useRef<SVGSVGElement | null>(null);
   const requestRef = useRef<AbortController | null>(null);
+  // Per-component SWR cache keeps range/granularity switching instant without leaking across mounts.
+  const reportCacheRef = useRef<Map<string, UsageReport>>(new Map());
+  const apiGranularity: "daily" | "monthly" = granularity === "monthly" ? "monthly" : "daily";
+  const cacheKey = `${timeRange}|${apiGranularity}`;
 
   const fetchUsage = useCallback(
     // `poll` refetches behind the page: no spinner, and an earlier failure stays up until an answer arrives.
@@ -66,14 +55,23 @@ export function UsageConfig() {
       requestRef.current = controller;
       const { signal } = controller;
 
-      if (mode === "refresh") setRefreshing(true);
-      else if (mode === "load") setLoading(true);
+      const cached = mode === "load" ? reportCacheRef.current.get(cacheKey) : undefined;
+      if (cached) {
+        setReport(cached);
+        setLoading(false);
+        setError(null);
+      } else if (mode === "refresh") {
+        reportCacheRef.current.delete(cacheKey);
+        setRefreshing(true);
+      } else if (mode === "load") {
+        setLoading(true);
+      }
       if (mode !== "poll") setError(null);
 
       try {
         const params = new URLSearchParams({
           range: timeRange,
-          granularity,
+          granularity: apiGranularity,
         });
         if (mode === "refresh") params.set("refresh", "true");
 
@@ -83,6 +81,7 @@ export function UsageConfig() {
         }
         const data: UsageReport = await res.json();
         if (signal.aborted) return;
+        reportCacheRef.current.set(cacheKey, data);
         setReport(data);
         setError(null);
       } catch (err) {
@@ -97,7 +96,7 @@ export function UsageConfig() {
         }
       }
     },
-    [timeRange, granularity],
+    [timeRange, apiGranularity, cacheKey],
   );
 
   useEffect(() => {
@@ -126,7 +125,6 @@ export function UsageConfig() {
     };
   }, [hostsSyncing, loading, refreshing, fetchUsage]);
 
-  // Date range subtitle calculation
   const dateRangeSubtitle = useMemo(() => {
     if (!report || !report.timeSeries || report.timeSeries.length === 0) {
       return "";
@@ -137,198 +135,108 @@ export function UsageConfig() {
     return first.label === last.label ? first.label : `${first.label} to ${last.label}`;
   }, [report]);
 
-  // SVG Chart Geometry Calculations
-  const chartData = useMemo(() => {
-    if (!report || !report.timeSeries || report.timeSeries.length === 0) {
-      return null;
-    }
-    const points = report.timeSeries;
-    const isCost = metricView === "cost";
-    const values = points.map((p) => (isCost ? p.totalCost : p.totalTokens));
-    const maxValue = Math.max(...values, isCost ? 0.01 : 100);
+  const providers = useMemo(() => report?.providers ?? [], [report]);
+  const providerColorMap = useMemo(
+    () => new Map(providers.map((p) => [p.provider, p.color])),
+    [providers],
+  );
 
-    const width = 540;
-    const height = 170;
-    const padTop = 15;
-    const padBottom = 26;
-    const padLeft = 44;
-    const padRight = 14;
+  const activeHighlightedProvider = useMemo(
+    () => (highlightedProvider && providers.some((p) => p.provider === highlightedProvider) ? highlightedProvider : null),
+    [highlightedProvider, providers],
+  );
 
-    const plotWidth = width - padLeft - padRight;
-    const plotHeight = height - padTop - padBottom;
+  const summary = report?.summary;
+  const hostBreakdown = useMemo(() => report?.hostBreakdown ?? [], [report]);
+  const showHosts = hostBreakdown.length > 1;
+  const view: UsageBreakdownView = breakdownView === "host" && !showHosts ? "model" : breakdownView;
+  const scanInfo = report?.scanInfo;
 
-    const stepX = points.length > 1 ? plotWidth / (points.length - 1) : plotWidth;
+  const modelBreakdown = useMemo(() => report?.modelBreakdown ?? [], [report]);
+  const dayBreakdown = useMemo(() => report?.dayBreakdown ?? [], [report]);
+  const projectBreakdown = useMemo(() => report?.projectBreakdown ?? [], [report]);
 
-    const coords = points.map((p, idx) => {
-      const val = isCost ? p.totalCost : p.totalTokens;
-      const x = padLeft + idx * stepX;
-      const y = padTop + plotHeight - (val / maxValue) * plotHeight;
-      return { x, y, val, point: p, index: idx };
+  const normalizedQuery = breakdownQuery.trim().toLowerCase();
+
+  const filteredModels = useMemo(() => {
+    return modelBreakdown.filter((m) => {
+      if (activeHighlightedProvider && m.provider !== activeHighlightedProvider) return false;
+      if (!normalizedQuery) return true;
+      return `${m.model} ${m.provider}`.toLowerCase().includes(normalizedQuery);
     });
+  }, [modelBreakdown, activeHighlightedProvider, normalizedQuery]);
 
-    // Build SVG path
-    let pathD = "";
-    let areaD = "";
+  const filteredDays = useMemo(() => {
+    if (!normalizedQuery) return dayBreakdown;
+    return dayBreakdown.filter((d) => `${d.label} ${d.date}`.toLowerCase().includes(normalizedQuery));
+  }, [dayBreakdown, normalizedQuery]);
 
-    if (coords.length === 1) {
-      const y = coords[0].y;
-      pathD = `M ${padLeft} ${y} L ${padLeft + plotWidth} ${y}`;
-      areaD = `M ${padLeft} ${y} L ${padLeft + plotWidth} ${y} L ${padLeft + plotWidth} ${padTop + plotHeight} L ${padLeft} ${padTop + plotHeight} Z`;
-    } else if (coords.length > 1) {
-      pathD = `M ${coords[0].x} ${coords[0].y}`;
-      for (let i = 1; i < coords.length; i++) {
-        const prev = coords[i - 1];
-        const cur = coords[i];
-        const cx1 = prev.x + (cur.x - prev.x) / 2;
-        const cy1 = prev.y;
-        const cx2 = prev.x + (cur.x - prev.x) / 2;
-        const cy2 = cur.y;
-        pathD += ` C ${cx1} ${cy1}, ${cx2} ${cy2}, ${cur.x} ${cur.y}`;
-      }
-      const firstCoord = coords[0] || { x: padLeft, y: padTop + plotHeight };
-      const lastCoord = coords[coords.length - 1] || { x: padLeft + plotWidth, y: padTop + plotHeight };
-      areaD = `${pathD} L ${lastCoord.x} ${padTop + plotHeight} L ${firstCoord.x} ${padTop + plotHeight} Z`;
-    }
+  const filteredProjects = useMemo(() => {
+    if (!normalizedQuery) return projectBreakdown;
+    return projectBreakdown.filter((p) =>
+      `${p.projectName} ${p.project} ${p.hostLabel}`.toLowerCase().includes(normalizedQuery),
+    );
+  }, [projectBreakdown, normalizedQuery]);
 
-    // Y ticks
-    const yTicks = [
-      { y: padTop + plotHeight, label: isCost ? "$0.00" : "0" },
-      { y: padTop + plotHeight / 2, label: isCost ? formatCurrency(maxValue / 2) : formatTokens(maxValue / 2) },
-      { y: padTop, label: isCost ? formatCurrency(maxValue) : formatTokens(maxValue) },
-    ];
+  const filteredHosts = useMemo(() => {
+    if (!normalizedQuery) return hostBreakdown;
+    return hostBreakdown.filter((h) => `${h.label} ${h.hostId}`.toLowerCase().includes(normalizedQuery));
+  }, [hostBreakdown, normalizedQuery]);
 
-    // X ticks: pick up to 4 spread dates
-    const xTicksIndices =
-      points.length <= 4
-        ? points.map((_, i) => i)
-        : [
-            0,
-            Math.floor(points.length * 0.33),
-            Math.floor(points.length * 0.66),
-            points.length - 1,
-          ];
+  const activeRowCount =
+    view === "model"
+      ? filteredModels.length
+      : view === "day"
+        ? filteredDays.length
+        : view === "project"
+          ? filteredProjects.length
+          : filteredHosts.length;
 
-    const xTicks = xTicksIndices.map((i) => ({
-      x: coords[i]?.x ?? padLeft,
-      label: points[i]?.label ?? "",
-    }));
+  const totalUnfilteredCount =
+    view === "model"
+      ? modelBreakdown.length
+      : view === "day"
+        ? dayBreakdown.length
+        : view === "project"
+          ? projectBreakdown.length
+          : hostBreakdown.length;
 
-    return {
-      width,
-      height,
-      padLeft,
-      padTop,
-      padBottom,
-      plotWidth,
-      plotHeight,
-      coords,
-      pathD,
-      areaD,
-      yTicks,
-      xTicks,
-      isCost,
-      maxValue,
-    };
-  }, [report, metricView]);
-
-  // Chart pointer move handler
-  const handleChartPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!chartData || !chartSvgRef.current) return;
-    const rect = chartSvgRef.current.getBoundingClientRect();
-    const scaleX = chartData.width / rect.width;
-    const mouseX = (e.clientX - rect.left) * scaleX;
-
-    // Find closest point by X coordinate
-    let closestIdx = 0;
-    let minDiff = Infinity;
-    for (let i = 0; i < chartData.coords.length; i++) {
-      const diff = Math.abs(chartData.coords[i].x - mouseX);
-      if (diff < minDiff) {
-        minDiff = diff;
-        closestIdx = i;
-      }
-    }
-
-    setHoverIndex(closestIdx);
-    setHoverPos({
-      x: chartData.coords[closestIdx].x,
-      y: chartData.coords[closestIdx].y,
-    });
-  };
-
-  const handleChartPointerLeave = () => {
-    setHoverIndex(null);
-    setHoverPos(null);
-  };
+  const displayedModels = showAllRows ? filteredModels : filteredModels.slice(0, VISIBLE_ROWS_LIMIT);
+  const displayedDays = showAllRows ? filteredDays : filteredDays.slice(0, VISIBLE_ROWS_LIMIT);
+  const displayedProjects = showAllRows ? filteredProjects : filteredProjects.slice(0, VISIBLE_ROWS_LIMIT);
+  const displayedHosts = showAllRows ? filteredHosts : filteredHosts.slice(0, VISIBLE_ROWS_LIMIT);
 
   if (loading && !report) {
     return (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          minHeight: 380,
-          gap: 12,
-          color: "var(--text-muted)",
-        }}
-      >
-        <Loader2 size={24} className="animate-spin" style={{ color: "var(--accent)" }} />
-        <span style={{ fontSize: 13 }}>{t("usageConfig.loading")}</span>
+      <div className="usage-root" role="status" aria-live="polite" aria-busy="true">
+        <div className="usage-skeleton-head">
+          <span className="usage-loading-label">{t("usageConfig.loading")}</span>
+        </div>
+        <div className="skeleton usage-skeleton-hero" />
+        <div className="skeleton usage-skeleton-kpis" />
+        <div className="skeleton usage-skeleton-table" />
       </div>
     );
   }
 
   if (error && !report) {
     return (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          minHeight: 380,
-          gap: 12,
-          color: "var(--text-muted)",
-        }}
-      >
-        <AlertCircle size={28} style={{ color: "var(--text-dim)" }} />
+      <div className="usage-state-panel">
+        <AlertCircle size={26} style={{ color: "var(--text-dim)" }} />
         <span style={{ fontSize: 14, fontWeight: 500, color: "var(--text)" }}>{t("usageConfig.error")}</span>
         <span style={{ fontSize: 12, color: "var(--text-dim)" }}>{error}</span>
         <button
           type="button"
-          onClick={() => fetchUsage("refresh")}
-          style={{
-            marginTop: 8,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "6px 14px",
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            color: "var(--text)",
-            fontSize: 12,
-            cursor: "pointer",
-          }}
+          onClick={() => void fetchUsage("refresh")}
+          className="system-action-btn ui-focus-ring"
+          style={{ marginTop: 6 }}
         >
           <RefreshCw size={13} />
-          {t("usageConfig.refresh")}
+          <span>{t("usageConfig.refresh")}</span>
         </button>
       </div>
     );
   }
-
-  const summary = report?.summary;
-  const providers = report?.providers || [];
-  const modelBreakdown = report?.modelBreakdown || [];
-  const dayBreakdown = report?.dayBreakdown || [];
-  const projectBreakdown = report?.projectBreakdown || [];
-  const hostBreakdown = report?.hostBreakdown || [];
-  const showHosts = hostBreakdown.length > 1;
-  const view: UsageBreakdownView = breakdownView === "host" && !showHosts ? "model" : breakdownView;
-  const scanInfo = report?.scanInfo;
 
   const hostSyncLine = (h: HostUsageSummary): string => {
     if (h.state === "syncing") return t("usageConfig.hostSyncing");
@@ -341,99 +249,57 @@ export function UsageConfig() {
     return "";
   };
 
-  // Active hover point data
-  const activeHoverPoint = hoverIndex != null && chartData ? chartData.coords[hoverIndex]?.point : null;
+  const breakdownOptions: Array<{ value: UsageBreakdownView; label: string }> = [
+    { value: "model", label: t("usageConfig.model").toUpperCase() },
+    { value: "day", label: t("usageConfig.day").toUpperCase() },
+    { value: "project", label: t("usageConfig.project").toUpperCase() },
+  ];
+  if (showHosts) {
+    breakdownOptions.push({ value: "host", label: t("usageConfig.host").toUpperCase() });
+  }
+
+  const cacheHitPercent = Math.max(0, Math.min(100, summary?.cachePercentage ?? 0));
+  const savingsMultiplier =
+    summary && summary.totalCost > 0
+      ? ((summary.cacheSavings || 0) / summary.totalCost).toFixed(1)
+      : "0.0";
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: 16,
-        paddingBottom: 24,
-        color: "var(--text)",
-      }}
-    >
+    <div className="usage-root">
       {/* 1. Header Bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 12,
-          paddingBottom: 4,
-          borderBottom: "1px solid var(--border)",
-        }}
-      >
-        <div>
-          <h2
-            style={{
-              fontSize: 20,
-              fontWeight: 600,
-              fontFamily: "var(--font-serif, serif)",
-              margin: 0,
-              color: "var(--text)",
-              letterSpacing: "-0.01em",
-            }}
-          >
-            {t("usageConfig.title")}
-          </h2>
-          {dateRangeSubtitle && (
-            <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>{dateRangeSubtitle}</div>
-          )}
-        </div>
+      <SettingsPageHeader
+        title={t("usageConfig.title")}
+        subtitle={dateRangeSubtitle || undefined}
+        action={(
+          <div className="usage-toolbar">
+            <SettingsSegmented<UsageGranularity>
+              size="sm"
+              aria-label={t("usageConfig.title")}
+              value={granularity}
+              onChange={(next) => {
+                setGranularity(next);
+                if (next === "projects") {
+                  setBreakdownView("project");
+                  setShowAllRows(false);
+                }
+              }}
+              options={[
+                { value: "daily", label: t("usageConfig.granularityDaily") },
+                { value: "monthly", label: t("usageConfig.granularityMonthly") },
+                { value: "projects", label: t("usageConfig.granularityProjects") },
+              ]}
+            />
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          {/* Granularity segmented buttons */}
-          <div
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              background: "var(--bg-subtle)",
-              padding: 2,
-              borderRadius: "var(--radius-control)",
-              border: "1px solid var(--border)",
-            }}
-          >
-            {(["daily", "monthly", "projects"] as UsageGranularity[]).map((g) => {
-              const active = granularity === g;
-              return (
-                <button
-                  key={g}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setGranularity(g)}
-                  style={{
-                    padding: "4px 10px",
-                    fontSize: 12,
-                    fontWeight: active ? 600 : 400,
-                    borderRadius: "calc(var(--radius-control) - 2px)",
-                    border: "none",
-                    background: active ? "var(--bg-selected)" : "transparent",
-                    color: active ? "var(--text)" : "var(--text-muted)",
-                    cursor: "pointer",
-                    transition: "all var(--dur-fast) ease",
-                  }}
-                >
-                  {g === "daily"
-                    ? t("usageConfig.granularityDaily")
-                    : g === "monthly"
-                      ? t("usageConfig.granularityMonthly")
-                      : t("usageConfig.granularityProjects")}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Time Range Selector */}
-          <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
             <ThemedSelect
               value={timeRange}
               aria-label={t("usageConfig.timeRange")}
-              onChange={(nextValue) => setTimeRange(nextValue as UsageTimeRange)}
+              onChange={(nextValue) => {
+                setTimeRange(nextValue as UsageTimeRange);
+                setShowAllRows(false);
+              }}
               style={{
-                padding: "5px 10px",
+                minHeight: 30,
+                padding: "4px 10px",
                 fontSize: 12,
                 borderRadius: "var(--radius-control)",
                 border: "1px solid var(--border)",
@@ -450,102 +316,89 @@ export function UsageConfig() {
                 { value: "all", label: t("usageConfig.rangeAll") },
               ]}
             />
+
+            <button
+              type="button"
+              onClick={() => void fetchUsage("refresh")}
+              disabled={refreshing}
+              title={t("usageConfig.refresh")}
+              aria-label={t("usageConfig.refresh")}
+              className="settings-header-btn usage-refresh-btn ui-focus-ring"
+            >
+              <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
+            </button>
           </div>
+        )}
+      />
 
-          {/* Refresh button */}
-          <button
-            type="button"
-            onClick={() => fetchUsage("refresh")}
-            disabled={refreshing}
-            title={t("usageConfig.refresh")}
-            aria-label={t("usageConfig.refresh")}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 30,
-              height: 30,
-              borderRadius: "var(--radius-control)",
-              border: "1px solid var(--border)",
-              background: "var(--bg-panel)",
-              color: "var(--text-muted)",
-              cursor: refreshing ? "default" : "pointer",
-            }}
-          >
-            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />
-          </button>
-        </div>
-      </div>
-
-      {/* A refresh or background update that failed: what is on screen is the last report that arrived. */}
+      {/* Background polling/refresh failure keeps the last report visible above this alert */}
       {error && (
-        <div role="alert" style={{ fontSize: 12, color: "var(--status-error)" }}>
-          {t("usageConfig.error")}: {error}
+        <div className="usage-error-banner">
+          <SettingsStatusStrip tone="danger" icon={<AlertCircle size={14} strokeWidth={1.85} />}>
+            {`${t("usageConfig.error")}: ${error}`}
+          </SettingsStatusStrip>
         </div>
       )}
 
-      {/* 2. Top Row: Raw Token Cost & Chart */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
-          gap: 14,
-        }}
-      >
-        {/* Left Card: Raw Token Cost */}
-        <div
-          style={{
-            minWidth: 0,
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-card)",
-            padding: "16px 18px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 12,
-          }}
-        >
-          <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.06em", color: "var(--text-dim)", textTransform: "uppercase" }}>
-            {t("usageConfig.rawTokenCost")}
+      {/* 2. Hero Spend + Interactive Time-Series Chart */}
+      <section className="usage-hero-card">
+        <div className="usage-hero-head">
+          <div className="usage-hero-summary">
+            <div className="usage-card-eyebrow">{t("usageConfig.rawTokenCost")}</div>
+            <div className="usage-hero-figure-row">
+              <span className="usage-hero-cost">{formatCurrency(summary?.totalCost ?? 0)}</span>
+              <span className="usage-hero-asterisk">*</span>
+              {(summary?.cacheSavings ?? 0) > 0 && (
+                <span className="usage-savings-pill">
+                  {t("usageConfig.savedBadge", { amount: formatCurrency(summary?.cacheSavings ?? 0) })}
+                </span>
+              )}
+            </div>
+            <div className="usage-card-sub">{t("usageConfig.billedAtFullRate")}</div>
           </div>
 
-          <div>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 3 }}>
-              <span style={{ fontSize: 32, fontWeight: 700, fontFamily: "var(--font-serif, serif)", color: "var(--text)", letterSpacing: "-0.02em" }}>
-                {formatCurrency(summary?.totalCost ?? 0)}
-              </span>
-              <span style={{ fontSize: 14, color: "var(--text-muted)", fontWeight: 500 }}>*</span>
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-              {t("usageConfig.billedAtFullRate")}
-            </div>
+          <div className="usage-chart-controls">
+            <SettingsSegmented<UsageMetricView>
+              size="sm"
+              aria-label={t("usageConfig.monthlyCost")}
+              value={metricView}
+              onChange={setMetricView}
+              options={[
+                { value: "cost", label: t("usageConfig.cost").toUpperCase() },
+                { value: "tokens", label: t("usageConfig.tokens").toUpperCase() },
+              ]}
+            />
+            <SettingsSegmented<UsageChartMode>
+              size="sm"
+              aria-label={t("usageConfig.chartModeAria")}
+              value={chartMode}
+              onChange={setChartMode}
+              options={[
+                { value: "bars", label: t("usageConfig.chartBars") },
+                { value: "trend", label: t("usageConfig.chartTrend") },
+              ]}
+            />
           </div>
+        </div>
 
-          {/* Proportional Stacked Provider Bar */}
-          <div
-            style={{
-              height: 8,
-              width: "100%",
-              borderRadius: 4,
-              overflow: "hidden",
-              display: "flex",
-              background: "var(--bg-subtle)",
-            }}
-          >
+        {/* Provider proportion bar & interactive legend chips */}
+        <div className="usage-provider-strip">
+          <div className="usage-provider-bar">
             {providers.length === 0 ? (
               <div style={{ height: "100%", width: "100%", background: "var(--border)" }} />
             ) : (
               providers.map((p) => {
-                const widthPct = Math.max(p.share, 2);
+                const isDimmed = activeHighlightedProvider !== null && activeHighlightedProvider !== p.provider;
                 return (
                   <div
                     key={p.provider}
                     title={`${p.name}: ${formatCurrency(p.cost)} (${p.share.toFixed(1)}%)`}
                     style={{
                       height: "100%",
-                      width: `${widthPct}%`,
+                      width: `${Math.max(p.share, 1.5)}%`,
                       backgroundColor: p.color,
-                      transition: "width 0.3s ease",
+                      opacity: isDimmed ? 0.25 : 1,
+                      transition: "width 0.25s ease, opacity 0.15s ease",
                     }}
                   />
                 );
@@ -553,751 +406,355 @@ export function UsageConfig() {
             )}
           </div>
 
-          {/* Provider Share Breakdown List */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
-            {providers.length === 0 ? (
-              <div style={{ fontSize: 12, color: "var(--text-dim)", fontStyle: "italic" }}>
-                {t("usageConfig.emptyTitle")}
-              </div>
-            ) : (
-              providers.map((p) => (
-                <div
-                  key={p.provider}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    minWidth: 0,
-                    fontSize: 12,
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 0%" }}>
-                    <div
-                      style={{
-                        width: 9,
-                        height: 9,
-                        borderRadius: "50%",
-                        backgroundColor: p.color,
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span title={p.name} style={{ fontWeight: 500, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                    <span style={{ fontWeight: 600, color: "var(--text)", whiteSpace: "nowrap" }}>{formatCurrency(p.cost)}</span>
-                    <span style={{ fontSize: 11, color: "var(--text-dim)", minWidth: 54, textAlign: "right", whiteSpace: "nowrap" }}>
-                      {p.share.toFixed(1)}% {t("usageConfig.share").toLowerCase()}
-                    </span>
-                    <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 46, textAlign: "right", whiteSpace: "nowrap" }}>
-                      {formatTokens(p.tokens)}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Right Card: Interactive Time-Series Chart */}
-        <div
-          style={{
-            minWidth: 0,
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-card)",
-            padding: "16px 18px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-            position: "relative",
-          }}
-        >
-          {/* Chart Card Header */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>
-                {granularity === "monthly"
-                  ? metricView === "cost"
-                    ? t("usageConfig.monthlyCost")
-                    : t("usageConfig.monthlyTokens")
-                  : metricView === "cost"
-                    ? t("usageConfig.dailyCost")
-                    : t("usageConfig.dailyTokens")}
-              </span>
-
-              {/* Provider color badges */}
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                {providers.slice(0, 3).map((p) => (
-                  <span
+          {providers.length > 0 && (
+            <div className="usage-provider-chips" role="group" aria-label={t("usageConfig.rawTokenCost")}>
+              {providers.map((p) => {
+                const isActive = activeHighlightedProvider === p.provider;
+                const isDimmed = activeHighlightedProvider !== null && !isActive;
+                return (
+                  <button
                     key={p.provider}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      fontSize: 10,
-                      color: "var(--text-muted)",
-                    }}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() =>
+                      setHighlightedProvider((curr) => (curr === p.provider ? null : p.provider))
+                    }
+                    className={`usage-provider-chip ui-focus-ring${isActive ? " is-active" : ""}${isDimmed ? " is-dimmed" : ""}`}
                   >
-                    <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: p.color }} />
-                    {p.name}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Metric toggle pill: COST | TOKENS */}
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                background: "var(--bg-subtle)",
-                padding: 2,
-                borderRadius: "var(--radius-control)",
-                border: "1px solid var(--border)",
-              }}
-            >
-              <button
-                type="button"
-                aria-pressed={metricView === "cost"}
-                onClick={() => setMetricView("cost")}
-                style={{
-                  padding: "3px 8px",
-                  fontSize: 11,
-                  fontWeight: metricView === "cost" ? 600 : 400,
-                  borderRadius: "calc(var(--radius-control) - 2px)",
-                  border: "none",
-                  background: metricView === "cost" ? "var(--bg-selected)" : "transparent",
-                  color: metricView === "cost" ? "var(--text)" : "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-              >
-                {t("usageConfig.cost").toUpperCase()}
-              </button>
-              <button
-                type="button"
-                aria-pressed={metricView === "tokens"}
-                onClick={() => setMetricView("tokens")}
-                style={{
-                  padding: "3px 8px",
-                  fontSize: 11,
-                  fontWeight: metricView === "tokens" ? 600 : 400,
-                  borderRadius: "calc(var(--radius-control) - 2px)",
-                  border: "none",
-                  background: metricView === "tokens" ? "var(--bg-selected)" : "transparent",
-                  color: metricView === "tokens" ? "var(--text)" : "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-              >
-                {t("usageConfig.tokens").toUpperCase()}
-              </button>
-            </div>
-          </div>
-
-          {/* SVG Area Chart */}
-          <div style={{ width: "100%", height: 170, position: "relative" }}>
-            {chartData && (
-              <svg
-                ref={chartSvgRef}
-                viewBox={`0 0 ${chartData.width} ${chartData.height}`}
-                preserveAspectRatio="none"
-                style={{ width: "100%", height: "100%", overflow: "visible", cursor: "crosshair" }}
-                onPointerMove={handleChartPointerMove}
-                onPointerLeave={handleChartPointerLeave}
-              >
-                <defs>
-                  <linearGradient id="usageAreaGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-                    <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
-                  </linearGradient>
-                </defs>
-
-                {/* Y Axis Grid Lines & Labels */}
-                {chartData.yTicks.map((tick, i) => (
-                  <g key={i}>
-                    <line
-                      x1={chartData.padLeft}
-                      y1={tick.y}
-                      x2={chartData.width - 14}
-                      y2={tick.y}
-                      stroke="var(--border)"
-                      strokeDasharray="3 3"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={chartData.padLeft - 6}
-                      y={tick.y + 3}
-                      textAnchor="end"
-                      fill="var(--text-dim)"
-                      fontSize="9"
-                      fontFamily="var(--font-mono, monospace)"
-                    >
-                      {tick.label}
-                    </text>
-                  </g>
-                ))}
-
-                {/* X Axis Labels */}
-                {chartData.xTicks.map((tick, i) => (
-                  <text
-                    key={i}
-                    x={tick.x}
-                    y={chartData.height - 4}
-                    textAnchor="middle"
-                    fill="var(--text-dim)"
-                    fontSize="9"
-                  >
-                    {tick.label}
-                  </text>
-                ))}
-
-                {/* Filled Area */}
-                {chartData.areaD && (
-                  <path d={chartData.areaD} fill="url(#usageAreaGradient)" />
-                )}
-
-                {/* Smooth Curve Line */}
-                {chartData.pathD && (
-                  <path
-                    d={chartData.pathD}
-                    fill="none"
-                    stroke="var(--accent)"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-
-                {/* Interactive Crosshair & Point */}
-                {hoverPos && (
-                  <g pointerEvents="none">
-                    <line
-                      x1={hoverPos.x}
-                      y1={chartData.padTop}
-                      x2={hoverPos.x}
-                      y2={chartData.padTop + chartData.plotHeight}
-                      stroke="var(--text-dim)"
-                      strokeWidth="1"
-                      strokeDasharray="2 2"
-                    />
-                    <circle
-                      cx={hoverPos.x}
-                      cy={hoverPos.y}
-                      r="4"
-                      fill="var(--bg-panel)"
-                      stroke="var(--accent)"
-                      strokeWidth="2.5"
-                    />
-                  </g>
-                )}
-              </svg>
-            )}
-
-            {/* Hover Tooltip Overlay */}
-            {activeHoverPoint && hoverPos && (
-              <div
-                style={{
-                  position: "absolute",
-                  left: `${Math.max(12, Math.min(88, (hoverPos.x / (chartData?.width || 1)) * 100))}%`,
-                  top: Math.max(26, hoverPos.y - 8),
-                  transform: "translate(-50%, -100%)",
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  borderRadius: "var(--radius-control)",
-                  boxShadow: "var(--shadow-card)",
-                  padding: "6px 9px",
-                  pointerEvents: "none",
-                  zIndex: 10,
-                  fontSize: 11,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 3,
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <div style={{ fontWeight: 600, color: "var(--text)", borderBottom: "1px solid var(--border)", paddingBottom: 2 }}>
-                  {activeHoverPoint.label}
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                  <span style={{ color: "var(--text-muted)" }}>
-                    {metricView === "cost" ? t("usageConfig.cost") : t("usageConfig.tokens")}:
-                  </span>
-                  <span style={{ fontWeight: 600, color: "var(--text)" }}>
-                    {metricView === "cost"
-                      ? formatCurrency(activeHoverPoint.totalCost)
-                      : formatTokens(activeHoverPoint.totalTokens)}
-                  </span>
-                </div>
-                {Object.entries(activeHoverPoint.byProvider).map(([p, data]) => (
-                  <div key={p} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 10 }}>
-                    <span style={{ color: "var(--text-dim)" }}>{p}:</span>
-                    <span style={{ color: "var(--text-muted)" }}>
-                      {metricView === "cost" ? formatCurrency(data.cost) : formatTokens(data.tokens)}
+                    <span className="usage-provider-dot" style={{ backgroundColor: p.color }} />
+                    <span className="usage-provider-chip-name">{p.name}</span>
+                    <span className="usage-provider-chip-val">
+                      {metricView === "cost" ? formatCurrency(p.cost) : formatTokens(p.tokens)}
                     </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                    <span className="usage-provider-chip-share">{p.share.toFixed(1)}%</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-      </div>
 
-      {/* 3. Middle Row: 5 Metric Cards Grid */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
-          gap: 10,
-        }}
-      >
-        {/* Metric 1: Processed tokens */}
-        <div
-          style={{
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            padding: "12px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--font-serif, serif)", color: "var(--text)" }}>
-            {formatTokens(summary?.totalTokens ?? 0)}
-          </div>
-          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text)" }}>
-            {t("usageConfig.processedTokens")}
-          </div>
-          <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
+        {/* Crisp 1:1 Responsive Chart */}
+        <UsageChart
+          points={report?.timeSeries ?? []}
+          providers={providers}
+          metricView={metricView}
+          chartMode={chartMode}
+          highlightedProvider={activeHighlightedProvider}
+          costLabel={t("usageConfig.cost")}
+          tokensLabel={t("usageConfig.tokens")}
+          emptyLabel={t("usageConfig.emptyTitle")}
+        />
+      </section>
+
+      {/* 3. Unified 5-Metric Hairline Strip */}
+      <div className="usage-kpi-strip">
+        <div className="usage-kpi-card">
+          <div className="usage-kpi-label">{t("usageConfig.processedTokens")}</div>
+          <div className="usage-kpi-val">{formatTokens(summary?.totalTokens ?? 0)}</div>
+          <div className="usage-kpi-sub">
             {t("usageConfig.perActiveDay", { count: formatTokens(summary?.tokensPerActiveDay ?? 0) })}
           </div>
         </div>
 
-        {/* Metric 2: Cached input */}
-        <div
-          style={{
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            padding: "12px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--font-serif, serif)", color: "var(--text)" }}>
-            {formatTokens(summary?.cacheReadTokens ?? 0)}
+        <div className="usage-kpi-card">
+          <div className="usage-kpi-label">{t("usageConfig.cachedInput")}</div>
+          <div className="usage-kpi-val">{formatTokens(summary?.cacheReadTokens ?? 0)}</div>
+          <div className="usage-kpi-meter" aria-hidden="true">
+            <div className="usage-kpi-meter-fill" style={{ width: `${cacheHitPercent}%` }} />
           </div>
-          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text)" }}>
-            {t("usageConfig.cachedInput")}
-          </div>
-          <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-            {t("usageConfig.ofObservedInput", { percent: (summary?.cachePercentage ?? 0).toFixed(1) })}
+          <div className="usage-kpi-sub">
+            {t("usageConfig.ofObservedInput", { percent: cacheHitPercent.toFixed(1) })}
           </div>
         </div>
 
-        {/* Metric 3: Uncached input */}
-        <div
-          style={{
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            padding: "12px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--font-serif, serif)", color: "var(--text)" }}>
-            {formatTokens(summary?.inputTokens ?? 0)}
-          </div>
-          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text)" }}>
-            {t("usageConfig.uncachedInput")}
-          </div>
-          <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
+        <div className="usage-kpi-card">
+          <div className="usage-kpi-label">{t("usageConfig.uncachedInput")}</div>
+          <div className="usage-kpi-val">{formatTokens(summary?.inputTokens ?? 0)}</div>
+          <div className="usage-kpi-sub">
             {t("usageConfig.cacheWritesCount", { count: formatTokens(summary?.cacheWriteTokens ?? 0) })}
           </div>
         </div>
 
-        {/* Metric 4: Output */}
-        <div
-          style={{
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            padding: "12px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--font-serif, serif)", color: "var(--text)" }}>
-            {formatTokens(summary?.outputTokens ?? 0)}
-          </div>
-          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text)" }}>
-            {t("usageConfig.output")}
-          </div>
-          <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
+        <div className="usage-kpi-card">
+          <div className="usage-kpi-label">{t("usageConfig.output")}</div>
+          <div className="usage-kpi-val">{formatTokens(summary?.outputTokens ?? 0)}</div>
+          <div className="usage-kpi-sub">
             {t("usageConfig.includesReasoning", { count: formatTokens(summary?.reasoningTokens ?? 0) })}
           </div>
         </div>
 
-        {/* Metric 5: Cache savings */}
-        <div
-          style={{
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-control)",
-            padding: "12px 14px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-          }}
-        >
-          <div style={{ fontSize: 18, fontWeight: 700, fontFamily: "var(--font-serif, serif)", color: "var(--accent)" }}>
-            {formatCurrency(summary?.cacheSavings ?? 0)}
+        <div className="usage-kpi-card">
+          <div className="usage-kpi-label">{t("usageConfig.cacheSavings")}</div>
+          <div className="usage-kpi-val is-accent">{formatCurrency(summary?.cacheSavings ?? 0)}</div>
+          <div className="usage-kpi-sub">
+            {t("usageConfig.cacheSavingsSub", { multiplier: savingsMultiplier })}
           </div>
-          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text)" }}>
-            {t("usageConfig.cacheSavings")}
+        </div>
+      </div>
+
+      {/* 4. Full-Width Breakdown Table */}
+      <section className="usage-breakdown-card">
+        <div className="usage-card-head">
+          <div className="usage-breakdown-title-row">
+            <span className="usage-card-title">{t("usageConfig.breakdown")}</span>
+            {view === "model" && activeHighlightedProvider && (
+              <button
+                type="button"
+                onClick={() => setHighlightedProvider(null)}
+                className="usage-filter-reset-btn ui-focus-ring"
+              >
+                <span>{t("usageConfig.clearProviderFilter")}</span>
+                <X size={11} aria-hidden="true" />
+              </button>
+            )}
           </div>
-          <div style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-            {t("usageConfig.cacheSavingsSub", {
-              multiplier: summary && summary.totalCost > 0
-                ? ((summary.cacheSavings || 0) / summary.totalCost).toFixed(1)
-                : "0.0",
+
+          <div className="usage-breakdown-actions">
+            {(totalUnfilteredCount > 6 || breakdownQuery.length > 0) && (
+              <div className="usage-breakdown-search">
+                <Search size={12} aria-hidden="true" className="usage-breakdown-search-icon" />
+                <input
+                  type="text"
+                  value={breakdownQuery}
+                  onChange={(e) => {
+                    setBreakdownQuery(e.target.value);
+                    setShowAllRows(false);
+                  }}
+                  placeholder={t("usageConfig.filterPlaceholder")}
+                  aria-label={t("usageConfig.filterPlaceholder")}
+                  className="usage-breakdown-search-input ui-focus-ring"
+                />
+                {breakdownQuery && (
+                  <button
+                    type="button"
+                    aria-label={t("usageConfig.clearProviderFilter")}
+                    onClick={() => setBreakdownQuery("")}
+                    className="usage-breakdown-search-clear ui-focus-ring"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )}
+
+            <SettingsSegmented<UsageBreakdownView>
+              size="sm"
+              aria-label={t("usageConfig.breakdown")}
+              value={view}
+              onChange={(next) => {
+                setBreakdownView(next);
+                setShowAllRows(false);
+              }}
+              options={breakdownOptions}
+            />
+          </div>
+        </div>
+
+        <div className="usage-table-wrap">
+          <table className="usage-table">
+            <colgroup>
+              <col style={{ width: "44%" }} />
+              <col style={{ width: "18%" }} />
+              <col style={{ width: "18%" }} />
+              <col style={{ width: "20%" }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>
+                  {view === "model"
+                    ? t("usageConfig.model")
+                    : view === "day"
+                      ? t("usageConfig.day")
+                      : view === "host"
+                        ? t("usageConfig.host")
+                        : t("usageConfig.project")}
+                </th>
+                <th className="is-num">{t("usageConfig.cost")}</th>
+                <th className="is-num">{t("usageConfig.share")}</th>
+                <th className="is-num">{t("usageConfig.tokens")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {view === "model" &&
+                (displayedModels.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="usage-table-empty">
+                      {t("usageConfig.emptyTitle")}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedModels.map((m) => (
+                    <tr key={`${m.provider}/${m.model}`}>
+                      <td className="usage-table-primary">
+                        <div className="usage-table-model-cell">
+                          <span
+                            className="usage-table-dot"
+                            style={{ backgroundColor: providerColorMap.get(m.provider) ?? "var(--accent)" }}
+                          />
+                          <span title={m.model} className="usage-table-ellipsis">
+                            {m.model}
+                          </span>
+                          <span className="usage-provider-tag">{m.provider}</span>
+                        </div>
+                      </td>
+                      <td className="is-num is-cost">{formatCurrency(m.cost)}</td>
+                      <td className="is-num">
+                        <div className="usage-share-cell">
+                          <span className="usage-share-bar" aria-hidden="true">
+                            <span
+                              className="usage-share-bar-fill"
+                              style={{
+                                width: `${Math.min(100, Math.max(0, m.share))}%`,
+                                backgroundColor: providerColorMap.get(m.provider) ?? "var(--accent)",
+                              }}
+                            />
+                          </span>
+                          <span>{m.share.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td className="is-num">{formatTokens(m.tokens)}</td>
+                    </tr>
+                  ))
+                ))}
+
+              {view === "day" &&
+                (displayedDays.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="usage-table-empty">
+                      {t("usageConfig.emptyTitle")}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedDays.map((d) => (
+                    <tr key={d.date}>
+                      <td className="usage-table-primary usage-table-ellipsis">{d.label}</td>
+                      <td className="is-num is-cost">{formatCurrency(d.cost)}</td>
+                      <td className="is-num">
+                        <div className="usage-share-cell">
+                          <span className="usage-share-bar" aria-hidden="true">
+                            <span
+                              className="usage-share-bar-fill"
+                              style={{ width: `${Math.min(100, Math.max(0, d.share))}%` }}
+                            />
+                          </span>
+                          <span>{d.share.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td className="is-num">{formatTokens(d.tokens)}</td>
+                    </tr>
+                  ))
+                ))}
+
+              {view === "project" &&
+                (displayedProjects.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="usage-table-empty">
+                      {t("usageConfig.emptyTitle")}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedProjects.map((p) => (
+                    <tr key={`${p.hostId}:${p.project}`}>
+                      <td className="usage-table-primary">
+                        <span title={p.project} className="usage-table-ellipsis" style={{ display: "block" }}>
+                          {p.projectName}
+                          {p.hostId && p.hostId !== "local" ? ` · ${p.hostLabel}` : ""}
+                        </span>
+                      </td>
+                      <td className="is-num is-cost">{formatCurrency(p.cost)}</td>
+                      <td className="is-num">
+                        <div className="usage-share-cell">
+                          <span className="usage-share-bar" aria-hidden="true">
+                            <span
+                              className="usage-share-bar-fill"
+                              style={{ width: `${Math.min(100, Math.max(0, p.share))}%` }}
+                            />
+                          </span>
+                          <span>{p.share.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td className="is-num">{formatTokens(p.tokens)}</td>
+                    </tr>
+                  ))
+                ))}
+
+              {view === "host" &&
+                displayedHosts.map((h) => {
+                  const syncLine = hostSyncLine(h);
+                  return (
+                    <tr key={h.hostId}>
+                      <td className="usage-table-primary">
+                        <div className="usage-table-ellipsis">{h.label || t("hostsConfig.thisMachine")}</div>
+                        {syncLine && <div className="usage-table-sub">{syncLine}</div>}
+                      </td>
+                      <td className="is-num is-cost">{formatCurrency(h.cost)}</td>
+                      <td className="is-num">
+                        <div className="usage-share-cell">
+                          <span className="usage-share-bar" aria-hidden="true">
+                            <span
+                              className="usage-share-bar-fill"
+                              style={{ width: `${Math.min(100, Math.max(0, h.share))}%` }}
+                            />
+                          </span>
+                          <span>{h.share.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td className="is-num">{formatTokens(h.tokens)}</td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+
+        {activeRowCount > VISIBLE_ROWS_LIMIT && (
+          <div className="usage-table-footer">
+            <button
+              type="button"
+              onClick={() => setShowAllRows((prev) => !prev)}
+              className="usage-table-more-btn ui-focus-ring"
+            >
+              {showAllRows
+                ? t("usageConfig.showFewerRows", { count: VISIBLE_ROWS_LIMIT })
+                : t("usageConfig.showAllRows", { count: activeRowCount })}
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* 5. Compact Cost Quality & Scan Metadata Strip */}
+      <footer className="usage-meta-strip">
+        <div className="usage-quality-inline">
+          <span className="usage-quality-title">{t("usageConfig.costQuality")}</span>
+          <span className="usage-quality-item">
+            <span className="usage-quality-dot is-reported" />
+            <span>{t("usageConfig.providerReported")}</span>
+            <strong>{(summary?.costQuality.providerReported ?? 0).toFixed(1)}%</strong>
+          </span>
+          <span className="usage-quality-item">
+            <span className="usage-quality-dot is-priced" />
+            <span>{t("usageConfig.modelPriced")}</span>
+            <strong>{(summary?.costQuality.modelPriced ?? 0).toFixed(1)}%</strong>
+          </span>
+          <span className="usage-quality-item">
+            <span className="usage-quality-dot is-unpriced" />
+            <span>{t("usageConfig.unpriced")}</span>
+            <strong>{(summary?.costQuality.unpriced ?? 0).toFixed(1)}%</strong>
+          </span>
+        </div>
+
+        {scanInfo && (
+          <div className="usage-scan-footer">
+            {t("usageConfig.scanStatus", {
+              transcripts: scanInfo.transcriptsScanned.toLocaleString(),
+              outside: scanInfo.transcriptsOutsideWindow.toLocaleString(),
+              records: scanInfo.usageRecordsCount.toLocaleString(),
+              duration: scanInfo.durationSeconds.toFixed(2),
             })}
           </div>
-        </div>
-      </div>
-
-      {/* 4. Bottom Row: Breakdown Table & Cost Quality */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
-          gap: 14,
-        }}
-      >
-        {/* Left Card: Breakdown Table */}
-        <div
-          style={{
-            minWidth: 0,
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-card)",
-            padding: "14px 16px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
-          }}
-        >
-          {/* Breakdown Header & Toggle */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>
-              {t("usageConfig.breakdown")}
-            </span>
-
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                background: "var(--bg-subtle)",
-                padding: 2,
-                borderRadius: "var(--radius-control)",
-                border: "1px solid var(--border)",
-              }}
-            >
-              <button
-                type="button"
-                aria-pressed={breakdownView === "model"}
-                onClick={() => setBreakdownView("model")}
-                style={{
-                  padding: "3px 8px",
-                  fontSize: 11,
-                  fontWeight: breakdownView === "model" ? 600 : 400,
-                  borderRadius: "calc(var(--radius-control) - 2px)",
-                  border: "none",
-                  background: breakdownView === "model" ? "var(--bg-selected)" : "transparent",
-                  color: breakdownView === "model" ? "var(--text)" : "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-              >
-                {t("usageConfig.model").toUpperCase()}
-              </button>
-              <button
-                type="button"
-                aria-pressed={breakdownView === "day"}
-                onClick={() => setBreakdownView("day")}
-                style={{
-                  padding: "3px 8px",
-                  fontSize: 11,
-                  fontWeight: breakdownView === "day" ? 600 : 400,
-                  borderRadius: "calc(var(--radius-control) - 2px)",
-                  border: "none",
-                  background: breakdownView === "day" ? "var(--bg-selected)" : "transparent",
-                  color: breakdownView === "day" ? "var(--text)" : "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-              >
-                {t("usageConfig.day").toUpperCase()}
-              </button>
-              <button
-                type="button"
-                aria-pressed={breakdownView === "project"}
-                onClick={() => setBreakdownView("project")}
-                style={{
-                  padding: "3px 8px",
-                  fontSize: 11,
-                  fontWeight: breakdownView === "project" ? 600 : 400,
-                  borderRadius: "calc(var(--radius-control) - 2px)",
-                  border: "none",
-                  background: breakdownView === "project" ? "var(--bg-selected)" : "transparent",
-                  color: breakdownView === "project" ? "var(--text)" : "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-              >
-                {t("usageConfig.project").toUpperCase()}
-              </button>
-              {showHosts && (
-                <button
-                  type="button"
-                  aria-pressed={view === "host"}
-                  onClick={() => setBreakdownView("host")}
-                  style={{
-                    padding: "3px 8px",
-                    fontSize: 11,
-                    fontWeight: view === "host" ? 600 : 400,
-                    borderRadius: "calc(var(--radius-control) - 2px)",
-                    border: "none",
-                    background: view === "host" ? "var(--bg-selected)" : "transparent",
-                    color: view === "host" ? "var(--text)" : "var(--text-muted)",
-                    cursor: "pointer",
-                  }}
-                >
-                  {t("usageConfig.host").toUpperCase()}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Table Container */}
-          <div style={{ maxHeight: 220, overflowY: "auto", overflowX: "auto" }}>
-            <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
-              <colgroup>
-                <col style={{ width: "38%" }} />
-                <col style={{ width: "24%" }} />
-                <col style={{ width: "16%" }} />
-                <col style={{ width: "22%" }} />
-              </colgroup>
-              <thead>
-                <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--text-dim)", textAlign: "left" }}>
-                  <th style={{ padding: "6px 4px", fontWeight: 500 }}>
-                    {view === "model"
-                      ? t("usageConfig.model")
-                      : view === "day"
-                        ? t("usageConfig.day")
-                        : view === "host"
-                          ? t("usageConfig.host")
-                          : t("usageConfig.project")}
-                  </th>
-                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>{t("usageConfig.cost")}</th>
-                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>{t("usageConfig.share")}</th>
-                  <th style={{ padding: "6px 4px", fontWeight: 500, textAlign: "right", whiteSpace: "nowrap" }}>{t("usageConfig.tokens")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {view === "model" &&
-                  (modelBreakdown.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} style={{ padding: "16px 4px", textAlign: "center", color: "var(--text-dim)" }}>
-                        {t("usageConfig.emptyTitle")}
-                      </td>
-                    </tr>
-                  ) : (
-                    modelBreakdown.map((m) => (
-                      <tr key={`${m.provider}/${m.model}`} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, minWidth: 0 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                            <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "var(--accent)", flexShrink: 0 }} />
-                            <span title={m.model} style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {m.model}
-                            </span>
-                          </div>
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
-                          {formatCurrency(m.cost)}
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {m.share.toFixed(1)}%
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {formatTokens(m.tokens)}
-                        </td>
-                      </tr>
-                    ))
-                  ))}
-
-                {view === "day" &&
-                  (dayBreakdown.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} style={{ padding: "16px 4px", textAlign: "center", color: "var(--text-dim)" }}>
-                        {t("usageConfig.emptyTitle")}
-                      </td>
-                    </tr>
-                  ) : (
-                    dayBreakdown.map((d) => (
-                      <tr key={d.date} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {d.label}
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
-                          {formatCurrency(d.cost)}
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {d.share.toFixed(1)}%
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {formatTokens(d.tokens)}
-                        </td>
-                      </tr>
-                    ))
-                  ))}
-
-                {view === "project" &&
-                  (projectBreakdown.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} style={{ padding: "16px 4px", textAlign: "center", color: "var(--text-dim)" }}>
-                        {t("usageConfig.emptyTitle")}
-                      </td>
-                    </tr>
-                  ) : (
-                    projectBreakdown.map((p) => (
-                      <tr key={`${p.hostId}:${p.project}`} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, minWidth: 0 }}>
-                          <span
-                            title={p.project}
-                            style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                          >
-                            {p.projectName}
-                            {p.hostId && p.hostId !== "local" ? ` · ${p.hostLabel}` : ""}
-                          </span>
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
-                          {formatCurrency(p.cost)}
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {p.share.toFixed(1)}%
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {formatTokens(p.tokens)}
-                        </td>
-                      </tr>
-                    ))
-                  ))}
-
-                {view === "host" &&
-                  hostBreakdown.map((h) => {
-                    const syncLine = hostSyncLine(h);
-                    return (
-                      <tr key={h.hostId} style={{ borderBottom: "1px solid var(--bg-subtle)" }}>
-                        <td style={{ padding: "6px 4px", color: "var(--text)", fontWeight: 500, minWidth: 0 }}>
-                          <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.label || t("hostsConfig.thisMachine")}</div>
-                          {syncLine && (
-                            <div style={{ fontSize: 10, fontWeight: 400, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{syncLine}</div>
-                          )}
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text)", fontWeight: 600, whiteSpace: "nowrap" }}>
-                          {formatCurrency(h.cost)}
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {h.share.toFixed(1)}%
-                        </td>
-                        <td style={{ padding: "6px 4px", textAlign: "right", color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                          {formatTokens(h.tokens)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Right Card: Cost Quality */}
-        <div
-          style={{
-            minWidth: 0,
-            background: "var(--bg-panel)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-card)",
-            padding: "14px 16px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 12,
-          }}
-        >
-          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text)" }}>
-            {t("usageConfig.costQuality")}
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {/* Row 1: Provider reported */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)" }}>{t("usageConfig.providerReported")}</span>
-              <span style={{ fontWeight: 600, color: "var(--text)" }}>
-                {(summary?.costQuality.providerReported ?? 0).toFixed(1)}%
-              </span>
-            </div>
-
-            {/* Row 2: Model priced */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)" }}>{t("usageConfig.modelPriced")}</span>
-              <span style={{ fontWeight: 600, color: "var(--text)" }}>
-                {(summary?.costQuality.modelPriced ?? 0).toFixed(1)}%
-              </span>
-            </div>
-
-            {/* Row 3: Unpriced */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)" }}>{t("usageConfig.unpriced")}</span>
-              <span style={{ fontWeight: 600, color: "var(--text)" }}>
-                {(summary?.costQuality.unpriced ?? 0).toFixed(1)}%
-              </span>
-            </div>
-
-            {/* Divider */}
-            <div style={{ height: 1, background: "var(--border)", margin: "2px 0" }} />
-
-            {/* Row 4: Cache savings */}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-              <span style={{ color: "var(--text-muted)" }}>{t("usageConfig.cacheSavings")}</span>
-              <span style={{ fontWeight: 600, color: "var(--accent)" }}>
-                {formatCurrency(summary?.cacheSavings ?? 0)}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Footer: Transcript Scan Status */}
-      {scanInfo && (
-        <div
-          style={{
-            fontSize: 11,
-            color: "var(--text-dim)",
-            textAlign: "center",
-            marginTop: 4,
-          }}
-        >
-          {t("usageConfig.scanStatus", {
-            transcripts: scanInfo.transcriptsScanned,
-            outside: scanInfo.transcriptsOutsideWindow,
-            records: scanInfo.usageRecordsCount,
-            duration: scanInfo.durationSeconds.toFixed(1),
-          })}
-        </div>
-      )}
+        )}
+      </footer>
     </div>
   );
 }

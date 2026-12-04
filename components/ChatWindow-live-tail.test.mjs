@@ -46,3 +46,45 @@ test("a finished reply held until its saved row appears renders as finished", ()
   assert.doesNotMatch(container.textContent, /t\/s/);
   assert.ok(container.querySelector(".message-assistant-footer"), "copy actions are available once the reply finished");
 });
+
+test("waiting-first-token stage renders while running before streaming starts and pending tool rows use activity-spine styling", () => {
+  const waiting = render(React.createElement(ChatLiveTail, {
+    streamingMessage: null,
+    isStreaming: false,
+    agentRunning: true,
+    liveStatusText: "Preparing model response…",
+    pendingToolHeaders: [],
+    deferredBash: [],
+    pendingBash: null,
+    toolResults: new Map(),
+    modelNames: {},
+    cwd: undefined,
+    sessionId: "s",
+    toolCallsDefaultCollapsed: true,
+    expandThinkingByDefault: false,
+    hideThinking: false,
+  }));
+  const stage = waiting.container.querySelector(".live-waiting-stage");
+  assert.ok(stage, "waiting stage should render before the first token arrives");
+  assert.match(stage.textContent ?? "", /Preparing model response/);
+
+  const withStream = render(React.createElement(ChatLiveTail, {
+    streamingMessage: reply,
+    isStreaming: true,
+    agentRunning: true,
+    pendingToolHeaders: [{ id: "tc-1", name: "grep" }],
+    deferredBash: [],
+    pendingBash: null,
+    toolResults: new Map(),
+    modelNames: {},
+    cwd: undefined,
+    sessionId: "s",
+    toolCallsDefaultCollapsed: true,
+    expandThinkingByDefault: false,
+    hideThinking: false,
+  }));
+  assert.equal(withStream.container.querySelector(".live-waiting-stage"), null);
+  const pendingRow = withStream.container.querySelector(".live-pending-tool-row");
+  assert.ok(pendingRow, "pending tool row should render with live-pending-tool-row class");
+  assert.equal(pendingRow.querySelector(".live-pending-tool-name")?.textContent, "grep");
+});

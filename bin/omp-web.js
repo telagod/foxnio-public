@@ -10,8 +10,10 @@ require("./node-version").exitIfUnsupportedNode();
 // callers to know the path of the secondary executable.
 const forwardedServiceScripts = {
   launchd: "omp-web-launchd.js",
+  "foxnio-launchd": "omp-web-launchd.js",
   "ompweb-launchd": "omp-web-launchd.js",
   systemd: "omp-web-systemd.js",
+  "foxnio-systemd": "omp-web-systemd.js",
   "ompweb-systemd": "omp-web-systemd.js",
 };
 

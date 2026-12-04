@@ -4,6 +4,7 @@ import { Archive, FolderPlus, PanelLeftOpen, Search, Settings2, SquarePen } from
 import { useI18n } from "@/lib/i18n";
 import type { FoxDotVisualState } from "@/lib/fox/types";
 import { LivingFoxDot } from "./LivingFoxDot";
+import FoxnioLogo from "./FoxnioLogo";
 import { SessionHoverCard, StateDot } from "./SessionSidebar-hovercard";
 
 export interface SessionSidebarRailFoxConfig {
@@ -30,6 +31,8 @@ export interface SessionSidebarRailProps {
   updateAvailable?: boolean;
   expandShortcutHint?: string;
   foxRail?: SessionSidebarRailFoxConfig;
+  /** Desktop unified topbar: hide the redundant rail logo/expand toggle since it lives in the topbar. */
+  hideTopToggle?: boolean;
 }
 
 /**
@@ -49,6 +52,7 @@ export function SessionSidebarRail({
   updateAvailable = false,
   expandShortcutHint,
   foxRail,
+  hideTopToggle = false,
 }: SessionSidebarRailProps) {
   const { t } = useI18n();
   const expandLabel = expandShortcutHint
@@ -57,28 +61,26 @@ export function SessionSidebarRail({
 
   return (
     <div
-      className={`sidebar-rail-root${railIn ? " sidebar-rail-in" : ""}`}
+      className={`sidebar-rail-root${railIn ? " sidebar-rail-in" : ""}${hideTopToggle ? " is-unified-rail" : ""}`}
       data-testid="sidebar-rail"
     >
       <div className="sidebar-rail-group">
-        <button
-          type="button"
-          className="sidebar-rail-btn sidebar-rail-toggle ui-focus-ring"
-          onClick={onExpandSidebar}
-          aria-label={expandLabel}
-          title={expandLabel}
-        >
-          <span className="sidebar-rail-brand" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-              <rect x="2.5" y="2.5" width="19" height="19" rx="6" stroke="var(--accent)" strokeWidth="1.9" />
-              <path d="M8 9.25L11.25 12L8 14.75" stroke="var(--accent)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M12.75 14.75H16.25" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-            </svg>
-          </span>
-          <span className="sidebar-rail-expand-icon" aria-hidden="true">
-            <PanelLeftOpen size={18} strokeWidth={1.85} />
-          </span>
-        </button>
+        {!hideTopToggle && (
+          <button
+            type="button"
+            className="sidebar-rail-btn sidebar-rail-toggle ui-focus-ring"
+            onClick={onExpandSidebar}
+            aria-label={expandLabel}
+            title={expandLabel}
+          >
+            <span className="sidebar-rail-brand" aria-hidden="true">
+              <FoxnioLogo size={24} />
+            </span>
+            <span className="sidebar-rail-expand-icon" aria-hidden="true">
+              <PanelLeftOpen size={18} strokeWidth={1.85} />
+            </span>
+          </button>
+        )}
 
         {foxRail && (
           <SessionHoverCard

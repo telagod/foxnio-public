@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>FOXNIO — Connections</title>
+    <link rel="stylesheet" href="/_foxnio/shell.css" />
+  </head>
+  <body>
+    <div class="shell-page">
+      <header class="shell-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+              <path
+                d="M5 4.5L9.2 8.2C10.1 7.9 11 7.8 12 7.8C13 7.8 13.9 7.9 14.8 8.2L19 4.5L19.8 11.4C19.9 16.4 16.5 19.5 12 19.5C7.5 19.5 4.1 16.4 4.2 11.4L5 4.5Z"
+                fill="currentColor"
+                opacity="0.18"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linejoin="round"
+              />
+              <circle cx="9.5" cy="13" r="1.35" fill="currentColor" />
+              <circle cx="14.5" cy="13" r="1.35" fill="currentColor" />
+            </svg>
+          </div>
+          <div class="brand-title-wrap">
+            <h1>FOXNIO</h1>
+            <span id="platform-pill" class="pill">App</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <a id="open-workspace-btn" class="btn btn-ghost btn-sm hidden" href="/">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+              <path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span data-i18n="backToWorkspace">Back to Workspace</span>
+          </a>
+        </div>
+      </header>
+
+      <div id="status-banner" class="banner hidden" role="status"></div>
+
+      <main class="shell-main">
+        <section id="runtime-section" class="shell-section">
+          <div id="runtime-kicker" class="section-kicker" data-i18n="localKicker">LOCAL RUNTIME</div>
+
+          <!-- Desktop bundled runtime card -->
+          <div id="local-card" class="runtime-card hidden">
+            <div class="runtime-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
+                <rect x="3" y="4" width="14" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.5" />
+                <path d="M1.5 15.5H18.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </div>
+            <div class="runtime-body">
+              <div class="runtime-title-row">
+                <h2 data-i18n="localTitle">This Computer (Built-in OMP)</h2>
+                <span id="local-status-pill" class="status-pill">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span id="local-status-text">Checking</span>
+                </span>
+                <span id="local-active-badge" class="pill accent hidden" data-i18n="activeBadge">Active</span>
+              </div>
+              <p class="runtime-desc" data-i18n="localDesc">Built-in full OMP core — runs locally with no external server.</p>
+              <div id="local-meta" class="runtime-meta"></div>
+            </div>
+            <div class="runtime-actions">
+              <button id="local-connect-btn" type="button" class="btn btn-primary btn-sm" data-i18n="localStart">
+                Start Local
+              </button>
+              <button id="local-stop-btn" type="button" class="btn btn-ghost btn-sm hidden" data-i18n="localStop">
+                Stop
+              </button>
+            </div>
+          </div>
+
+          <!-- Mobile in-process runtime card (strictly hidden on desktop) -->
+          <div id="embedded-card" class="runtime-card hidden">
+            <div class="runtime-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
+                <rect x="5.5" y="2.2" width="9" height="15.6" rx="1.8" stroke="currentColor" stroke-width="1.5" />
+                <circle cx="10" cy="15" r="0.8" fill="currentColor" />
+              </svg>
+            </div>
+            <div class="runtime-body">
+              <div class="runtime-title-row">
+                <h2 data-i18n="embeddedTitle">On-Device OMP Core</h2>
+                <span class="status-pill is-running">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span data-i18n="embeddedBadge">On-Device</span>
+                </span>
+                <span id="embedded-active-badge" class="pill accent hidden" data-i18n="activeBadge">Active</span>
+              </div>
+              <p class="runtime-desc" data-i18n="embeddedDesc">Pure-Rust built-in OMP engine — zero external server, local workspace &amp; Git.</p>
+              <div id="embedded-meta" class="runtime-meta"></div>
+            </div>
+            <div class="runtime-actions">
+              <button id="embedded-connect-btn" type="button" class="btn btn-primary btn-sm" data-i18n="embeddedUse">
+                Use On-Device
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="shell-section">
+          <div class="section-head">
+            <div class="section-head-text">
+              <h2 data-i18n="remoteTitle">Remote FOXNIO</h2>
+              <p class="muted" data-i18n="remoteDesc">Optional: switch this window to FOXNIO running on another machine or server.</p>
+            </div>
+            <div class="section-actions">
+              <button id="toggle-add-btn" type="button" class="btn btn-subtle btn-sm" aria-expanded="false" aria-controls="add-remote-panel">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+                  <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span data-i18n="addRemoteBtn">Add Remote</span>
+              </button>
+              <button id="refresh-btn" type="button" class="btn btn-ghost btn-sm" aria-label="Refresh">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                  <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5.5H10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span data-i18n="refresh">Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="servers-list" class="remote-group"></div>
+
+          <div id="add-remote-panel" class="drawer hidden">
+            <div class="drawer-head">
+              <div class="tabs" role="tablist">
+                <button id="tab-pair" type="button" role="tab" aria-selected="true" class="tab active" data-i18n="tabPair">
+                  Pairing Code / Link
+                </button>
+                <button id="tab-login" type="button" role="tab" aria-selected="false" class="tab" data-i18n="tabLogin">
+                  URL &amp; Password
+                </button>
+              </div>
+              <button id="close-add-btn" type="button" class="btn-icon" aria-label="Close">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                  <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+            <p class="drawer-hint" data-i18n="addHint">
+              Paste a one-time link from Settings → System &amp; Hosts → Remote Client Pairing on the target machine, or sign in with URL &amp; password.
+            </p>
+
+            <form id="pair-form" class="form">
+              <label class="field">
+                <span data-i18n="pairUriLabel">Pairing link or Server URL</span>
+                <input
+                  id="pair-uri"
+                  type="text"
+                  placeholder="foxnio://pair?url=https://...&amp;code=fox_pair_... or https://fox.example.com"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  required
+                />
+              </label>
+              <label class="field">
+                <span data-i18n="pairCodeLabel">Pairing code</span>
+                <input
+                  id="pair-code"
+                  type="text"
+                  placeholder="fox_pair_..."
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  required
+                />
+              </label>
+              <div class="two-col">
+                <label class="field">
+                  <span data-i18n="serverNameLabel">Server label (optional)</span>
+                  <input id="pair-server-name" type="text" placeholder="Home Workstation" />
+                </label>
+                <label class="field">
+                  <span data-i18n="deviceNameLabel">This device name</span>
+                  <input id="pair-device-name" type="text" required />
+                </label>
+              </div>
+              <div class="btn-row">
+                <button id="pair-submit" type="submit" class="btn btn-primary btn-sm" data-i18n="pairSubmit">
+                  Pair &amp; Connect
+                </button>
+              </div>
+            </form>
+
+            <form id="login-form" class="form hidden">
+              <label class="field">
+                <span data-i18n="serverUrlLabel">Server URL</span>
+                <input
+                  id="login-url"
+                  type="url"
+                  placeholder="https://fox.yourdomain.com or http://100.x.y.z:30177"
+                  autocomplete="url"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  required
+                />
+              </label>
+              <div class="two-col">
+                <label class="field">
+                  <span data-i18n="serverNameLabel">Server label (optional)</span>
+                  <input id="login-server-name" type="text" placeholder="Cloud Dev Box" />
+                </label>
+                <label class="field">
+                  <span data-i18n="deviceNameLabel">This device name</span>
+                  <input id="login-device-name" type="text" required />
+                </label>
+              </div>
+              <label class="field">
+                <span data-i18n="passwordLabel">Server password (leave blank if none)</span>
+                <input id="login-password" type="password" autocomplete="current-password" />
+              </label>
+              <div class="btn-row">
+                <button id="probe-btn" type="button" class="btn btn-subtle btn-sm" data-i18n="probeBtn">
+                  Test Connection
+                </button>
+                <button id="login-submit" type="submit" class="btn btn-primary btn-sm" data-i18n="loginSubmit">
+                  Sign In &amp; Connect
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <p class="shell-footnote" data-i18n="hostsFootnote">
+          To manage multiple machines from this workspace without switching servers, go to Settings → System &amp; Hosts → Linked Hosts.
+        </p>
+      </main>
+    </div>
+
+    <script type="module" src="/_foxnio/shell.js"></script>
+  </body>
+</html>

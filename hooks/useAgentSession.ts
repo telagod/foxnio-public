@@ -4431,6 +4431,72 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const handleSteer = useCallback((message: string, images?: AttachedImage[], uploads?: string[], uploadProofs?: Record<string, string>) => handleQueued("steer", message, images, uploads, uploadProofs), [handleQueued]);
   const handleFollowUp = useCallback((message: string, images?: AttachedImage[], uploads?: string[], uploadProofs?: Record<string, string>) => handleQueued("followUp", message, images, uploads, uploadProofs), [handleQueued]);
 
+  /** Withdraw all currently queued messages in execution order (steering first, then follow-up)
+   *  and re-enqueue them as a single combined prompt so they run in one turn. */
+  const mergeQueuedMessages = useCallback(async (): Promise<boolean> => {
+    const sid = sessionIdRef.current;
+    if (!hookAliveRef.current || !sid || editInFlightRef.current) return false;
+    if (queuedRemovalRef.current?.sessionId === sid) return false;
+    const pending = queuedMessagesRef.current;
+    const entries = [
+      ...pending.steering.map((text) => ({ text, queue: "steering" as const })),
+      ...pending.followUp.map((text) => ({ text, queue: "followUp" as const })),
+    ];
+    if (entries.length < 2) return false;
+
+    const mergeOp = { sessionId: sid };
+    queuedRemovalRef.current = mergeOp;
+    try {
+      const results = await Promise.all(entries.map(async (entry) => {
+        try {
+          const res = await sendAgentCommand<{ removed: boolean; images?: unknown }>(sid, {
+            type: "remove_queued_message",
+            message: entry.text,
+            queue: entry.queue,
+          });
+          if (res?.removed !== true) return null;
+          const images = toDraftImages(res.images);
+          const cleanText = entry.text === "[Image]" && images.length > 0 ? "" : entry.text.trim();
+          return { queue: entry.queue, cleanText, images };
+        } catch {
+          return null;
+        }
+      }));
+
+      const withdrawn = results.filter((item): item is NonNullable<typeof item> => item !== null);
+      if (withdrawn.length === 0) {
+        if (hookAliveRef.current && sessionIdRef.current === sid) {
+          addNotice({ type: "warning", message: translate("agentSession.queuedMergeUnavailable") });
+        }
+        return false;
+      }
+
+      const mergedText = withdrawn.map((item) => item.cleanText).filter(Boolean).join("\n\n");
+      const mergedImages = withdrawn.flatMap((item) => item.images);
+      if (!mergedText && mergedImages.length === 0) return false;
+
+      const targetMode: "steer" | "followUp" = withdrawn.some((item) => item.queue === "steering") ? "steer" : "followUp";
+      const held = await holdMessage(
+        sid,
+        targetMode,
+        mergedText,
+        mergedImages.length > 0 ? mergedImages : undefined,
+      );
+      if (!held) {
+        recoverDraft(sid, { text: mergedText, images: mergedImages, promptOnly: true });
+        return false;
+      }
+      return true;
+    } catch (error) {
+      if (hookAliveRef.current && sessionIdRef.current === sid) {
+        addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      }
+      return false;
+    } finally {
+      if (queuedRemovalRef.current === mergeOp) queuedRemovalRef.current = null;
+    }
+  }, [addNotice, holdMessage]);
+
   const heldMessagesRef = useRef(heldMessages);
   heldMessagesRef.current = heldMessages;
   localOutboxRef.current = localOutbox;
@@ -4971,7 +5037,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleCompact, handleHandoff, handleSteer, handleFollowUp, handleAbortCompaction,
     heldMessages, deleteHeldMessage, retryHeldMessage,
     handleBuiltinSlashCommand, togglePreCompactionHistory,
-    handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, removeQueuedMessage, promoteQueuedToSteer, setActiveLeafId, setData, setMessages,
+    handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, removeQueuedMessage, promoteQueuedToSteer, mergeQueuedMessages, setActiveLeafId, setData, setMessages,
     dispatch, setAgentRunning, setForkingEntryId,
     resolveUploadHost,
     btw, askBtw,

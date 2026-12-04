@@ -8,7 +8,7 @@ import { createConnection, createServer, type Server } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { getAgentDir } from "../omp/paths";
 
-export type HostControlCommand = "status" | "drain" | "resume";
+export type HostControlCommand = "status" | "drain" | "resume" | "reconnect";
 export interface HostControlStatus {
   pid: number;
   version: string;
@@ -23,7 +23,7 @@ export interface HostControlStatus {
 const MAX_MESSAGE = 4096;
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 const unix = () => { if (process.platform === "win32") throw new Error("Local host control is Unix-only; it is not supported on Windows"); };
-const command = (value: unknown): value is HostControlCommand => value === "status" || value === "drain" || value === "resume";
+const command = (value: unknown): value is HostControlCommand => value === "status" || value === "drain" || value === "resume" || value === "reconnect";
 const PIPE_RE = /^\\\\\.\\pipe\\ompweb-host-[0-9a-f]{32}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const digest = (value: string) => createHash("sha256").update(value).digest();

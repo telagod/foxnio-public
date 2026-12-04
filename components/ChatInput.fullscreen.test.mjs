@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import "../tests/setup-dom.mjs";
 import test from "node:test";
 import React from "react";
@@ -71,4 +72,32 @@ test("Escape closes the full-screen editor without sending", async (t) => {
   fireEvent.keyDown(editor, { key: "Escape" });
   assert.equal(view.queryByRole("dialog"), null);
   assert.deepEqual(sent, []);
+});
+
+test("clicking the backdrop mask closes the expanded editor and keeps the draft", async (t) => {
+  const { view, sent } = await renderComposer(t);
+  fireEvent.click(expandButton(view));
+  const dialog = view.getByRole("dialog");
+  const editor = dialog.querySelector("textarea");
+  fireEvent.change(editor, { target: { value: "draft kept on mask click" } });
+  const mask = document.body.querySelector(".composer-editor-mask");
+  assert.ok(mask, "expected backdrop mask around expanded editor");
+  fireEvent.click(mask);
+  assert.equal(view.queryByRole("dialog"), null);
+  assert.deepEqual(sent, []);
+  const [compact] = view.container.querySelectorAll("textarea");
+  assert.equal(compact.value, "draft kept on mask click");
+});
+
+test("expanded editor CSS stacks above sidebars/panels and scales viewport dimensions by --ui-scale", () => {
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  const overlayMatch = css.match(/\.composer-editor-overlay\s*\{[^}]*\}/);
+  assert.ok(overlayMatch, "missing .composer-editor-overlay rule");
+  const zIndexMatch = overlayMatch[0].match(/z-index:\s*(\d+)\s*;/);
+  assert.ok(zIndexMatch && Number(zIndexMatch[1]) >= 1000, "expanded editor overlay z-index must be >= 1000");
+
+  const panelMatch = css.match(/\.composer-editor-panel\s*\{[^}]*\}/);
+  assert.ok(panelMatch, "missing .composer-editor-panel rule");
+  assert.match(panelMatch[0], /100vw\s*\/\s*var\(--ui-scale/);
+  assert.match(panelMatch[0], /100dvh\s*\/\s*var\(--ui-scale/);
 });

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import {
   isFoxStateSnapshot,
+  isFoxWorkspaceInfo,
   type FoxActionKind,
   type FoxApprovalDecision,
   type FoxApprovalRequest,
@@ -11,6 +12,7 @@ import {
   type FoxMissionStatus,
   type FoxRuleScope,
   type FoxStateSnapshot,
+  type FoxWorkspaceInfo,
 } from "@/lib/fox/types";
 
 const FOX_STATE_CHANNEL = "omp-web:fox-state";
@@ -29,6 +31,7 @@ export interface UseFoxStateResult {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  ensureWorkspace: () => Promise<FoxWorkspaceInfo | null>;
   bindPrimarySession: (input: { sessionId: string | null; hostId?: string; cwd?: string | null; resetEpoch?: boolean }) => Promise<boolean>;
   createMission: (input: { title: string; objective: string; sessionId: string; hostId?: string; cwd: string; workspaceRoots?: string[] }) => Promise<FoxStateSnapshot["missions"][number] | null>;
   updateMission: (missionId: string, patch: { status?: FoxMissionStatus; title?: string; sessionId?: string; cwd?: string }) => Promise<boolean>;
@@ -156,6 +159,19 @@ export function useFoxState({
       window.removeEventListener("storage", onStorage);
     };
   }, [enabled, fetchState]);
+
+  const ensureWorkspace = useCallback(async (): Promise<FoxWorkspaceInfo | null> => {
+    try {
+      const response = await fetch("/api/fox/workspace", {
+        method: "POST",
+      });
+      if (!response.ok) return null;
+      const data: unknown = await response.json();
+      return isFoxWorkspaceInfo(data) ? data : null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const bindPrimarySession = useCallback(async (input: {
     sessionId: string | null;
@@ -316,6 +332,7 @@ export function useFoxState({
     loading,
     error,
     refresh: fetchState,
+    ensureWorkspace,
     bindPrimarySession,
     createMission,
     updateMission,

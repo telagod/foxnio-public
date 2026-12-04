@@ -1,6 +1,20 @@
 export interface ModelsData {
   models: Record<string, string>;
-  modelList: { id: string; name: string; provider: string; supportsFastMode?: boolean; supportsSlowMode?: boolean }[];
+  modelList: {
+    id: string;
+    name: string;
+    provider: string;
+    api?: string;
+    kind?: string;
+    thinkingLevels?: string[];
+    supportsFastMode?: boolean;
+    supportsSlowMode?: boolean;
+    contextWindow?: number;
+    maxTokens?: number;
+    input?: string[];
+    supportsVision?: boolean;
+  }[];
+  judgeModels?: ModelsData["modelList"];
   defaultModel: { provider: string; modelId: string } | null;
   thinkingLevels: Record<string, string[]>;
   connectedProviders?: { id: string; name: string; disabled: boolean }[];

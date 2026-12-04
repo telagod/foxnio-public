@@ -1304,7 +1304,7 @@ function remoteWorkspaceOps(hostId: string): WorkspaceOps {
     ops[op] = async (...args) => {
       const link = linkFor(hostId);
       if (link.socket && !link.workspaceOps?.has(op)) {
-        throw new HostOpError(501, "workspace_unsupported", `Update or restart the ompweb host daemon on ${labelOf(hostId)} to use workspace files`);
+        throw new HostOpError(501, "workspace_unsupported", `Update or restart the FOXNIO host daemon on ${labelOf(hostId)} to use workspace files`);
       }
       const result = await request(hostId, op, Object.fromEntries(params.map((name, i) => [name, args[i]])), op === "publishUpload" ? UPLOAD_ATTACH_TIMEOUT_MS : linkTimings.opTimeoutMs);
       if (!validWorkspaceResult(op, result)) throw new HostOpError(502, "host_bad_result", `${labelOf(hostId)} sent an invalid ${op} result`);

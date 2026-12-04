@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "fs";
 import { homedir } from "os";
-import { isAbsolute, resolve } from "path";
+import { isAbsolute, join, resolve } from "path";
 import { comparableProjectPath } from "./comparable-path";
 import { getAgentDir } from "./omp/paths";
 import type { ManagedProject, ProjectLaunchConfig } from "./types";
@@ -232,6 +232,64 @@ export function updateProjectsPresentation(
       return applyProjectPresentation(project, update);
     }),
   };
+}
+
+/**
+ * Rewrite an existing project registry entry (and any nested child projects
+ * beneath it) from `oldPath` to `newPath`, preserving sortOrder, pinOrder,
+ * addedAt, and launchConfig while clearing any stale display alias.
+ */
+export function renameProjectInRegistry(
+  registry: ProjectRegistryFile,
+  oldPath: string,
+  newPath: string,
+  now = new Date().toISOString(),
+): ProjectRegistryFile {
+  const oldCanonical = canonicalProjectPath(oldPath);
+  const newCanonical = canonicalProjectPath(newPath);
+  const oldKey = comparableProjectPath(oldCanonical);
+  const newKey = comparableProjectPath(newCanonical);
+  const childPrefix = oldKey === "/" ? "/" : `${oldKey}/`;
+
+  let matchedOld = false;
+  const rewritten: ProjectRegistryEntry[] = [];
+  for (const project of registry.projects) {
+    const comp = comparableProjectPath(project.path);
+    if (comp === oldKey) {
+      matchedOld = true;
+      rewritten.push({
+        ...project,
+        path: newCanonical,
+        hidden: false,
+        alias: undefined,
+      });
+      continue;
+    }
+    if (comp.startsWith(childPrefix)) {
+      const normalized = project.path.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+      const suffix = normalized.slice(childPrefix.length).replace(/^\/+/, "");
+      rewritten.push({
+        ...project,
+        path: suffix ? join(newCanonical, ...suffix.split("/")) : newCanonical,
+      });
+      continue;
+    }
+    // Drop any stale hidden target entry so the renamed path takes ownership cleanly.
+    if (comp === newKey) continue;
+    rewritten.push(project);
+  }
+  if (!matchedOld) {
+    rewritten.push({ path: newCanonical, addedAt: now, hidden: false });
+  }
+  const deduped: ProjectRegistryEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of rewritten) {
+    const key = comparableProjectPath(entry.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(entry);
+  }
+  return { version: 1, projects: deduped };
 }
 
 export function hideProject(registry: ProjectRegistryFile, path: string): ProjectRegistryFile {

@@ -93,7 +93,7 @@ function ProcessDetailsGroup({
   const toggleActionLabel = expanded ? t("chatWindow.collapseProcessDetails") : t("chatWindow.expandProcessDetails");
 
   return (
-    <div style={{ marginBottom: 4 }}>
+    <div className="process-details-group" data-expanded={expanded ? "true" : undefined}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -109,13 +109,13 @@ function ProcessDetailsGroup({
           style={{
             flexShrink: 0,
             color: "var(--text-dim)",
-            transform: expanded ? "rotate(180deg)" : "none",
+            transform: expanded ? "rotate(0deg)" : "rotate(-90deg)",
             transition: "transform var(--dur-fast) var(--ease-out-warm)",
           }}
         />
         <span className="process-details-metrics">
           <span className="process-details-metric" data-metric="steps" title={stepsLabel}>
-            <Layers size={12} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--accent)" }} />
+            <Layers size={12} strokeWidth={1.8} aria-hidden="true" />
             <span>{messageCount}</span>
           </span>
           {toolCallCount > 0 && toolsLabel && (
@@ -157,7 +157,7 @@ function ProcessDetailsGroup({
         </span>
       </button>
       {expanded && (
-        <div style={{ marginTop: 3 }}>
+        <div className="activity-spine">
           {children()}
         </div>
       )}

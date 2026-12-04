@@ -94,7 +94,15 @@ function normalizeFrontmatter(frontmatter: Record<string, unknown>): Omit<AgentI
   const model = safeArray(frontmatter.model, "model");
   const tools = safeArray(frontmatter.tools, "tools");
   const spawns = frontmatter.spawns === "*" ? "*" : safeArray(frontmatter.spawns, "spawns");
-  const thinkingLevel = typeof frontmatter.thinkingLevel === "string" ? frontmatter.thinkingLevel : undefined;
+  const rawThinkingLevel =
+    typeof frontmatter.thinkingLevel === "string"
+      ? frontmatter.thinkingLevel
+      : typeof frontmatter["thinking-level"] === "string"
+        ? frontmatter["thinking-level"]
+        : typeof frontmatter.thinking === "string"
+          ? frontmatter.thinking
+          : undefined;
+  const thinkingLevel = rawThinkingLevel;
   const boolOrString = (value: unknown): boolean | string | undefined => typeof value === "boolean" || typeof value === "string" ? value : undefined;
   return {
     name: rawName, description, model, tools, spawns, thinkingLevel,
@@ -120,7 +128,13 @@ function validateFrontmatter(frontmatter: Record<string, unknown>, filename?: st
   if (frontmatter.spawns !== undefined && frontmatter.spawns !== "*") {
     try { asStringArray(frontmatter.spawns, "spawns"); } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   }
-  if (frontmatter.thinkingLevel !== undefined && (typeof frontmatter.thinkingLevel !== "string" || !THINKING_LEVELS.has(frontmatter.thinkingLevel))) errors.push("thinkingLevel is invalid");
+  const rawThinking =
+    frontmatter.thinkingLevel !== undefined
+      ? frontmatter.thinkingLevel
+      : frontmatter["thinking-level"] !== undefined
+        ? frontmatter["thinking-level"]
+        : frontmatter.thinking;
+  if (rawThinking !== undefined && (typeof rawThinking !== "string" || !THINKING_LEVELS.has(rawThinking))) errors.push("thinkingLevel is invalid");
   for (const field of ["blocking"] as const) if (frontmatter[field] !== undefined && typeof frontmatter[field] !== "boolean") errors.push(`${field} must be a boolean`);
   for (const field of ["prewalk", "advisor"] as const) if (frontmatter[field] !== undefined && typeof frontmatter[field] !== "boolean" && typeof frontmatter[field] !== "string") errors.push(`${field} must be a boolean or string`);
   if (filename && !name) errors.push(`invalid agent file ${filename}`);
@@ -300,10 +314,14 @@ export function writeAgent(scopeDir: string, name: string, payload: AgentPayload
   // These are the fields represented by the compact editor and therefore
   // intentionally replaced when omitted or changed. Other OMP frontmatter
   // (prewalk/advisor/output/blocking and unknown extensions) is preserved.
-  for (const field of ["name", "description", "model", "tools", "thinkingLevel", "spawns"] as const) delete preserved[field];
+  for (const field of ["name", "description", "model", "tools", "thinkingLevel", "thinking-level", "thinking", "spawns"] as const) delete preserved[field];
+  for (const optField of ["blocking", "prewalk", "advisor"] as const) {
+    if (Object.hasOwn(payload, optField)) delete preserved[optField];
+  }
   const frontmatter: Record<string, unknown> = { ...preserved, name, description: payload.description.trim() };
   for (const field of ["model", "tools", "thinkingLevel", "spawns", "prewalk", "advisor", "output", "blocking", "enabled"] as const) {
     const value = payload[field];
+    if (field === "blocking" && value === false) continue;
     if (value !== undefined && value !== "") frontmatter[field] = field === "model" || field === "tools" ? asStringArray(value, field) : value;
   }
   const body = typeof payload.body === "string" ? payload.body : "";

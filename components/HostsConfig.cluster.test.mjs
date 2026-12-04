@@ -112,12 +112,12 @@ test("once this machine is a member, its own readiness no longer blocks a join",
 
 for (const [label, row, reason] of [
   ["offline", { status: "offline" }, "The host is offline"],
-  ["no gitOrigins operation", { workspaceOps: [] }, "Update ompweb on this host first"],
-  ["flagged needs-upgrade by the hub", { status: "needs-upgrade", hostVersion: 9 }, "Update ompweb on this host first"],
+  ["no gitOrigins operation", { workspaceOps: [] }, "Update FOXNIO on this host first"],
+  ["flagged needs-upgrade by the hub", { status: "needs-upgrade", hostVersion: 9 }, "Update FOXNIO on this host first"],
   // Members always share credentials; the daemon refuses that below omp 15.13.1, and on an omp it cannot read.
   ["on an omp too old to share credentials", { ompVersion: "omp/15.13.0" }, "Update omp on Laptop to 15.13.1 or newer first"],
   ["on an unknown omp", { ompVersion: "omp/next" }, "Update omp on Laptop to 15.13.1 or newer first"],
-  ["on an outdated daemon and an old omp (the daemon first)", { workspaceOps: [], ompVersion: "omp/15.13.0" }, "Update ompweb on this host first"],
+  ["on an outdated daemon and an old omp (the daemon first)", { workspaceOps: [], ompVersion: "omp/15.13.0" }, "Update FOXNIO on this host first"],
   ["without omp (its own status text is the reason)", { status: "omp-missing" }, "omp not installed"],
 ]) {
   test(`a host that is ${label} cannot join and says why`, async (t) => {
@@ -185,7 +185,7 @@ for (const [label, pools, says] of [["no cluster", [], true], ["a first pool wit
     const dialog = await screen.findByRole("dialog", { name: "Add Laptop to the cluster?" });
     const note = within(dialog).queryByText(/^This machine joins too: its Git projects that match a cluster repository or can be added as one become cluster projects/);
     assert.equal(note !== null, says);
-    if (says) assert.match(note.textContent, /unless they are inside or contain the ompweb-cluster folder in its home folder.*any member with capacity \(currently Linux hosts only\)/);
+    if (says) assert.match(note.textContent, /unless they are inside or contain the foxnio-cluster folder in its home folder.*any member with capacity \(currently Linux hosts only\)/);
   });
 }
 
@@ -288,14 +288,14 @@ test("a leave whose own configuration could not be put back says so and why", as
 });
 
 const configState = (fields = {}) => ({ version: "a".repeat(64), files: "current", plugins: "current", error: null, missingCommands: [], owned: true, current: true, ...fields });
-const configLines = (name) => within(rowOf(name)).queryAllByText(/^(Configuration:|Not installed on this host:|Update ompweb on this host first)/).map((line) => line.textContent);
+const configLines = (name) => within(rowOf(name)).queryAllByText(/^(Configuration:|Not installed on this host:|Update FOXNIO on this host first)/).map((line) => line.textContent);
 
 for (const [label, overrides, lines] of [
   ["current", { clusterConfig: configState() }, ["Configuration: same as the master"]],
   ["updating", { clusterConfig: configState({ plugins: "pending", current: false }) }, ["Configuration: updating…"]],
   ["not reported yet", {}, ["Configuration: updating…"]],
   ["failed", { clusterConfig: configState({ files: "failed", error: "the master answered 500 for the manifest", current: false }) }, ["Configuration: failed — the master answered 500 for the manifest"]],
-  ["held by another server", { clusterConfig: configState({ owned: false, current: false }) }, ["Configuration: held by another ompweb server; remove it from that server's cluster first"]],
+  ["held by another server", { clusterConfig: configState({ owned: false, current: false }) }, ["Configuration: held by another FOXNIO server; remove it from that server's cluster first"]],
   ["current, with commands it lacks", { clusterConfig: configState({ missingCommands: ["uvx", "docker"] }) }, ["Configuration: same as the master", "Not installed on this host: uvx, docker"]],
   ["offline, with its last report", { status: "offline", clusterConfig: configState({ missingCommands: ["uvx"] }) }, []],
   ["offline, never reported", { status: "offline" }, []],

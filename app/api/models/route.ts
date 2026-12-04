@@ -1,5 +1,6 @@
 import { statSync } from "fs";
 import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, withSafeModelLoadFailure, type ModelsData } from "@/lib/models-cache";
+import { listAuthGatewayJudgeModels } from "@/lib/omp/auth-gateway";
 import { disposeUtilityRpc, runUtilityCommand, type OmpModel } from "@/lib/omp/rpc-utility";
 import { getModelsConfigPath } from "@/lib/omp/paths";
 import { readDisabledProviders } from "@/lib/omp/model-roles";
@@ -86,8 +87,25 @@ async function loadModels(): Promise<ModelsData> {
   const nameMap = new Map<string, string>();
   const thinkingLevels: Record<string, string[]> = {};
   const modelList = available
-    .map((m) => ({ id: m.id, name: m.name, provider: m.provider, thinkingLevels: thinkingLevelsFor(m), supportsFastMode: supportsFastMode(m), supportsSlowMode: SLOW_MODE_PROVIDERS[m.provider] === true, contextWindow: m.contextWindow ?? undefined, maxTokens: m.maxTokens ?? undefined }))
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      provider: m.provider,
+      ...(m.api ? { api: m.api } : {}),
+      ...(m.kind ? { kind: m.kind } : {}),
+      thinkingLevels: thinkingLevelsFor(m),
+      supportsFastMode: supportsFastMode(m),
+      supportsSlowMode: SLOW_MODE_PROVIDERS[m.provider] === true,
+      contextWindow: m.contextWindow ?? undefined,
+      maxTokens: m.maxTokens ?? undefined,
+      input: Array.isArray(m.input) ? m.input : undefined,
+      supportsVision: Array.isArray(m.input)
+        ? m.input.includes("image") && (m.transport === "pi-native" || m.compat?.stripImageInput !== true)
+        : undefined,
+    }))
     .sort(compareModelEntries);
+  const judgeModelsRaw = await listAuthGatewayJudgeModels(AbortSignal.timeout(15_000)).catch(() => []);
+  const judgeModels = judgeModelsRaw.sort(compareModelEntries);
   const loginResponse = await runUtilityCommand<{ providers?: unknown }>(
     { type: "get_login_providers" },
     30_000,
@@ -128,7 +146,7 @@ async function loadModels(): Promise<ModelsData> {
   }
 
   return withModelRuntimeError(
-    { models: Object.fromEntries(nameMap), modelList, defaultModel, thinkingLevels, connectedProviders },
+    { models: Object.fromEntries(nameMap), modelList, judgeModels, defaultModel, thinkingLevels, connectedProviders },
     undefined,
   );
 }

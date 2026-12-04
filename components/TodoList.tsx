@@ -68,7 +68,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
   const isTruncated = displayedPhases.reduce((count, phase) => count + phase.tasks.length, 0) < tasks.length;
 
   const headerRowClass = "flex items-center gap-2 px-3 py-2 text-xs text-text-muted";
-  const headerBorderClass = collapsed ? "" : "border-b border-border";
+  const headerBorderClass = collapsed ? "" : "border-b border-border-subtle";
   const progress = t("chatWindow.todoProgress", { done, total: tasks.length });
   // Merged live status (#245): sits in this already-present header row so
   // it changes in place instead of mounting a separate line above the
@@ -88,8 +88,7 @@ export function TodoList({ phases = [], liveStatus = null, collapsible = false, 
   return (
     <section
       aria-label={t("chatWindow.todoList")}
-      className={`overflow-hidden border border-border bg-bg-subtle ${collapsible ? "" : "my-2"}`}
-      style={{ borderRadius: "var(--radius-card)" }}
+      className={`composer-tray-card overflow-hidden ${collapsible ? "" : "my-2"}`}
     >
       {collapsible ? (
         <button

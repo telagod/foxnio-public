@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>FOXNIO — Starting</title>
+    <link rel="stylesheet" href="/_foxnio/shell.css" />
+    <style>
+      body {
+        background:
+          radial-gradient(640px 420px at 50% 35%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%),
+          var(--bg);
+      }
+      .boot-wrap {
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+      .boot-card {
+        width: min(100%, 400px);
+        background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 34px 28px 26px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 12px;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+      }
+      .boot-logo-wrap {
+        position: relative;
+        width: 60px;
+        height: 60px;
+        display: grid;
+        place-items: center;
+      }
+      .boot-logo-wrap::before {
+        content: "";
+        position: absolute;
+        inset: -12px;
+        border-radius: 999px;
+        background: radial-gradient(circle, color-mix(in srgb, var(--accent) 28%, transparent), transparent 72%);
+        pointer-events: none;
+      }
+      .boot-title-row {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+      .boot-title {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .boot-pill {
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        padding: 3px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-elevated);
+        color: var(--text-muted);
+      }
+      .boot-progress {
+        width: 100%;
+        max-width: 220px;
+        height: 3px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        overflow: hidden;
+        position: relative;
+        margin-top: 4px;
+      }
+      .boot-progress-bar {
+        position: absolute;
+        inset: 0;
+        width: 45%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #f59e0b, #f2845c, #ea580c);
+        animation: bootSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes bootSlide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(250%); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-progress-bar {
+          animation: none;
+          width: 100%;
+          opacity: 0.7;
+        }
+      }
+      .boot-status {
+        margin: 2px 0 0;
+        font-size: 13px;
+        color: var(--text-muted);
+        line-height: 1.5;
+      }
+      .boot-error {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid color-mix(in srgb, var(--err) 45%, var(--border));
+        background: color-mix(in srgb, var(--err) 8%, var(--bg));
+        color: var(--err);
+        font-size: 12px;
+        line-height: 1.45;
+        text-align: left;
+        word-break: break-word;
+      }
+      .boot-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: center;
+        margin-top: 4px;
+      }
+      .boot-footer {
+        margin-top: 6px;
+        font-size: 12px;
+      }
+      .boot-footer a {
+        color: var(--text-muted);
+        text-decoration: none;
+        transition: color 0.15s ease;
+      }
+      .boot-footer a:hover {
+        color: var(--text);
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="boot-wrap">
+      <section class="boot-card">
+        <div class="boot-logo-wrap" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="60" height="60" fill="none">
+            <defs>
+              <linearGradient id="foxBootBg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#1b161b" />
+                <stop offset="100%" stop-color="#110e12" />
+              </linearGradient>
+              <linearGradient id="foxBootG" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#f59e0b" />
+                <stop offset="50%" stop-color="#f2845c" />
+                <stop offset="100%" stop-color="#ec5bab" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="16" fill="url(#foxBootBg)" stroke="rgba(255,255,255,0.12)" stroke-width="1.5" />
+            <path
+              d="M15 15.5L25.5 23.8C27.6 23.1 29.8 22.8 32 22.8C34.2 22.8 36.4 23.1 38.5 23.8L49 15.5L51.2 31.8C51.4 43.2 43 50.5 32 50.5C21 50.5 12.6 43.2 12.8 31.8L15 15.5Z"
+              fill="url(#foxBootG)"
+              fill-opacity="0.18"
+              stroke="url(#foxBootG)"
+              stroke-width="3.2"
+              stroke-linejoin="round"
+            />
+            <circle cx="25.2" cy="34.5" r="2.9" fill="url(#foxBootG)" />
+            <circle cx="38.8" cy="34.5" r="2.9" fill="url(#foxBootG)" />
+          </svg>
+        </div>
+        <div class="boot-title-row">
+          <h1 class="boot-title">FOXNIO</h1>
+          <span class="boot-pill">Powered by OMP Core</span>
+        </div>
+        <div id="boot-progress" class="boot-progress" aria-hidden="true">
+          <div class="boot-progress-bar"></div>
+        </div>
+        <p id="boot-status" class="boot-status"></p>
+        <div id="boot-error" class="boot-error hidden" role="alert"></div>
+        <div id="boot-actions" class="boot-actions hidden">
+          <button id="retry-btn" type="button" class="btn btn-primary"></button>
+          <a id="remote-btn" class="btn btn-ghost" href="/_foxnio/"></a>
+        </div>
+        <div class="boot-footer">
+          <a id="switch-link" href="/_foxnio/"></a>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      (function () {
+        const isZh = /^zh/i.test(navigator.language || "");
+        const copy = {
+          starting: isZh ? "正在启动本机内置 OMP 运行时…" : "Starting built-in local OMP runtime…",
+          ready: isZh ? "内置 OMP 运行时就绪，正在进入工作台…" : "Local OMP runtime ready, opening workspace…",
+          failed: isZh ? "本机内置 OMP 运行时启动失败" : "Could not start built-in local OMP runtime",
+          retry: isZh ? "重试启动" : "Retry",
+          remote: isZh ? "连接到远程 FOXNIO" : "Connect to Remote FOXNIO",
+          switchLink: isZh ? "切换到远程 FOXNIO / 管理连接" : "Switch to remote FOXNIO / Manage connections",
+        };
+
+        const progressEl = document.getElementById("boot-progress");
+        const statusEl = document.getElementById("boot-status");
+        const errorEl = document.getElementById("boot-error");
+        const actionsEl = document.getElementById("boot-actions");
+        const retryBtn = document.getElementById("retry-btn");
+        const remoteBtn = document.getElementById("remote-btn");
+        const switchLink = document.getElementById("switch-link");
+
+        statusEl.textContent = copy.starting;
+        retryBtn.textContent = copy.retry;
+        remoteBtn.textContent = copy.remote;
+        switchLink.textContent = copy.switchLink;
+
+        let stopped = false;
+
+        async function poll() {
+          if (stopped) return;
+          try {
+            const res = await fetch("/_foxnio/api/local/boot-status", {
+              credentials: "same-origin",
+              cache: "no-store",
+            });
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            const data = await res.json();
+            if (data.state === "ready") {
+              stopped = true;
+              progressEl.classList.add("hidden");
+              statusEl.textContent = copy.ready;
+              window.location.replace("/");
+              return;
+            }
+            if (data.state === "error") {
+              stopped = true;
+              progressEl.classList.add("hidden");
+              statusEl.textContent = copy.failed;
+              errorEl.textContent = data.message || copy.failed;
+              errorEl.classList.remove("hidden");
+              actionsEl.classList.remove("hidden");
+              return;
+            }
+            if (data.state === "idle") {
+              await fetch("/_foxnio/api/local/start", { method: "POST", credentials: "same-origin" }).catch(() => {});
+            }
+          } catch {
+            // Keep polling briefly while gateway stabilizes
+          }
+          if (!stopped) setTimeout(poll, 250);
+        }
+
+        retryBtn.addEventListener("click", async () => {
+          retryBtn.disabled = true;
+          errorEl.classList.add("hidden");
+          actionsEl.classList.add("hidden");
+          progressEl.classList.remove("hidden");
+          statusEl.textContent = copy.starting;
+          try {
+            const res = await fetch("/_foxnio/api/local/start", { method: "POST", credentials: "same-origin" });
+            if (res.ok) {
+              window.location.replace("/");
+              return;
+            }
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.error || copy.failed);
+          } catch (err) {
+            progressEl.classList.add("hidden");
+            statusEl.textContent = copy.failed;
+            errorEl.textContent = err instanceof Error ? err.message : String(err);
+            errorEl.classList.remove("hidden");
+            actionsEl.classList.remove("hidden");
+            retryBtn.disabled = false;
+          }
+        });
+
+        poll();
+      })();
+    </script>
+  </body>
+</html>

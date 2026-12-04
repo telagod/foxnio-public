@@ -16,7 +16,7 @@ class FakeWorker {
   postMessage(message) { this.posted.push(message); }
 }
 
-test("failed workspace rename is reported without an unhandled rejection; failed launch save stays open", async () => {
+test("failed workspace alias rename and failed advisor toggle keep state safe and report errors without unhandled rejections", async () => {
   const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia, error: toast.error };
   const errors = [];
   const writes = [];
@@ -43,21 +43,29 @@ test("failed workspace rename is reported without an unhandled rejection; failed
     }));
     await waitFor(() => assert.ok(screen.getByTitle("/workspace")));
     fireEvent.click(screen.getByRole("button", { name: translate("commandPalette.actions") }));
-    fireEvent.click(screen.getByRole("menuitem", { name: translate("projects.nameAlias") }));
-    const alias = screen.getByRole("textbox", { name: translate("projects.aliasPrompt") });
-    fireEvent.change(alias, { target: { value: "New name" } });
-    fireEvent.keyDown(alias, { key: "Enter" });
-    await waitFor(() => assert.deepEqual(errors, ["Workspace update refused"]));
-    assert.equal(writes[0].alias, "New name");
-    assert.ok(screen.getByTitle("/workspace"), "the failed rename does not replace the displayed workspace");
+    fireEvent.click(screen.getByRole("menuitem", { name: translate("projects.remove", { name: "workspace" }) }));
+    assert.ok(screen.getByRole("button", { name: translate("projects.removeConfirmLabel") }), "remove menu item opens confirm dialog");
+    fireEvent.click(screen.getByRole("button", { name: translate("sessionSidebar.cancel") }));
 
     fireEvent.click(screen.getByRole("button", { name: translate("commandPalette.actions") }));
-    fireEvent.click(screen.getByRole("menuitem", { name: translate("sessionSidebar.editLaunchConfig") }));
-    fireEvent.click(screen.getByRole("button", { name: translate("projectLaunchConfig.save") }));
+    fireEvent.click(screen.getByRole("menuitem", { name: translate("projects.rename") }));
+    const folderCheckbox = screen.getByRole("checkbox");
+    fireEvent.click(folderCheckbox);
+    const alias = screen.getByRole("textbox", { name: translate("projects.aliasPrompt") });
+    fireEvent.change(alias, { target: { value: "New name" } });
+    fireEvent.click(screen.getByRole("button", { name: translate("projects.renameConfirm") }));
+    await waitFor(() => assert.deepEqual(errors, ["Workspace update refused"]));
+    assert.equal(writes[0].alias, "New name");
+    assert.equal((await screen.findByRole("alert")).textContent, "Workspace update refused");
+    assert.ok(screen.getByRole("button", { name: translate("projects.renameConfirm") }), "rename dialog remains open on error for retry");
+    assert.ok(screen.getByTitle("/workspace"), "the failed rename does not replace the displayed workspace");
+    fireEvent.click(screen.getByRole("button", { name: translate("sessionSidebar.cancel") }));
+
+    fireEvent.click(screen.getByRole("button", { name: translate("commandPalette.actions") }));
+    const advisorItem = await screen.findByRole("menuitemcheckbox", { name: new RegExp(translate("projects.advisorMode")) });
+    fireEvent.click(advisorItem);
     await waitFor(() => assert.equal(errors.length, 2));
-    assert.equal(writes[1].launchConfig.profile, "work");
-    await waitFor(() => assert.equal(screen.getByRole("alert").textContent, "Workspace update refused"));
-    assert.ok(screen.getByRole("button", { name: translate("projectLaunchConfig.save") }), "the dialog remains open for correction or retry");
+    assert.deepEqual(writes[1].launchConfig, { profile: "work", advisor: true });
   } finally {
     cleanup();
     globalThis.fetch = original.fetch;
@@ -73,8 +81,8 @@ test("a pinned project row names its node; other rows carry no node label", () =
   const row = (extra) => React.createElement(ProjectRow, {
     project: { path: "/srv/app", hostId: "h1" }, isActive: false, isExpanded: false, activity: undefined, tree: [], hiddenCount: 0,
     selectedSessionId: null, runningSessionIds: new Set(), unreadSessionIds: new Set(), exitedSessions: new Map(), relativeTimeNow: 0,
-    onActivate: noop, onToggleExpand: noop, onRemoveProject: noop, onEditLaunchConfig: noop, onUpdatePresentation: noop,
-    onDragProjectChange: noop, onDropProject: noop, onMoveProject: noop, pinnable: false, onTogglePin: noop, isDragTarget: false,
+    onActivate: noop, onToggleExpand: noop, onRemoveProject: noop, onOpenRename: noop, onToggleAdvisor: async () => {},
+    onMoveProject: noop, pinnable: false, onTogglePin: noop, dragKey: "/srv/app", dragGroup: "h1", isDragging: false, dropPosition: null,
     removeBusy: false, onSelectSession: noop, ...extra,
   });
   try {
@@ -128,6 +136,7 @@ test("the sidebar orders a cluster's pool projects and its members' projects as 
     return Response.json({});
   };
   try {
+    window.localStorage.setItem("omp-web:project-sort", "none");
     const { container } = render(React.createElement(SessionSidebar, {
       selectedSessionId: null, skipInitialProjectSelection: true,
       onSelectSession() {}, addProjectOpen: false, setAddProjectOpen() {}, usageVisible: false,
@@ -148,8 +157,9 @@ test("the sidebar orders a cluster's pool projects and its members' projects as 
     const originalError = toast.error;
     toast.error = (message) => { errors.push(message); };
     try {
-      fireEvent.click(container.querySelectorAll(`[aria-label="${translate("commandPalette.actions")}"]`)[0]);
-      fireEvent.click(await screen.findByRole("menuitem", { name: translate("projects.moveDown") }));
+      const headers = container.querySelectorAll(".sidebar-project-header");
+      assert.ok(container.querySelector(`[aria-label="${translate("commandPalette.actions")}"]`), "hover actions button renders directly");
+      fireEvent.keyDown(headers[0], { key: "ArrowDown", altKey: true });
       await waitFor(() => assert.equal(errors.length, 1));
       assert.deepEqual(errors, [translate("projects.reorderFailed")]);
       assert.deepEqual(writes, [
@@ -157,8 +167,7 @@ test("the sidebar orders a cluster's pool projects and its members' projects as 
         { updates: [{ cwd: "/l", sortOrder: 1 }] },
       ]);
       // Moving the offline member's own project would change its store: refused before anything is written.
-      fireEvent.click(container.querySelectorAll(`[aria-label="${translate("commandPalette.actions")}"]`)[2]);
-      fireEvent.click(await screen.findByRole("menuitem", { name: translate("projects.moveUp") }));
+      fireEvent.keyDown(headers[2], { key: "ArrowUp", altKey: true });
       await waitFor(() => assert.equal(errors.length, 2));
       assert.match(errors[1], /Build box/);
       assert.equal(writes.length, 2, "nothing written for a move that needs an offline member");
@@ -167,6 +176,7 @@ test("the sidebar orders a cluster's pool projects and its members' projects as 
     }
   } finally {
     cleanup();
+    window.localStorage.removeItem("omp-web:project-sort");
     globalThis.fetch = original.fetch;
     globalThis.Worker = original.Worker;
     globalThis.SharedWorker = original.SharedWorker;
@@ -216,6 +226,64 @@ test("the sidebar refetches its projects and sessions when the loaded pools chan
     assert.equal(sessionLoads, sessionsBefore + 1, "a host joined");
   } finally {
     cleanup();
+    window.localStorage.removeItem("omp-web:project-sort");
+    globalThis.fetch = original.fetch;
+    globalThis.Worker = original.Worker;
+    globalThis.SharedWorker = original.SharedWorker;
+    window.matchMedia = original.matchMedia;
+  }
+});
+
+test("clicking a project row expands it and clicking again closes it", async () => {
+  const original = { fetch: globalThis.fetch, Worker: globalThis.Worker, SharedWorker: globalThis.SharedWorker, matchMedia: window.matchMedia };
+  globalThis.Worker = FakeWorker;
+  globalThis.SharedWorker = undefined;
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.localStorage.setItem("omp-web:expanded-projects", JSON.stringify([]));
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/hosts") return Response.json({ hosts: [{ id: "local", label: "", status: "online" }], pools: [] });
+    if (url.pathname === "/api/projects") return Response.json({ projects: [{ path: "/work/demo", hostId: "local" }] });
+    if (url.pathname === "/api/sessions") {
+      return Response.json({
+        sessions: [{
+          id: "sess-demo-1",
+          path: "/sessions/demo-1.jsonl",
+          cwd: "/work/demo",
+          projectRoot: "/work/demo",
+          name: "Demo Conversation",
+          created: "2026-12-03T10:00:00.000Z",
+          modified: "2026-12-03T11:00:00.000Z",
+          messageCount: 2,
+          firstMessage: "hi",
+        }],
+      });
+    }
+    return Response.json({});
+  };
+  try {
+    const { container } = render(React.createElement(SessionSidebar, {
+      selectedSessionId: null, skipInitialProjectSelection: true,
+      onSelectSession() {}, addProjectOpen: false, setAddProjectOpen() {},
+    }));
+    const identityBtn = await waitFor(() => {
+      const btn = container.querySelector(".sidebar-project-identity");
+      assert.ok(btn);
+      return btn;
+    });
+    assert.equal(identityBtn.getAttribute("aria-expanded"), "false");
+    assert.equal(screen.queryByText("Demo Conversation"), null);
+
+    fireEvent.click(identityBtn);
+    await waitFor(() => assert.equal(identityBtn.getAttribute("aria-expanded"), "true"));
+    assert.ok(screen.getByText("Demo Conversation"));
+
+    fireEvent.click(identityBtn);
+    await waitFor(() => assert.equal(identityBtn.getAttribute("aria-expanded"), "false"));
+    assert.equal(screen.queryByText("Demo Conversation"), null);
+  } finally {
+    cleanup();
+    window.localStorage.removeItem("omp-web:expanded-projects");
     globalThis.fetch = original.fetch;
     globalThis.Worker = original.Worker;
     globalThis.SharedWorker = original.SharedWorker;

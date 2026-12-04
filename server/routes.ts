@@ -4,6 +4,10 @@ import * as agentIdBashOutput from "@/app/api/agent/[id]/bash-output/route";
 import * as agentId from "@/app/api/agent/[id]/route";
 import * as agentNew from "@/app/api/agent/new/route";
 import * as agents from "@/app/api/agents/route";
+import * as appAuthDevices from "@/app/api/app-auth/devices/route";
+import * as appAuthLogin from "@/app/api/app-auth/login/route";
+import * as appAuthPair from "@/app/api/app-auth/pair/route";
+import * as appAuthPairRedeem from "@/app/api/app-auth/pair/redeem/route";
 import * as appInfo from "@/app/api/app-info/route";
 import * as appUpdateNotes from "@/app/api/app-update/notes/route";
 import * as appUpdate from "@/app/api/app-update/route";
@@ -24,6 +28,7 @@ import * as filesPath from "@/app/api/files/[...path]/route";
 import * as foxApprovalsIdDecide from "@/app/api/fox/approvals/[id]/decide/route";
 import * as foxApprovals from "@/app/api/fox/approvals/route";
 import * as foxBriefing from "@/app/api/fox/briefing/route";
+import * as foxMemory from "@/app/api/fox/memory/route";
 import * as foxMissionsIdEvidence from "@/app/api/fox/missions/[id]/evidence/route";
 import * as foxMissionsId from "@/app/api/fox/missions/[id]/route";
 import * as foxMissionsIdWorkbench from "@/app/api/fox/missions/[id]/workbench/route";
@@ -33,6 +38,7 @@ import * as foxRules from "@/app/api/fox/rules/route";
 import * as foxSettings from "@/app/api/fox/settings/route";
 import * as foxState from "@/app/api/fox/state/route";
 import * as foxWorkersSessionIdLive from "@/app/api/fox/workers/[sessionId]/live/route";
+import * as foxWorkspace from "@/app/api/fox/workspace/route";
 import * as gitDiff from "@/app/api/git/diff/route";
 import * as gitStatus from "@/app/api/git/status/route";
 import * as githubRepo from "@/app/api/github-repo/route";
@@ -51,6 +57,7 @@ import * as mcp from "@/app/api/mcp/route";
 import * as mediaHash from "@/app/api/media/[hash]/route";
 import * as modelRoles from "@/app/api/model-roles/route";
 import * as modelsConfigCatalog from "@/app/api/models-config/catalog/route";
+import * as modelsConfigDiscover from "@/app/api/models-config/discover/route";
 import * as modelsConfig from "@/app/api/models-config/route";
 import * as modelsConfigTest from "@/app/api/models-config/test/route";
 import * as models from "@/app/api/models/route";
@@ -59,11 +66,15 @@ import * as notificationsDevices from "@/app/api/notifications/devices/route";
 import * as notificationsHistory from "@/app/api/notifications/history/route";
 import * as notificationsPresence from "@/app/api/notifications/presence/route";
 import * as notificationsTest from "@/app/api/notifications/test/route";
+import * as ompAgentDirs from "@/app/api/omp-agent-dirs/route";
+import * as ompMemoryDistill from "@/app/api/omp-memory/distill/route";
+import * as ompMemory from "@/app/api/omp-memory/route";
 import * as ompSettings from "@/app/api/omp-settings/route";
 import * as ompUpdate from "@/app/api/omp-update/route";
 import * as ompVersion from "@/app/api/omp-version/route";
 import * as plugins from "@/app/api/plugins/route";
 import * as projectsClone from "@/app/api/projects/clone/route";
+import * as projectsRename from "@/app/api/projects/rename/route";
 import * as projects from "@/app/api/projects/route";
 import * as providerUsage from "@/app/api/provider-usage/route";
 import * as providersEnable from "@/app/api/providers/enable/route";
@@ -124,6 +135,10 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "agent/[id]": agentId,
   "agent/new": agentNew,
   "agents": agents,
+  "app-auth/devices": appAuthDevices,
+  "app-auth/login": appAuthLogin,
+  "app-auth/pair": appAuthPair,
+  "app-auth/pair/redeem": appAuthPairRedeem,
   "app-info": appInfo,
   "app-update/notes": appUpdateNotes,
   "app-update": appUpdate,
@@ -144,6 +159,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/approvals/[id]/decide": foxApprovalsIdDecide,
   "fox/approvals": foxApprovals,
   "fox/briefing": foxBriefing,
+  "fox/memory": foxMemory,
   "fox/missions/[id]/evidence": foxMissionsIdEvidence,
   "fox/missions/[id]": foxMissionsId,
   "fox/missions/[id]/workbench": foxMissionsIdWorkbench,
@@ -153,6 +169,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/settings": foxSettings,
   "fox/state": foxState,
   "fox/workers/[sessionId]/live": foxWorkersSessionIdLive,
+  "fox/workspace": foxWorkspace,
   "git/diff": gitDiff,
   "git/status": gitStatus,
   "github-repo": githubRepo,
@@ -171,6 +188,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "media/[hash]": mediaHash,
   "model-roles": modelRoles,
   "models-config/catalog": modelsConfigCatalog,
+  "models-config/discover": modelsConfigDiscover,
   "models-config": modelsConfig,
   "models-config/test": modelsConfigTest,
   "models": models,
@@ -179,11 +197,15 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "notifications/history": notificationsHistory,
   "notifications/presence": notificationsPresence,
   "notifications/test": notificationsTest,
+  "omp-agent-dirs": ompAgentDirs,
+  "omp-memory/distill": ompMemoryDistill,
+  "omp-memory": ompMemory,
   "omp-settings": ompSettings,
   "omp-update": ompUpdate,
   "omp-version": ompVersion,
   "plugins": plugins,
   "projects/clone": projectsClone,
+  "projects/rename": projectsRename,
   "projects": projects,
   "provider-usage": providerUsage,
   "providers/enable": providersEnable,

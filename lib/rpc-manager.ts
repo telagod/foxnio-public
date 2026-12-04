@@ -14,12 +14,22 @@ import {
   AGENT_TOOL_DEFINITIONS,
   AGENT_TOOL_NAMES,
   AgentToolGuard,
+  FOX_DISTILL_READ_TOOL_DEFINITIONS,
+  FOX_DISTILL_TOOL_NAMES,
+  FOX_DISTILL_WRITE_TOOL_DEFINITIONS,
+  FOX_DISTILL_WRITE_TOOL_NAMES,
+  FOX_MEMORY_TOOL_DEFINITIONS,
+  FOX_MEMORY_TOOL_NAMES,
   executeAgentTool,
+  executeFoxDistillTool,
+  executeFoxMemoryTool,
   type AgentToolContext,
   type AgentToolDeliverInput,
   type AgentToolDeliverResult,
   type AgentToolSessionOps,
 } from "./agent-tools";
+import { isFoxWorkspacePath } from "./fox/workspace-path";
+import { addWorktree } from "./worktree";
 import type { AgentToolHost } from "./agent-tool-hosts";
 import { createGithubToolOps, GITHUB_REPLAY_SAFE_TOOLS, GITHUB_TOOL_NAMES } from "./github/tools";
 import { markShuttingDown, recordRunningSessions, resumeOnHostLink, takeInterruptedSessions, type InterruptibleSession } from "./session-resume";
@@ -34,6 +44,7 @@ import { eventWithToolResultImageUrls } from "./media-cache";
 import type {
   BashResultInfo,
   ExtensionUiResponse,
+  HostToolDefinition,
   OmpModel,
   RpcAskDialogQuestion,
   RpcAvailableSlashCommand,
@@ -52,6 +63,31 @@ import { loadPools, poolProjectBindings } from "./hosts/pools";
 import { PoolStartError, startPooledSession } from "./hosts/pool-starts";
 import { comparableProjectPath } from "./comparable-path";
 import type { SessionLiveSnapshot, SessionLiveToolEvent, SessionStreamCursor } from "./session-sync";
+
+function serverHostTools(cwd: string): HostToolDefinition[] {
+  const agentToolsOn = loadWebServerSettings().agentToolsEnabled;
+  const tools: HostToolDefinition[] = [];
+  if (agentToolsOn) {
+    tools.push(...AGENT_TOOL_DEFINITIONS);
+  }
+  const isFox = isFoxWorkspacePath(cwd);
+  if (agentToolsOn || isFox) {
+    tools.push(...FOX_MEMORY_TOOL_DEFINITIONS, ...FOX_DISTILL_READ_TOOL_DEFINITIONS);
+  }
+  if (isFox) {
+    tools.push(...FOX_DISTILL_WRITE_TOOL_DEFINITIONS);
+  }
+  return tools;
+}
+
+function generateFoxWorktreeBranch(name?: string): string {
+  const slug = (name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32) || "task";
+  return `fox/${slug}-${randomUUID().slice(0, 6)}`;
+}
 
 // ============================================================================
 // Types
@@ -1102,7 +1138,7 @@ export class AgentSessionWrapper {
       // Frames omp sent during the handshake are live: its agent tool calls there run normally.
       this.proc.release();
       this.adoptionReplay = undefined;
-      if (this.hostOwnedLifecycle && loadWebServerSettings().agentToolsEnabled) {
+      if (this.hostOwnedLifecycle && serverHostTools(this.cwd).length > 0) {
         await this.dispatchCommand({ type: "set_host_tools", tools: this.registeredHostTools ?? [] });
       }
     } finally {
@@ -1495,6 +1531,34 @@ export class AgentSessionWrapper {
         // Server-side agent tools (#275) are answered here, before any
         // browser routing, so they work with no tab open. A disabled gate
         // is an explicit error, not a silent hang and not a browser call.
+        if (id && toolName && FOX_MEMORY_TOOL_NAMES.has(toolName)) {
+          this.answerFoxMemoryTool(event, sourceProc);
+          return;
+        }
+        if (id && toolName && FOX_DISTILL_TOOL_NAMES.has(toolName)) {
+          if (FOX_DISTILL_WRITE_TOOL_NAMES.has(toolName)) {
+            if (!isFoxWorkspacePath(this.cwd)) {
+              this.proc.sendFrame({
+                type: "host_tool_result",
+                id,
+                isError: true,
+                result: { content: [{ type: "text", text: "FOX knowledge write tools are only available in the FOX workspace." }] },
+              });
+              return;
+            }
+            if (this.replaying) {
+              this.proc.sendFrame({
+                type: "host_tool_result",
+                id,
+                isError: true,
+                result: { content: [{ type: "text", text: unknownOutcome(toolName) }] },
+              });
+              return;
+            }
+          }
+          void this.answerFoxDistillTool(event, sourceProc);
+          return;
+        }
         if (id && toolName && AGENT_TOOL_NAMES.has(toolName)) {
           // Independent pooled creations have durable native-request identity; other mutations stay unknown.
           if (this.replaying && toolName !== "list_sessions" && !GITHUB_REPLAY_SAFE_TOOLS.has(toolName) && (toolName !== "new_session" || !loadWebServerSettings().agentToolsEnabled)) {
@@ -2167,6 +2231,70 @@ export class AgentSessionWrapper {
     });
   }
 
+  /** Answer a read-only cross-bank Mnemopi memory tool call on the server. */
+  private answerFoxMemoryTool(event: UnsequencedAgentEvent, sourceProc: RpcProcess): void {
+    const id = typeof event.id === "string" ? event.id : "";
+    const toolName = typeof event.toolName === "string" ? event.toolName : "";
+    if (!id) return;
+    const sendResult = (text: string, isError = false) => {
+      sourceProc.sendFrame({
+        type: "host_tool_result",
+        id,
+        isError,
+        result: { content: [{ type: "text", text }] },
+      });
+    };
+    if (!this._alive || sourceProc === this.restartingProc) {
+      sendResult(this._alive ? RESTARTING_MESSAGE : "Session is no longer running", true);
+      return;
+    }
+    try {
+      const args = event.arguments && typeof event.arguments === "object" ? event.arguments as Record<string, unknown> : {};
+      const result = executeFoxMemoryTool(toolName, args);
+      sendResult(typeof result === "string" ? result : JSON.stringify(result));
+    } catch (error) {
+      sendResult(error instanceof Error ? error.message : String(error), true);
+    }
+  }
+
+  /** Answer FOX distillation & guarded memory/knowledge curation tools on the server. */
+  private async answerFoxDistillTool(event: UnsequencedAgentEvent, sourceProc: RpcProcess): Promise<void> {
+    const id = typeof event.id === "string" ? event.id : "";
+    const toolName = typeof event.toolName === "string" ? event.toolName : "";
+    if (!id) return;
+    const sendResult = (text: string, isError = false) => {
+      sourceProc.sendFrame({
+        type: "host_tool_result",
+        id,
+        isError,
+        result: { content: [{ type: "text", text }] },
+      });
+    };
+    if (!this._alive || sourceProc === this.restartingProc) {
+      sendResult(this._alive ? RESTARTING_MESSAGE : "Session is no longer running", true);
+      return;
+    }
+    const sourceSessionId = this.sessionId;
+    const sourceSessionFile = this._sessionFile;
+    const cancel = new AbortController();
+    const sendToolResult = (text: string, isError = false) => {
+      if (cancel.signal.aborted && (this.sessionId !== sourceSessionId || this._sessionFile !== sourceSessionFile)) return;
+      sendResult(text, isError);
+    };
+    this.serverToolCalls.set(id, cancel);
+    try {
+      const args = event.arguments && typeof event.arguments === "object" ? event.arguments as Record<string, unknown> : {};
+      const result = await executeFoxDistillTool(toolName, args, {
+        confirm: (title) => this.confirmFromServer(title, undefined, cancel.signal),
+      });
+      sendToolResult(typeof result === "string" ? result : JSON.stringify(result));
+    } catch (error) {
+      sendToolResult(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      if (this.serverToolCalls.get(id) === cancel) this.serverToolCalls.delete(id);
+    }
+  }
+
   /**
    * Answer a server-side agent tool call (#275) from this wrapper's child.
    * Runs on the server, with no browser involved, and answers directly
@@ -2214,7 +2342,7 @@ export class AgentSessionWrapper {
         signal: cancel.signal,
       };
       if (this.replaying && toolName === "new_session" && (
-        args.shareWorkspace === true || args.host != null || !poolProjectBindings(loadPools()).get(this.host.id)?.size
+        args.shareWorkspace === true || args.worktree === true || args.host != null || !poolProjectBindings(loadPools()).get(this.host.id)?.size
       )) throw new Error(AGENT_TOOL_UNKNOWN_OUTCOME);
       const result = await executeAgentTool(toolName, args, createAgentToolOps(context, this.replaying), context);
       sendToolResult(typeof result === "string" ? result : JSON.stringify(result));
@@ -2657,7 +2785,7 @@ export class AgentSessionWrapper {
         if (this.hostOwnedLifecycle) {
           if (this.registeredHostTools !== null) {
             await this.dispatchCommand({ type: "set_host_tools", tools: this.registeredHostTools });
-          } else if (loadWebServerSettings().agentToolsEnabled) {
+          } else if (serverHostTools(this.cwd).length > 0) {
             // Like initial startup, a runtime that never accepted host tools may reject this optional registration.
             await this.dispatchCommand({ type: "set_host_tools", tools: [] }).catch(() => {});
           }
@@ -3157,13 +3285,11 @@ export class AgentSessionWrapper {
       case "set_host_tools": {
         const tools = Array.isArray(command.tools) ? command.tools as Array<{ name?: unknown; [key: string]: unknown }> : [];
         const valid = tools.filter((t) => typeof t.name === "string" && t.name);
-        // Merge the server agent tools (#275) into every registration when
-        // the gate is on, so a later UI registration cannot drop them and
-        // a no-tab session keeps them after its startup registration.
-        // With the gate off the registration is exactly what the caller
-        // asked for, so existing behavior and tests are unchanged.
-        const merged = loadWebServerSettings().agentToolsEnabled
-          ? [...valid, ...AGENT_TOOL_DEFINITIONS.filter((t) => !valid.some((v) => v.name === t.name))]
+        // Merge server host tools (agent tools + FOX cross-bank memory tools)
+        // so later UI registrations cannot drop them.
+        const extra = serverHostTools(this.cwd);
+        const merged = extra.length > 0
+          ? [...valid, ...extra.filter((t) => !valid.some((v) => v.name === t.name))]
           : valid;
         if (this.hostOwnedLifecycle) {
           const previousNames = this.hostToolNames;
@@ -3174,7 +3300,12 @@ export class AgentSessionWrapper {
             this.hostToolNames = previousNames;
             throw error;
           }
-          this.registeredHostTools = valid.filter((tool) => !AGENT_TOOL_NAMES.has(tool.name as string));
+          this.registeredHostTools = valid.filter(
+            (tool) =>
+              !AGENT_TOOL_NAMES.has(tool.name as string)
+              && !FOX_MEMORY_TOOL_NAMES.has(tool.name as string)
+              && !FOX_DISTILL_TOOL_NAMES.has(tool.name as string),
+          );
           this.hostToolsUnknown = false;
           return null;
         }
@@ -3182,7 +3313,12 @@ export class AgentSessionWrapper {
         await this.proc.sendCommand({ type: "set_host_tools", tools: merged }, undefined, (success) => {
           if (!success) return;
           this.hostToolNames = new Set(merged.map((t) => t.name as string));
-          this.registeredHostTools = valid.filter((tool) => !AGENT_TOOL_NAMES.has(tool.name as string));
+          this.registeredHostTools = valid.filter(
+            (tool) =>
+              !AGENT_TOOL_NAMES.has(tool.name as string)
+              && !FOX_MEMORY_TOOL_NAMES.has(tool.name as string)
+              && !FOX_DISTILL_TOOL_NAMES.has(tool.name as string),
+          );
           // omp now knows exactly these: an adopted child's lost registration is replaced.
           this.hostToolsUnknown = false;
         });
@@ -3205,8 +3341,9 @@ export class AgentSessionWrapper {
           this.hostUriSchemes = new Map(schemes.filter((entry) => typeof entry.scheme === "string" && entry.scheme).map((entry) => [entry.scheme as string, { writable: entry.writable === true }]));
           try {
             const tools = this.registeredHostTools ?? [];
-            const merged = loadWebServerSettings().agentToolsEnabled
-              ? [...tools, ...AGENT_TOOL_DEFINITIONS.filter((tool) => !tools.some((entry) => entry.name === tool.name))]
+            const extra = serverHostTools(this.cwd);
+            const merged = extra.length > 0
+              ? [...tools, ...extra.filter((tool) => !tools.some((entry) => entry.name === tool.name))]
               : tools;
             await this.proc.transport.setHostTools!(merged, [...this.hostUriSchemes].map(([scheme, { writable }]) => ({ scheme, writable: writable === true })));
           } catch (error) {
@@ -3480,6 +3617,28 @@ export async function restartAllRpcSessions(): Promise<number> {
   return sessions.length;
 }
 
+/**
+ * Stop idle live omp children whose cwd matches a renamed workspace root so
+ * they do not keep writing under the old directory. Returns blockedByRunning > 0
+ * without disposing anything if any matching session has an active turn.
+ */
+export async function releaseIdleRpcSessionsUnder(
+  rootPath: string,
+  matches: (cwd: string, root: string) => boolean,
+): Promise<{ blockedByRunning: number; released: number }> {
+  const matching = [...new Set(getRegistry().values())].filter(
+    (session) => session.host.id === LOCAL_HOST_ID && session.isAlive() && matches(session.cwd, rootPath),
+  );
+  const running = matching.filter((session) => session.isRunning());
+  if (running.length > 0) {
+    return { blockedByRunning: running.length, released: 0 };
+  }
+  if (matching.length > 0) {
+    await Promise.all(matching.map((session) => session.destroyAndWait("workspace-renamed", true)));
+  }
+  return { blockedByRunning: 0, released: matching.length };
+}
+
 // ----------------------------------------------------------------------------
 // Running-status broadcaster
 //
@@ -3716,8 +3875,20 @@ function createAgentToolOps(source: AgentToolContext, replaying: boolean): Agent
       const host = getHost(input.hostId);
       if (!host) throw new Error(`Unknown host: ${input.hostId}`);
       if (!(await authorizeHost(host))) throw new Error(`The user declined to start a session on ${host.label}.`);
+      let launchCwd = input.cwd;
+      let createdWorktreeBranch: string | undefined;
+      if (input.worktree) {
+        if (host.id !== LOCAL_HOST_ID) {
+          throw new Error("Standalone worktree creation via new_session is only supported on the local host.");
+        }
+        const branchName = input.branch?.trim() || generateFoxWorktreeBranch(input.name);
+        const worktreeResult = await addWorktree(input.cwd, branchName);
+        launchCwd = worktreeResult.path;
+        createdWorktreeBranch = worktreeResult.branch;
+        allowFileRoot(launchCwd);
+      }
       const preparing = !!(input.prompt || input.name || (input.provider && input.modelId));
-      const started = await startNewRpcSession(host, input.cwd, undefined, undefined, preparing);
+      const started = await startNewRpcSession(host, launchCwd, undefined, undefined, preparing);
       if (!started.ok) throw new Error(started.error);
       const { session, realSessionId } = started.value;
       try {
@@ -3732,7 +3903,8 @@ function createAgentToolOps(source: AgentToolContext, replaying: boolean): Agent
       return {
         sessionId: realSessionId,
         sessionName: input.name ?? null,
-        session: { id: realSessionId, name: input.name ?? null, hostId: host.id, hostLabel: host.label, cwd: input.cwd },
+        ...(createdWorktreeBranch ? { worktreeBranch: createdWorktreeBranch } : {}),
+        session: { id: realSessionId, name: input.name ?? null, hostId: host.id, hostLabel: host.label, cwd: launchCwd },
       };
     },
 
@@ -4010,8 +4182,9 @@ export async function startRpcSession(
       // later UI registration, so this never drops the UI tools. Older omp
       // builds without host tools simply reject the registration; ignore
       // that the way the UI registration does.
-      if (!created.hostOwnedLifecycle && loadWebServerSettings().agentToolsEnabled) {
-        await created.send({ type: "set_host_tools", tools: AGENT_TOOL_DEFINITIONS }).catch(() => {});
+      const startupTools = serverHostTools(spawned.cwd);
+      if (!created.hostOwnedLifecycle && startupTools.length > 0) {
+        await created.send({ type: "set_host_tools", tools: startupTools }).catch(() => {});
       }
     } catch (error) {
       if (creationId !== undefined) {

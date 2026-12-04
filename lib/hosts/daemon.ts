@@ -33,7 +33,7 @@ import { createWorkspaceService, type WorkspaceService } from "./workspace-ops";
 import { grantWorkspaceRoot, invalidateWorkspaceRoots } from "./workspace-roots";
 export { nextRedialDelay };
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
-const log = (message: string) => console.error("[ompweb host] " + message);
+const log = (message: string) => console.error("[foxnio host] " + message);
 /** realpath of the longest existing prefix; null when a component is a dangling symlink. */
 function canonicalPath(path: string): string | null {
   try {
@@ -107,7 +107,7 @@ const OMP_VERSION_RETRY_MAX_MS = 5 * 60_000;
 export function runHostDaemon(options: DaemonOptions): HostDaemon {
   const explicit = options.url !== undefined && options.token !== undefined ? [{ url: options.url, token: options.token }] : options.links;
   const initial = explicit ?? readHostLinks();
-  for (const link of initial) if (!dialable(link.url, options.allowHttp)) throw new Error("ompweb host needs an https:// server URL (http:// only for loopback, or with --allow-http)");
+  for (const link of initial) if (!dialable(link.url, options.allowHttp)) throw new Error("foxnio host needs an https:// server URL (http:// only for loopback, or with --allow-http)");
   const primaryUrl = (explicit?.[0]?.url ?? readHostLogin()?.url ?? initial[0]?.url)?.replace(/\/+$/, "");
   const links = new Map<string, DaemonLink>();
   const maintenanceLinks = new Map<string, DaemonMaintenance>();
@@ -237,6 +237,13 @@ export function runHostDaemon(options: DaemonOptions): HostDaemon {
       drained = false;
       if (wasDrained) void uploadRetention.start();
       recover();
+    } else if (command === "reconnect") {
+      if (!stopped) {
+        reconcile();
+        for (const link of links.values()) {
+          if (!link.isUp()) link.nudge();
+        }
+      }
     }
     return { pid: process.pid, version: packageJson.version, protocol: LINK_PROTOCOL_VERSION,
       linked: !stopped && [...links.values()].some(link => link.isUp()),

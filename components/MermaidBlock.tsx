@@ -283,7 +283,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
           fontSize: "var(--chat-code-font-size)",
           lineHeight: 1.62,
           overflowX: "auto",
-          backgroundColor: "color-mix(in srgb, var(--bg) 88%, var(--bg-panel))",
+          backgroundColor: "var(--bg-code)",
         }}>
           <code style={{ fontFamily: "var(--font-mono)" }}>{code}</code>
         </pre>
