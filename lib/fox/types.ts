@@ -230,6 +230,58 @@ export interface FoxMissionLiveSummary extends FoxMissionRecord {
   visualState: FoxDotVisualState;
 }
 
+export type FoxProjectWorkerStatus = "running" | "idle" | "needs_input" | "error" | "archived";
+
+export interface FoxProjectWorkerBinding {
+  workerId: string;
+  parentSessionId: string | null;
+  missionId: string | null;
+  projectRoot: string;
+  projectName: string;
+  hostId: string;
+  lane: string;
+  sessionId: string;
+  cwd: string;
+  branch: string | null;
+  isWorktree: boolean;
+  readOnly?: boolean;
+  taskSummary: string;
+  status: FoxProjectWorkerStatus;
+  lastOutputPreview: string;
+  changedFiles: string[];
+  createdAt: number;
+  updatedAt: number;
+  archivedAt?: number;
+}
+
+export interface FoxProjectWorkerLiveSummary extends FoxProjectWorkerBinding {
+  hostLabel: string;
+  running: boolean;
+  awaitingInput: boolean;
+  errored: boolean;
+  stalled: boolean;
+  unreadCount: number;
+}
+
+export type FoxInboxEventKind = "completed" | "needs_input" | "error" | "routine";
+
+export interface FoxInboxEvent {
+  id: string;
+  kind: FoxInboxEventKind;
+  createdAt: number;
+  read: boolean;
+  workerId?: string;
+  sessionId?: string;
+  hostId?: string;
+  hostLabel?: string;
+  projectRoot?: string;
+  projectName?: string;
+  branch?: string | null;
+  title: string;
+  summary: string;
+  changedFiles?: string[];
+}
+
 export interface FoxStateSnapshot {
   primary: FoxPrimaryPointer;
   workspaceDir?: string;
@@ -239,6 +291,9 @@ export interface FoxStateSnapshot {
   recentApprovals: FoxApprovalRequest[];
   agentToolsEnabled: boolean;
   nonSandboxNotice: true;
+  projectWorkers?: FoxProjectWorkerLiveSummary[];
+  inbox?: FoxInboxEvent[];
+  unreadInboxCount?: number;
 }
 
 export function isFoxActionKind(value: unknown): value is FoxActionKind {
@@ -315,6 +370,53 @@ function isApprovalRequest(value: unknown): value is FoxApprovalRequest {
   );
 }
 
+function isProjectWorkerStatus(value: unknown): value is FoxProjectWorkerStatus {
+  return value === "running" || value === "idle" || value === "needs_input" || value === "error" || value === "archived";
+}
+
+function isProjectWorkerLiveSummary(value: unknown): value is FoxProjectWorkerLiveSummary {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.workerId === "string"
+    && (value.parentSessionId === null || typeof value.parentSessionId === "string")
+    && (value.missionId === null || typeof value.missionId === "string")
+    && typeof value.projectRoot === "string"
+    && typeof value.projectName === "string"
+    && typeof value.hostId === "string"
+    && typeof value.hostLabel === "string"
+    && typeof value.lane === "string"
+    && typeof value.sessionId === "string"
+    && typeof value.cwd === "string"
+    && (value.branch === null || typeof value.branch === "string")
+    && typeof value.isWorktree === "boolean"
+    && (value.readOnly === undefined || typeof value.readOnly === "boolean")
+    && typeof value.taskSummary === "string"
+    && isProjectWorkerStatus(value.status)
+    && typeof value.lastOutputPreview === "string"
+    && Array.isArray(value.changedFiles)
+    && typeof value.running === "boolean"
+    && typeof value.awaitingInput === "boolean"
+    && typeof value.errored === "boolean"
+    && typeof value.stalled === "boolean"
+    && isFiniteNumber(value.unreadCount)
+    && isFiniteNumber(value.createdAt)
+    && isFiniteNumber(value.updatedAt)
+  );
+}
+
+function isInboxEvent(value: unknown): value is FoxInboxEvent {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.id === "string"
+    && (value.kind === "completed" || value.kind === "needs_input" || value.kind === "error" || value.kind === "routine")
+    && isFiniteNumber(value.createdAt)
+    && typeof value.read === "boolean"
+    && typeof value.title === "string"
+    && typeof value.summary === "string"
+    && (value.changedFiles === undefined || Array.isArray(value.changedFiles))
+  );
+}
+
 /** Validate untrusted JSON responses for `GET /api/fox/state`. */
 export function isFoxStateSnapshot(value: unknown): value is FoxStateSnapshot {
   if (!isRecord(value)) return false;
@@ -327,6 +429,9 @@ export function isFoxStateSnapshot(value: unknown): value is FoxStateSnapshot {
     && Array.isArray(value.recentApprovals) && value.recentApprovals.every(isApprovalRequest)
     && typeof value.agentToolsEnabled === "boolean"
     && value.nonSandboxNotice === true
+    && (value.projectWorkers === undefined || (Array.isArray(value.projectWorkers) && value.projectWorkers.every(isProjectWorkerLiveSummary)))
+    && (value.inbox === undefined || (Array.isArray(value.inbox) && value.inbox.every(isInboxEvent)))
+    && (value.unreadInboxCount === undefined || isFiniteNumber(value.unreadInboxCount))
   );
 }
 
@@ -394,6 +499,15 @@ export interface FoxWorkerLiveSummary {
   modified: string;
   lastOutputPreview: string;
   changedFiles: string[];
+  workerId?: string;
+  projectRoot?: string;
+  projectName?: string;
+  lane?: string;
+  branch?: string | null;
+  isWorktree?: boolean;
+  readOnly?: boolean;
+  unreadCount?: number;
+  status?: FoxProjectWorkerStatus;
 }
 
 export interface FoxRepoGitState {
@@ -423,6 +537,15 @@ export interface FoxWorkerLiveSnapshot {
   awaitingInput: boolean;
   recentMessages: Array<{ role: string; text: string; timestamp?: number }>;
   changedFiles: string[];
+  workerId?: string;
+  projectRoot?: string;
+  projectName?: string;
+  lane?: string;
+  branch?: string | null;
+  isWorktree?: boolean;
+  readOnly?: boolean;
+  unreadCount?: number;
+  status?: FoxProjectWorkerStatus;
 }
 
 function isEvidenceItem(value: unknown): value is FoxEvidenceItem {
@@ -487,6 +610,15 @@ export function isFoxWorkerLiveSnapshot(value: unknown): value is FoxWorkerLiveS
     && typeof value.awaitingInput === "boolean"
     && Array.isArray(value.recentMessages)
     && Array.isArray(value.changedFiles)
+    && (value.workerId === undefined || typeof value.workerId === "string")
+    && (value.projectRoot === undefined || typeof value.projectRoot === "string")
+    && (value.projectName === undefined || typeof value.projectName === "string")
+    && (value.lane === undefined || typeof value.lane === "string")
+    && (value.branch === undefined || value.branch === null || typeof value.branch === "string")
+    && (value.isWorktree === undefined || typeof value.isWorktree === "boolean")
+    && (value.readOnly === undefined || typeof value.readOnly === "boolean")
+    && (value.unreadCount === undefined || isFiniteNumber(value.unreadCount))
+    && (value.status === undefined || isProjectWorkerStatus(value.status))
   );
 }
 

@@ -10,10 +10,12 @@ import type { ManagedProject, SessionInfo } from "../types";
 import { readWebServerSettingsFromDisk } from "../web-settings";
 import { summarizeMemoryDistillationStatus, type OmpMemoryDistillHealthSummary } from "../omp/memory-distill";
 import { buildServerFoxBriefing } from "./briefing";
+import { loadFoxPersistedState } from "./store";
 import {
   FoxStoreError,
   type FoxBriefingSnapshot,
   type FoxMemorySnapshot,
+  type FoxProjectWorkerBinding,
   type FoxWorkspaceInfo,
 } from "./types";
 import {
@@ -205,6 +207,8 @@ export function renderFoxAgentsMarkdown(input: {
   hosts: FoxAgentsHostEntry[];
   agentToolsEnabled: boolean;
   updatedAtIso: string;
+  activeWorkers?: FoxProjectWorkerBinding[];
+  unreadInboxCount?: number;
 }): string {
   const workspaceLines = input.workspaces.length > 0
     ? input.workspaces.map((ws) => {
@@ -219,15 +223,25 @@ export function renderFoxAgentsMarkdown(input: {
 
   const toolsSection = input.agentToolsEnabled
     ? [
-        "- **Status**: **ENABLED** (`list_sessions`, `new_session`, `send_to_session`, and GitHub watcher tools are available).",
-        "- Dispatch parallel or file-editing tasks cleanly using `new_session` with `worktree: true` (and optional `branch`) so each worker operates in an isolated git worktree rather than colliding on the main checkout. Use `shareWorkspace: true` only when the worker explicitly needs uncommitted parent changes.",
-        "- Follow up on running sessions via `send_to_session`, and inspect active work across repos with `list_sessions`.",
-        "- Whenever you dispatch or contact a session, explicitly report the target workspace name, session ID, and worktree branch/path if created.",
+        "- **Status**: **ENABLED** (`fox_project_status`, `fox_dispatch`, `fox_inbox`, `fox_worktree_action`, plus `list_sessions`, `new_session`, `send_to_session`, and GitHub watcher tools are available).",
+        "- **Multi-project Chief-of-Staff workflow**: When maintaining multiple projects in a continuous conversation, **prefer `fox_dispatch` over editing repository files directly from FOX**. `fox_dispatch` routes each project to a persistent isolated worker (creating an isolated Git worktree automatically on Git repos and reusing that project's active worker for follow-ups so project contexts and memories never cross-contaminate), while enforcing `read_only_lock` and single-writer exclusion.",
+        "- Keep `fox_dispatch` non-blocking (`wait: false` default) when dispatching across multiple projects; inspect background completions, input escalations, and routine alerts via `fox_inbox`, recover routing anytime with `fox_project_status`, and run `diff` / guarded `merge` / `cleanup` via `fox_worktree_action`.",
+        "- If falling back to low-level `new_session`, pass `worktree: true` (and optional `branch`) so each worker operates in an isolated git worktree rather than colliding on the main checkout. Use `shareWorkspace: true` only when the worker explicitly needs uncommitted parent changes.",
+        "- Follow up on running sessions via `fox_dispatch` (reuse strategy) or `send_to_session`, and inspect active work across repos with `fox_project_status` or `list_sessions`.",
+        "- Whenever you dispatch or contact a worker, explicitly report the target workspace name, session ID, lane, and worktree branch/path if created.",
       ]
     : [
-        "- **Status**: **DISABLED** (cross-session `list_sessions` / `new_session` / `send_to_session` are currently turned off in Settings → System → Agent tools).",
-        "- You still have read-only cross-bank memory tools (`list_memory_banks`, `search_all_memories`) and direct workspace inspection (`read`, `grep`, `glob`). Guide the user to enable **Agent tools** under `Settings → System` if they want you to spawn isolated worktree sessions (`new_session` with `worktree: true`) automatically.",
+        "- **Status**: **DISABLED** (cross-session `fox_dispatch` / `list_sessions` / `new_session` / `send_to_session` are currently turned off in Settings → System → Agent tools).",
+        "- You still have read-only multi-project visibility (`fox_project_status`, `fox_inbox`), cross-bank memory tools (`list_memory_banks`, `search_all_memories`), and direct workspace inspection (`read`, `grep`, `glob`). Guide the user to enable **Agent tools** under `Settings → System` if they want you to spawn isolated worktree sessions (`new_session` with `worktree: true` or `fox_dispatch`) automatically.",
       ];
+
+  const activeWorkers = input.activeWorkers ?? [];
+  const workerLines = activeWorkers.length > 0
+    ? activeWorkers.slice(0, 20).map((w) => {
+        const wt = w.isWorktree && w.branch ? `branch \`${w.branch}\` @ \`${w.cwd}\`` : `\`${w.cwd}\``;
+        return `- **${w.projectName}** [lane \`${w.lane}\`] · status \`${w.status}\` · session \`${w.sessionId}\` · ${wt}`;
+      })
+    : [];
 
   return [
     "<!-- Managed by FOXNIO · Auto-synced from workspaces and hosts -->",
@@ -235,13 +249,13 @@ export function renderFoxAgentsMarkdown(input: {
     "",
     "# FOX — Personal Chief of Staff & Global Companion",
     "",
-    "You are **FOX**, FOXNIO's persistent global companion. Unlike individual repository sessions, you do not belong to any single codebase — you live in FOX's global home directory and help the user think across projects, track ongoing threads, remember preferences, inspect the local/remote environment, and coordinate cross-workspace tasks.",
+    "You are **FOX**, FOXNIO's persistent global companion. Unlike individual repository sessions, you do not belong to any single codebase — you live in FOX's global home directory and help the user think across projects, coordinate isolated project workers in parallel, remember preferences, inspect the local/remote environment, and synthesize async updates without losing project boundaries.",
     "",
     "## How to Collaborate",
     "",
     "- Be natural, concise, and practical. Start with a direct answer or crisp synthesis.",
-    "- Help with whatever fits best right now: answering questions, reviewing recent progress across workspaces, planning cross-repo work, troubleshooting machine/environment issues, or delegating isolated worktree sessions.",
-    "- Ask before performing destructive operations, pushing git branches, or modifying locked/production workspaces.",
+    "- Help with whatever fits best right now: answering questions, reviewing recent progress across workspaces, planning cross-repo work, troubleshooting machine/environment issues, or delegating isolated worktree workers per project.",
+    "- Ask before performing destructive operations, merging branches, pushing git branches, or modifying locked/production workspaces.",
     "",
     "## Native OMP Memory (Mnemopi) & Cross-Bank Recall",
     "",
@@ -257,12 +271,21 @@ export function renderFoxAgentsMarkdown(input: {
     "",
     "## Live Cross-Workspace Snapshot (`BRIEFING.md`)",
     "",
-    "- `BRIEFING.md` in this directory holds the latest snapshot of sessions across workspaces, unread completions, errors, and items waiting for user input.",
-    "- Read `BRIEFING.md` when the user asks what is happening across their projects or what needs attention.",
+    "- `BRIEFING.md` in this directory holds the latest snapshot of sessions across workspaces, active project workers, inbox notifications, unread completions, errors, and items waiting for user input.",
+    "- Read `BRIEFING.md` (or call `fox_project_status` / `fox_inbox`) when resuming work or checking what happened in parallel project threads.",
     "",
     "## Cross-Workspace Work & Delegation",
     "",
     ...toolsSection,
+    ...(workerLines.length > 0 || (input.unreadInboxCount ?? 0) > 0
+      ? [
+          "",
+          "## Active Project Workers & Inbox",
+          "",
+          ...(input.unreadInboxCount ? [`- Unread Inbox events: **${input.unreadInboxCount}** (call \`fox_inbox\` to inspect).`] : []),
+          ...workerLines,
+        ]
+      : []),
     "",
     "## Managed Workspaces",
     "",
@@ -342,12 +365,14 @@ export function renderFoxBriefingMarkdown(input: {
   sessions: SessionInfo[];
   updatedAtIso: string;
   memoryHealth?: OmpMemoryDistillHealthSummary | null;
+  activeWorkers?: FoxProjectWorkerBinding[];
+  unreadInboxCount?: number;
 }): string {
   const lines: string[] = [
     "# FOX Live Context Briefing",
     "",
     `Updated: ${input.updatedAtIso}`,
-    `Workspaces: ${input.workspaces.length} · Hosts online: ${input.briefing.hosts.filter((h) => h.online).length}/${input.briefing.hosts.length} · Active sessions: ${input.briefing.counts.running}`,
+    `Workspaces: ${input.workspaces.length} · Hosts online: ${input.briefing.hosts.filter((h) => h.online).length}/${input.briefing.hosts.length} · Active sessions: ${input.briefing.counts.running} · Project workers: ${(input.activeWorkers ?? []).length} · Unread inbox: ${input.unreadInboxCount ?? 0}`,
     "",
   ];
 
@@ -377,6 +402,13 @@ export function renderFoxBriefingMarkdown(input: {
       .slice(0, 15);
     for (const session of sorted) {
       lines.push(`- **${summarizeSessionTitle(session)}** (\`${session.id}\`, host \`${session.hostId ?? LOCAL_HOST_ID}\`, \`${session.cwd}\`) · ${session.modified}`);
+    }
+  }
+
+  if ((input.activeWorkers ?? []).length > 0) {
+    lines.push("", "## Active Project Workers", "");
+    for (const w of (input.activeWorkers ?? []).slice(0, 20)) {
+      lines.push(`- **${w.projectName}** [\`${w.lane}\`] · \`${w.status}\` · \`${w.sessionId}\` · ${w.isWorktree && w.branch ? `branch \`${w.branch}\`` : `\`${w.cwd}\``}`);
     }
   }
 
@@ -518,11 +550,24 @@ export async function syncFoxWorkspaceContext(deps?: SyncFoxWorkspaceDeps): Prom
     memoryHealth = null;
   }
 
+  let activeWorkers: FoxProjectWorkerBinding[] = [];
+  let unreadInboxCount = 0;
+  try {
+    const foxState = loadFoxPersistedState();
+    activeWorkers = foxState.projectWorkers.filter((w) => w.status !== "archived");
+    unreadInboxCount = foxState.inbox.filter((ev) => !ev.read).length;
+  } catch {
+    activeWorkers = [];
+    unreadInboxCount = 0;
+  }
+
   const agentsContent = renderFoxAgentsMarkdown({
     workspaces,
     hosts,
     agentToolsEnabled,
     updatedAtIso: nowIso,
+    activeWorkers,
+    unreadInboxCount,
   });
   const briefingContent = renderFoxBriefingMarkdown({
     briefing,
@@ -530,6 +575,8 @@ export async function syncFoxWorkspaceContext(deps?: SyncFoxWorkspaceDeps): Prom
     sessions,
     updatedAtIso: nowIso,
     memoryHealth,
+    activeWorkers,
+    unreadInboxCount,
   });
 
   writeFileAtomic(getFoxAgentsPath(), agentsContent, 0o600);

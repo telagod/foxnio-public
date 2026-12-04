@@ -26,6 +26,14 @@ export interface DecideApprovalOutcome {
   approval?: FoxApprovalRequest;
 }
 
+export interface WorkerActionOutcome {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  dirty?: boolean;
+  data?: Record<string, unknown>;
+}
+
 export interface UseFoxStateResult {
   state: FoxStateSnapshot | null;
   loading: boolean;
@@ -40,6 +48,9 @@ export interface UseFoxStateResult {
   createRule: (input: { label: string; effect: "allow" | "read_only_lock"; actions: FoxActionKind[]; scope: FoxRuleScope }) => Promise<FoxCustomRule | null>;
   updateRule: (ruleId: string, patch: { enabled?: boolean; label?: string; actions?: FoxActionKind[] }) => Promise<boolean>;
   deleteRule: (ruleId: string) => Promise<boolean>;
+  markInboxRead: (ids?: string[] | "all") => Promise<boolean>;
+  dismissInboxEvent: (id: string) => Promise<boolean>;
+  runWorkerAction: (sessionId: string, body: Record<string, unknown>) => Promise<WorkerActionOutcome>;
 }
 
 function broadcastFoxStateChange(): void {
@@ -327,6 +338,66 @@ export function useFoxState({
     }
   }, [fetchState]);
 
+  const markInboxRead = useCallback(async (ids?: string[] | "all"): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/fox/inbox", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_read", ids: ids ?? "all" }),
+      });
+      if (!response.ok) return false;
+      await fetchState();
+      broadcastFoxStateChange();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [fetchState]);
+
+  const dismissInboxEvent = useCallback(async (id: string): Promise<boolean> => {
+    try {
+      const response = await fetch("/api/fox/inbox", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "dismiss", id }),
+      });
+      if (!response.ok) return false;
+      await fetchState();
+      broadcastFoxStateChange();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [fetchState]);
+
+  const runWorkerAction = useCallback(async (
+    sessionId: string,
+    body: Record<string, unknown>,
+  ): Promise<WorkerActionOutcome> => {
+    try {
+      const response = await fetch(`/api/fox/workers/${encodeURIComponent(sessionId)}/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: typeof data.error === "string" ? data.error : `HTTP ${response.status}`,
+          ...(typeof data.code === "string" ? { code: data.code } : {}),
+          ...(data.dirty === true ? { dirty: true } : {}),
+          data,
+        };
+      }
+      await fetchState();
+      broadcastFoxStateChange();
+      return { ok: true, data };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [fetchState]);
+
   return {
     state,
     loading,
@@ -341,5 +412,8 @@ export function useFoxState({
     createRule,
     updateRule,
     deleteRule,
+    markInboxRead,
+    dismissInboxEvent,
+    runWorkerAction,
   };
 }

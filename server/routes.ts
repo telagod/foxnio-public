@@ -28,6 +28,7 @@ import * as filesPath from "@/app/api/files/[...path]/route";
 import * as foxApprovalsIdDecide from "@/app/api/fox/approvals/[id]/decide/route";
 import * as foxApprovals from "@/app/api/fox/approvals/route";
 import * as foxBriefing from "@/app/api/fox/briefing/route";
+import * as foxInbox from "@/app/api/fox/inbox/route";
 import * as foxMemory from "@/app/api/fox/memory/route";
 import * as foxMissionsIdEvidence from "@/app/api/fox/missions/[id]/evidence/route";
 import * as foxMissionsId from "@/app/api/fox/missions/[id]/route";
@@ -37,6 +38,7 @@ import * as foxRoutines from "@/app/api/fox/routines/route";
 import * as foxRules from "@/app/api/fox/rules/route";
 import * as foxSettings from "@/app/api/fox/settings/route";
 import * as foxState from "@/app/api/fox/state/route";
+import * as foxWorkersSessionIdAction from "@/app/api/fox/workers/[sessionId]/action/route";
 import * as foxWorkersSessionIdLive from "@/app/api/fox/workers/[sessionId]/live/route";
 import * as foxWorkspace from "@/app/api/fox/workspace/route";
 import * as gitDiff from "@/app/api/git/diff/route";
@@ -93,10 +95,14 @@ import * as sessionsArchive from "@/app/api/sessions/archive/route";
 import * as sessionsImport from "@/app/api/sessions/import/route";
 import * as sessions from "@/app/api/sessions/route";
 import * as sessionsSearch from "@/app/api/sessions/search/route";
+import * as skillsAudit from "@/app/api/skills/audit/route";
+import * as skillsCatalog from "@/app/api/skills/catalog/route";
 import * as skillsCheck from "@/app/api/skills/check/route";
 import * as skillsInstall from "@/app/api/skills/install/route";
+import * as skillsManage from "@/app/api/skills/manage/route";
 import * as skills from "@/app/api/skills/route";
 import * as skillsSearch from "@/app/api/skills/search/route";
+import * as skillsSimulate from "@/app/api/skills/simulate/route";
 import * as skillsUpdate from "@/app/api/skills/update/route";
 import * as sttJobIdAudio from "@/app/api/stt/[jobId]/audio/route";
 import * as sttJobId from "@/app/api/stt/[jobId]/route";
@@ -159,6 +165,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/approvals/[id]/decide": foxApprovalsIdDecide,
   "fox/approvals": foxApprovals,
   "fox/briefing": foxBriefing,
+  "fox/inbox": foxInbox,
   "fox/memory": foxMemory,
   "fox/missions/[id]/evidence": foxMissionsIdEvidence,
   "fox/missions/[id]": foxMissionsId,
@@ -168,6 +175,7 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/rules": foxRules,
   "fox/settings": foxSettings,
   "fox/state": foxState,
+  "fox/workers/[sessionId]/action": foxWorkersSessionIdAction,
   "fox/workers/[sessionId]/live": foxWorkersSessionIdLive,
   "fox/workspace": foxWorkspace,
   "git/diff": gitDiff,
@@ -224,10 +232,14 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "sessions/import": sessionsImport,
   "sessions": sessions,
   "sessions/search": sessionsSearch,
+  "skills/audit": skillsAudit,
+  "skills/catalog": skillsCatalog,
   "skills/check": skillsCheck,
   "skills/install": skillsInstall,
+  "skills/manage": skillsManage,
   "skills": skills,
   "skills/search": skillsSearch,
+  "skills/simulate": skillsSimulate,
   "skills/update": skillsUpdate,
   "stt/[jobId]/audio": sttJobIdAudio,
   "stt/[jobId]": sttJobId,

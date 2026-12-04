@@ -139,8 +139,9 @@ export function useFoxWorkbench({
 
   useEffect(() => {
     if (missionId !== prevMissionRef.current) {
+      const previousMission = prevMissionRef.current;
       prevMissionRef.current = missionId;
-      if (!missionId) {
+      if (!missionId && previousMission !== null) {
         setSelectedWorkerId(null);
         setWorkerLive(null);
       }

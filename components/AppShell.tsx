@@ -46,7 +46,7 @@ import { BranchNavigator } from "./BranchNavigator";
 import { CommandPaletteMount } from "./CommandPaletteMount";
 import { FoxBrandButton } from "./FoxBrandButton";
 import FoxnioLogo from "./FoxnioLogo";
-import { ArrowLeft, ArrowRight, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, Terminal, Wand2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, FolderGit2, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, Terminal, Wand2 } from "lucide-react";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -71,7 +71,7 @@ import { isClusterTarget } from "@/lib/hosts/cluster";
 import { isLinkUp } from "@/lib/hosts/host";
 import { useLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { derivePrimaryFoxSummary } from "@/lib/fox/presence";
-import type { FoxApprovalRequest, FoxBriefingItem, FoxWorkerLiveSummary } from "@/lib/fox/types";
+import type { FoxApprovalRequest, FoxBriefingItem, FoxInboxEvent, FoxWorkerLiveSummary } from "@/lib/fox/types";
 import { useFoxBriefing } from "@/hooks/useFoxBriefing";
 import { useFoxState } from "@/hooks/useFoxState";
 import { useFoxWorkbench } from "@/hooks/useFoxWorkbench";
@@ -79,8 +79,9 @@ import { FoxApprovalCard } from "./FoxApprovalCard";
 import { formatFoxStatusLine } from "./FoxPresenceSection";
 import { FoxBriefingCard } from "./FoxBriefingCard";
 import { FoxFleetStrip } from "./FoxFleetStrip";
+import { FoxInboxStrip } from "./FoxInboxStrip";
 import { FoxPrimaryHeader } from "./FoxPrimaryHeader";
-import { FoxArtifactsPanel, FoxLivePanel, FoxTasksPanel } from "./FoxRightWorkbench";
+import { FoxArtifactsPanel, FoxLivePanel, FoxProjectsPanel, FoxTasksPanel } from "./FoxRightWorkbench";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
 import { OmpAgentDiscoveryBanner } from "./OmpAgentDiscoveryBanner";
@@ -171,10 +172,11 @@ type AutoNameStatus =
 type TimerHandle = NodeJS.Timeout;
 
 interface FoxTakeOverReturn {
-  missionId: string;
-  missionTitle: string;
-  missionSessionId: string;
-  missionHostId: string;
+  returnKind: "primary" | "mission";
+  missionId: string | null;
+  returnTitle: string;
+  returnSessionId: string | null;
+  returnHostId: string;
   workerSessionId: string;
   workerHostId: string;
   workerName: string;
@@ -2529,6 +2531,9 @@ export function AppShell({ appName }: { appName: string }) {
     bindPrimarySession: bindPrimaryFoxSessionRequest,
     updateMission: updateFoxMissionRequest,
     decideApproval: decideFoxApprovalRequest,
+    markInboxRead: markFoxInboxReadRequest,
+    dismissInboxEvent: dismissFoxInboxEventRequest,
+    runWorkerAction: runFoxWorkerActionRequest,
   } = foxState;
   const foxWorkspaceDir = foxStateData?.workspaceDir ?? null;
   const isFoxCwd = useCallback(
@@ -2882,13 +2887,18 @@ export function AppShell({ appName }: { appName: string }) {
       setTakeOverReturn(null);
       return;
     }
+    const returnedToParent = Boolean(
+      takeOverReturn.returnSessionId
+      && sameSessionTarget(selectedSession, { id: takeOverReturn.returnSessionId, hostId: takeOverReturn.returnHostId }),
+    );
     if (
-      sameSessionTarget(selectedSession, { id: takeOverReturn.missionSessionId, hostId: takeOverReturn.missionHostId }) ||
-      !sameSessionTarget(selectedSession, { id: takeOverReturn.workerSessionId, hostId: takeOverReturn.workerHostId })
+      returnedToParent
+      || (takeOverReturn.returnKind === "primary" && isViewingPrimaryFox)
+      || !sameSessionTarget(selectedSession, { id: takeOverReturn.workerSessionId, hostId: takeOverReturn.workerHostId })
     ) {
       setTakeOverReturn(null);
     }
-  }, [takeOverReturn, selectedSession]);
+  }, [takeOverReturn, selectedSession, isViewingPrimaryFox]);
 
   const viewingTakenOverWorker = Boolean(
     takeOverReturn
@@ -2913,11 +2923,53 @@ export function AppShell({ appName }: { appName: string }) {
     runMissionAction: runFoxWorkbenchAction,
     toggleEvidenceCheckOff: toggleFoxEvidenceCheckOff,
   } = foxWorkbench;
+
+  const primaryFoxWorkers = useMemo<FoxWorkerLiveSummary[]>(() => {
+    const raw = foxStateData?.projectWorkers ?? [];
+    return raw.map((w) => ({
+      sessionId: w.sessionId,
+      hostId: w.hostId,
+      hostLabel: w.hostLabel,
+      name: `${w.projectName}${w.lane && w.lane !== "default" ? ` (${w.lane})` : ""}`,
+      cwd: w.cwd,
+      running: w.running,
+      awaitingInput: w.awaitingInput,
+      errored: w.errored,
+      stalled: w.stalled,
+      modified: new Date(w.updatedAt || w.createdAt || Date.now()).toISOString(),
+      lastOutputPreview: w.lastOutputPreview || w.taskSummary,
+      changedFiles: w.changedFiles,
+      workerId: w.workerId,
+      projectRoot: w.projectRoot,
+      projectName: w.projectName,
+      lane: w.lane,
+      branch: w.branch,
+      isWorktree: w.isWorktree,
+      ...(w.readOnly !== undefined ? { readOnly: w.readOnly } : {}),
+      unreadCount: w.unreadCount,
+      status: w.status,
+    }));
+  }, [foxStateData?.projectWorkers]);
+  const primaryFoxInbox = useMemo<FoxInboxEvent[]>(() => foxStateData?.inbox ?? [], [foxStateData?.inbox]);
+  const unreadFoxInboxCount = foxStateData?.unreadInboxCount ?? 0;
+  const hasPrimaryFoxTabs = Boolean(
+    !workbenchMissionId
+    && (isViewingPrimaryFox || (viewingTakenOverWorker && takeOverReturn?.returnKind === "primary"))
+    && (primaryFoxWorkers.length > 0 || primaryFoxInbox.length > 0),
+  );
+
   useEffect(() => {
-    if (!workbenchMissionId && rightView.startsWith("custom:fox-")) {
+    if (!hasPrimaryFoxTabs || primaryFoxWorkers.length === 0) return;
+    if (!foxSelectedWorkerId || !primaryFoxWorkers.some((w) => w.sessionId === foxSelectedWorkerId)) {
+      setFoxSelectedWorkerId(primaryFoxWorkers[0].sessionId);
+    }
+  }, [hasPrimaryFoxTabs, primaryFoxWorkers, foxSelectedWorkerId, setFoxSelectedWorkerId]);
+
+  useEffect(() => {
+    if (!workbenchMissionId && !hasPrimaryFoxTabs && rightView.startsWith("custom:fox-")) {
       setRightView("empty");
     }
-  }, [workbenchMissionId, rightView, setRightView]);
+  }, [workbenchMissionId, hasPrimaryFoxTabs, rightView, setRightView]);
 
   const handleOpenFoxFile = useCallback(
     (filePath: string, hostId: string, cwd: string, sessionId?: string) => {
@@ -2938,34 +2990,87 @@ export function AppShell({ appName }: { appName: string }) {
   const handleInspectFoxFleetWorker = useCallback((worker: FoxWorkerLiveSummary) => {
     handleInspectFoxWorker(worker.sessionId);
   }, [handleInspectFoxWorker]);
+  const handleSendFoxWorkerFollowUp = useCallback(async (sessionId: string, message: string) => {
+    const outcome = await runFoxWorkerActionRequest(sessionId, { action: "follow_up", message });
+    if (outcome.ok) {
+      await refreshFoxWorkerLive(sessionId);
+    }
+    return outcome;
+  }, [runFoxWorkerActionRequest, refreshFoxWorkerLive]);
+  const handleRunFoxWorkerAction = useCallback(async (
+    sessionId: string,
+    action: "diff" | "merge" | "cleanup" | "archive" | "abort",
+    options?: { force?: boolean },
+  ) => {
+    const outcome = await runFoxWorkerActionRequest(sessionId, {
+      action,
+      ...(options?.force ? { force: true } : {}),
+    });
+    if (outcome.ok && action !== "diff") {
+      await refreshFoxWorkerLive(sessionId);
+    }
+    return outcome;
+  }, [runFoxWorkerActionRequest, refreshFoxWorkerLive]);
+  const handleArchivePrimaryFoxWorker = useCallback(async (sessionId: string) => {
+    await runFoxWorkerActionRequest(sessionId, { action: "archive" });
+  }, [runFoxWorkerActionRequest]);
+  const handleAskFoxFromInbox = useCallback((item: FoxInboxEvent) => {
+    void markFoxInboxReadRequest([item.id]);
+    const projectLabel = item.projectName || item.title;
+    const summary = item.summary.trim().slice(0, 200);
+    const prompt = t("fox.inbox.askPrompt", { project: projectLabel, summary });
+    chatInputRef.current?.insertText(prompt);
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }, [markFoxInboxReadRequest, t]);
   const handleTakeOverWorker = useCallback(async (worker: { sessionId: string; hostId: string; name: string }) => {
     const currentWorkbench = foxWorkbenchData;
+    const primaryTarget = primaryFoxTargetRef.current;
+    const returnHostId = selectedSession?.hostId ?? primaryTarget.hostId ?? LOCAL_HOST_ID;
+    const returnSessionId = foxStateData?.primary.sessionId ?? primaryTarget.sessionId ?? selectedSession?.id ?? null;
     const opening = await handleOpenFoxSession(worker.sessionId, worker.hostId);
     if (!opening) return;
     if (currentWorkbench) {
       setTakeOverReturn({
+        returnKind: "mission",
         missionId: currentWorkbench.mission.missionId,
-        missionTitle: currentWorkbench.mission.title,
-        missionSessionId: currentWorkbench.mission.sessionId,
-        missionHostId: currentWorkbench.mission.hostId,
+        returnTitle: currentWorkbench.mission.title,
+        returnSessionId: currentWorkbench.mission.sessionId,
+        returnHostId: currentWorkbench.mission.hostId,
+        workerSessionId: worker.sessionId,
+        workerHostId: worker.hostId,
+        workerName: worker.name,
+      });
+    } else {
+      setTakeOverReturn({
+        returnKind: "primary",
+        missionId: null,
+        returnTitle: t("fox.primaryTitle"),
+        returnSessionId,
+        returnHostId,
         workerSessionId: worker.sessionId,
         workerHostId: worker.hostId,
         workerName: worker.name,
       });
     }
     if (isMobile) setRightPanelOpen(false);
-  }, [foxWorkbenchData, handleOpenFoxSession, isMobile, setRightPanelOpen]);
+  }, [foxWorkbenchData, foxStateData?.primary.sessionId, selectedSession?.id, selectedSession?.hostId, handleOpenFoxSession, isMobile, setRightPanelOpen, t]);
   const handleReturnFromTakeOver = useCallback(async () => {
     if (!takeOverReturn) return;
     const target = takeOverReturn;
     setTakeOverReturn(null);
-    setActiveFoxMissionId(target.missionId);
-    if (!target.missionSessionId.startsWith("fox-mission:")) {
-      await handleOpenFoxSession(target.missionSessionId, target.missionHostId);
+    if (target.returnKind === "mission") {
+      setActiveFoxMissionId(target.missionId);
+      if (target.returnSessionId && !target.returnSessionId.startsWith("fox-mission:")) {
+        await handleOpenFoxSession(target.returnSessionId, target.returnHostId);
+      }
+      setRightView("custom:fox-live");
+      setRightPanelOpen(true);
+    } else {
+      await handleOpenPrimaryFox();
+      setRightView("custom:fox-projects");
+      setRightPanelOpen(true);
     }
-    setRightView("custom:fox-live");
-    setRightPanelOpen(true);
-  }, [takeOverReturn, handleOpenFoxSession, setRightView, setRightPanelOpen]);
+  }, [takeOverReturn, handleOpenFoxSession, handleOpenPrimaryFox, setRightView, setRightPanelOpen]);
   const handleRunFoxWorkbenchAction = useCallback(
     (action: "pause" | "resume" | "stop" | "complete") => runFoxWorkbenchAction(action),
     [runFoxWorkbenchAction],
@@ -2980,7 +3085,53 @@ export function AppShell({ appName }: { appName: string }) {
   );
 
   const foxCustomTabs = useMemo<RightPanelCustomTab[]>(() => {
-    if (!workbenchMissionId) return EMPTY_FOX_CUSTOM_TABS;
+    if (!workbenchMissionId) {
+      if (!hasPrimaryFoxTabs) return EMPTY_FOX_CUSTOM_TABS;
+      const runningWorkersCount = primaryFoxWorkers.filter((w) => w.running).length;
+      const needsInputWorkersCount = primaryFoxWorkers.filter((w) => w.awaitingInput || w.errored).length;
+      return [
+        {
+          id: "custom:fox-projects",
+          panelId: "workspace-file-panel-fox-projects",
+          label: t("fox.projects.tabLabel"),
+          icon: <FolderGit2 size={14} strokeWidth={1.8} />,
+          badge: runningWorkersCount + unreadFoxInboxCount,
+          render: () => (
+            <FoxProjectsPanel
+              workers={primaryFoxWorkers}
+              inbox={primaryFoxInbox}
+              onInspectWorker={handleInspectFoxWorker}
+              onTakeOver={(worker) => { void handleTakeOverWorker(worker); }}
+              onArchiveWorker={handleArchivePrimaryFoxWorker}
+              onMarkInboxRead={() => { void markFoxInboxReadRequest("all"); }}
+              onAskFox={handleAskFoxFromInbox}
+            />
+          ),
+        },
+        {
+          id: "custom:fox-live",
+          panelId: "workspace-file-panel-fox-live",
+          label: t("fox.workbench.tabLive"),
+          icon: <Radio size={14} strokeWidth={1.8} />,
+          badge: needsInputWorkersCount,
+          badgeColor: needsInputWorkersCount > 0 ? "var(--status-warning)" : undefined,
+          render: () => (
+            <FoxLivePanel
+              workers={primaryFoxWorkers}
+              selectedWorkerId={foxSelectedWorkerId}
+              onSelectWorker={setFoxSelectedWorkerId}
+              workerLive={foxWorkerLive}
+              loading={foxWorkerLiveLoading}
+              onRefresh={() => { void refreshFoxWorkerLive(); }}
+              onTakeOver={(worker) => { void handleTakeOverWorker(worker); }}
+              onOpenChangedFile={handleOpenFoxFile}
+              onSendFollowUp={handleSendFoxWorkerFollowUp}
+              onRunWorktreeAction={handleRunFoxWorkerAction}
+            />
+          ),
+        },
+      ];
+    }
     const wb = foxWorkbenchData;
     const runningWorkersCount = wb ? wb.workers.filter((w) => w.running).length : 0;
     const stalledWorkersCount = wb ? wb.workers.filter((w) => w.stalled).length : 0;
@@ -3024,6 +3175,8 @@ export function AppShell({ appName }: { appName: string }) {
             onRefresh={() => { void refreshFoxWorkerLive(); }}
             onTakeOver={(worker) => { void handleTakeOverWorker(worker); }}
             onOpenChangedFile={handleOpenFoxFile}
+            onSendFollowUp={handleSendFoxWorkerFollowUp}
+            onRunWorktreeAction={handleRunFoxWorkerAction}
           />
         ),
       },
@@ -3050,6 +3203,10 @@ export function AppShell({ appName }: { appName: string }) {
     ];
   }, [
     workbenchMissionId,
+    hasPrimaryFoxTabs,
+    primaryFoxWorkers,
+    primaryFoxInbox,
+    unreadFoxInboxCount,
     foxWorkbenchData,
     foxWorkbenchError,
     foxWorkbenchLoading,
@@ -3063,12 +3220,19 @@ export function AppShell({ appName }: { appName: string }) {
     handleRunFoxWorkbenchAction,
     handleTakeOverWorker,
     handleOpenFoxFile,
+    handleSendFoxWorkerFollowUp,
+    handleRunFoxWorkerAction,
+    handleArchivePrimaryFoxWorker,
+    markFoxInboxReadRequest,
+    handleAskFoxFromInbox,
     handleToggleFoxEvidenceCheckOff,
     handleCompleteFoxMission,
   ]);
 
   const showFoxFleetStrip = Boolean(resolvedActiveMissionId && foxWorkbenchData && foxWorkbenchData.workers.length > 0);
-  const foxTopExtensionNode = (isViewingPrimaryFox || viewingTakenOverWorker || showFoxFleetStrip || visibleFoxApprovals.length > 0 || foxBriefingNode) ? (
+  const showPrimaryFoxFleet = Boolean(isViewingPrimaryFox && !resolvedActiveMissionId && primaryFoxWorkers.length > 0);
+  const showPrimaryFoxInbox = Boolean(isViewingPrimaryFox && unreadFoxInboxCount > 0);
+  const foxTopExtensionNode = (isViewingPrimaryFox || viewingTakenOverWorker || showFoxFleetStrip || showPrimaryFoxFleet || showPrimaryFoxInbox || visibleFoxApprovals.length > 0 || foxBriefingNode) ? (
     <>
       {isViewingPrimaryFox && (
         <FoxPrimaryHeader
@@ -3076,7 +3240,7 @@ export function AppShell({ appName }: { appName: string }) {
           hasError={primaryFox.hasError}
           statusLine={foxStatusLine}
           briefingOpen={showFoxBriefingCard}
-          briefingBadgeCount={foxBriefingData?.items.length ?? 0}
+          briefingBadgeCount={(foxBriefingData?.items.length ?? 0) + unreadFoxInboxCount}
           isNewConversation={selectedSession === null}
           workspaceCount={workspaceOptions.projects.length}
           onOpenMemory={() => setSettingsTab("fox")}
@@ -3098,7 +3262,7 @@ export function AppShell({ appName }: { appName: string }) {
       {viewingTakenOverWorker && takeOverReturn && (
         <div className="fox-takeover-return-banner" data-testid="fox-takeover-return-banner">
           <span className="fox-takeover-return-text">
-            {t("fox.takeOver.banner", { worker: takeOverReturn.workerName, mission: takeOverReturn.missionTitle })}
+            {t("fox.takeOver.banner", { worker: takeOverReturn.workerName, mission: takeOverReturn.returnTitle })}
           </span>
           <button
             type="button"
@@ -3114,7 +3278,26 @@ export function AppShell({ appName }: { appName: string }) {
       {showFoxFleetStrip && foxWorkbenchData && (
         <FoxFleetStrip
           workers={foxWorkbenchData.workers}
+          selectedWorkerId={foxSelectedWorkerId}
           onInspectWorker={handleInspectFoxFleetWorker}
+        />
+      )}
+      {showPrimaryFoxFleet && (
+        <FoxFleetStrip
+          workers={primaryFoxWorkers}
+          selectedWorkerId={foxSelectedWorkerId}
+          title={t("fox.projects.fleetTitle")}
+          onInspectWorker={handleInspectFoxFleetWorker}
+        />
+      )}
+      {showPrimaryFoxInbox && (
+        <FoxInboxStrip
+          items={primaryFoxInbox}
+          onInspectSession={handleInspectFoxWorker}
+          onTakeOverSession={(worker) => { void handleTakeOverWorker(worker); }}
+          onAskFox={handleAskFoxFromInbox}
+          onDismiss={(id) => { void dismissFoxInboxEventRequest(id); }}
+          onMarkAllRead={() => { void markFoxInboxReadRequest("all"); }}
         />
       )}
       {visibleFoxApprovals.map((approval) => (
@@ -3550,7 +3733,7 @@ export function AppShell({ appName }: { appName: string }) {
             }}
           >
             {isViewingPrimaryFox && (() => {
-              const briefingCount = foxBriefingData?.items.length ?? 0;
+              const briefingCount = (foxBriefingData?.items.length ?? 0) + unreadFoxInboxCount;
               const briefingTooltip = briefingCount > 0
                 ? t("ompMemory.topbarBriefingTooltip", { count: briefingCount })
                 : t("ompMemory.topbarBriefingIdleTooltip");

@@ -44,6 +44,8 @@ import {
   type FoxEntityKind,
   type FoxEvidenceItem,
   type FoxEvidenceKind,
+  type FoxInboxEvent,
+  type FoxInboxEventKind,
   type FoxMissionBudget,
   type FoxMissionLiveSummary,
   type FoxMissionRecord,
@@ -52,6 +54,9 @@ import {
   type FoxPersona,
   type FoxPrimaryPointer,
   type FoxProactiveUsageToday,
+  type FoxProjectWorkerBinding,
+  type FoxProjectWorkerLiveSummary,
+  type FoxProjectWorkerStatus,
   type FoxQuietHoursConfig,
   type FoxRepoGitState,
   type FoxRosterConfig,
@@ -68,6 +73,8 @@ import {
 
 const MAX_RESOLVED_APPROVALS = 80;
 const MAX_RECENT_SNAPSHOT_APPROVALS = 30;
+const MAX_INBOX_EVENTS = 60;
+const MAX_SNAPSHOT_INBOX_EVENTS = 30;
 const MAX_DENY_REASON_CHARS = 500;
 
 export { FoxStoreError };
@@ -83,6 +90,8 @@ interface PersistedFoxState {
   attention: FoxAttentionSettings;
   roster: FoxRosterConfig;
   proactiveUsage: FoxProactiveUsageToday;
+  projectWorkers: FoxProjectWorkerBinding[];
+  inbox: FoxInboxEvent[];
 }
 
 function emptyUsage(now = new Date()): FoxProactiveUsageToday {
@@ -131,6 +140,8 @@ function emptyState(): PersistedFoxState {
     attention: defaultFoxAttentionSettings(),
     roster: defaultFoxRosterConfig(),
     proactiveUsage: emptyUsage(),
+    projectWorkers: [],
+    inbox: [],
   };
 }
 
@@ -214,6 +225,71 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
       }
     : base.proactiveUsage;
 
+  const normalizeProjectWorkers = (items: unknown): FoxProjectWorkerBinding[] => {
+    if (!Array.isArray(items)) return [];
+    const normalized: FoxProjectWorkerBinding[] = [];
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      if (typeof item.workerId !== "string" || typeof item.sessionId !== "string" || typeof item.projectRoot !== "string" || typeof item.cwd !== "string") continue;
+      const status: FoxProjectWorkerStatus =
+        item.status === "running" || item.status === "idle" || item.status === "needs_input" || item.status === "error" || item.status === "archived"
+          ? item.status
+          : "idle";
+      normalized.push({
+        workerId: item.workerId,
+        parentSessionId: typeof item.parentSessionId === "string" ? item.parentSessionId : null,
+        missionId: typeof item.missionId === "string" ? item.missionId : null,
+        projectRoot: canonicalizePhysicalPath(item.projectRoot),
+        projectName: typeof item.projectName === "string" && item.projectName.trim() ? item.projectName.trim() : item.projectRoot,
+        hostId: typeof item.hostId === "string" && item.hostId.trim() ? item.hostId.trim() : LOCAL_HOST_ID,
+        lane: typeof item.lane === "string" && item.lane.trim() ? item.lane.trim() : "default",
+        sessionId: item.sessionId,
+        cwd: item.cwd,
+        branch: typeof item.branch === "string" ? item.branch : null,
+        isWorktree: item.isWorktree === true,
+        ...(typeof item.readOnly === "boolean" ? { readOnly: item.readOnly } : {}),
+        taskSummary: typeof item.taskSummary === "string" ? item.taskSummary : "",
+        status,
+        lastOutputPreview: typeof item.lastOutputPreview === "string" ? item.lastOutputPreview : "",
+        changedFiles: Array.isArray(item.changedFiles) ? item.changedFiles.filter((f): f is string => typeof f === "string") : [],
+        createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+        updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+        ...(typeof item.archivedAt === "number" && Number.isFinite(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      });
+    }
+    return normalized;
+  };
+
+  const normalizeInbox = (items: unknown): FoxInboxEvent[] => {
+    if (!Array.isArray(items)) return [];
+    const normalized: FoxInboxEvent[] = [];
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      if (typeof item.id !== "string" || typeof item.title !== "string" || typeof item.summary !== "string") continue;
+      const kind: FoxInboxEventKind =
+        item.kind === "completed" || item.kind === "needs_input" || item.kind === "error" || item.kind === "routine"
+          ? item.kind
+          : "routine";
+      normalized.push({
+        id: item.id,
+        kind,
+        createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+        read: item.read === true,
+        ...(typeof item.workerId === "string" ? { workerId: item.workerId } : {}),
+        ...(typeof item.sessionId === "string" ? { sessionId: item.sessionId } : {}),
+        ...(typeof item.hostId === "string" ? { hostId: item.hostId } : {}),
+        ...(typeof item.hostLabel === "string" ? { hostLabel: item.hostLabel } : {}),
+        ...(typeof item.projectRoot === "string" ? { projectRoot: item.projectRoot } : {}),
+        ...(typeof item.projectName === "string" ? { projectName: item.projectName } : {}),
+        ...(item.branch === null || typeof item.branch === "string" ? { branch: item.branch } : {}),
+        title: item.title,
+        summary: item.summary,
+        ...(Array.isArray(item.changedFiles) ? { changedFiles: item.changedFiles.filter((f): f is string => typeof f === "string") } : {}),
+      });
+    }
+    return normalized.slice(0, MAX_INBOX_EVENTS);
+  };
+
   return {
     version: 1,
     primary,
@@ -225,17 +301,56 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
     attention,
     roster,
     proactiveUsage: currentProactiveUsage(proactiveUsage),
+    projectWorkers: normalizeProjectWorkers(raw.projectWorkers),
+    inbox: normalizeInbox(raw.inbox),
   };
+}
+
+declare global {
+  var __foxTrackedWorkerSessions: { agentDir: string; sessionIds: Set<string> } | undefined;
+}
+
+function updateTrackedWorkerCache(state: PersistedFoxState): Set<string> {
+  const agentDir = getAgentDir();
+  const ids = new Set<string>();
+  for (const worker of state.projectWorkers) {
+    if (worker.status !== "archived" && worker.sessionId) {
+      ids.add(worker.sessionId);
+    }
+  }
+  globalThis.__foxTrackedWorkerSessions = { agentDir, sessionIds: ids };
+  return ids;
+}
+
+/** O(1) active project-worker session lookup used by the runtime frame observer. */
+export function getTrackedFoxWorkerSessionIds(): Set<string> {
+  const agentDir = getAgentDir();
+  const cached = globalThis.__foxTrackedWorkerSessions;
+  if (cached && cached.agentDir === agentDir) {
+    return cached.sessionIds;
+  }
+  const state = readStateFromDisk();
+  return updateTrackedWorkerCache(state);
 }
 
 function readStateFromDisk(): PersistedFoxState {
   const path = foxStatePath();
-  if (!existsSync(path)) return emptyState();
+  if (!existsSync(path)) {
+    const empty = emptyState();
+    updateTrackedWorkerCache(empty);
+    return empty;
+  }
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return normalizePersistedState(raw);
+    const normalized = normalizePersistedState(raw);
+    updateTrackedWorkerCache(normalized);
+    return normalized;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      const empty = emptyState();
+      updateTrackedWorkerCache(empty);
+      return empty;
+    }
     throw error;
   }
 }
@@ -256,6 +371,7 @@ function withLockedFoxState<T>(fn: (state: PersistedFoxState) => { next?: Persis
     if (next) {
       writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
       renameSync(temp, filePath);
+      updateTrackedWorkerCache(next);
     }
     lock.exec("COMMIT");
     return result;
@@ -757,6 +873,294 @@ export function deleteFoxRule(ruleId: string): { deleted: true } {
   });
 }
 
+function normalizeLane(lane?: string): string {
+  const cleaned = (lane ?? "default").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return cleaned || "default";
+}
+
+export function listFoxProjectWorkers(filter?: {
+  includeArchived?: boolean;
+  projectRoot?: string;
+  hostId?: string;
+  parentSessionId?: string | null;
+  missionId?: string | null;
+}): FoxProjectWorkerBinding[] {
+  const state = readStateFromDisk();
+  const rootKey = filter?.projectRoot ? comparableProjectPath(canonicalizePhysicalPath(filter.projectRoot)) : null;
+  return state.projectWorkers
+    .filter((worker) => {
+      if (!filter?.includeArchived && worker.status === "archived") return false;
+      if (rootKey && comparableProjectPath(worker.projectRoot) !== rootKey) return false;
+      if (filter?.hostId && worker.hostId !== filter.hostId) return false;
+      if (filter?.parentSessionId !== undefined && worker.parentSessionId !== filter.parentSessionId) return false;
+      if (filter?.missionId !== undefined && worker.missionId !== filter.missionId) return false;
+      return true;
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function findActiveFoxProjectWorker(input: {
+  projectRoot: string;
+  hostId?: string;
+  lane?: string;
+}): FoxProjectWorkerBinding | null {
+  const state = readStateFromDisk();
+  const rootKey = comparableProjectPath(canonicalizePhysicalPath(input.projectRoot));
+  const hostId = input.hostId?.trim() || LOCAL_HOST_ID;
+  const lane = normalizeLane(input.lane);
+  const matches = state.projectWorkers.filter(
+    (worker) =>
+      worker.status !== "archived"
+      && comparableProjectPath(worker.projectRoot) === rootKey
+      && worker.hostId === hostId
+      && normalizeLane(worker.lane) === lane,
+  );
+  if (matches.length === 0) return null;
+  return matches.sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+}
+
+export function findFoxProjectWorkerBySession(sessionId: string): FoxProjectWorkerBinding | null {
+  const state = readStateFromDisk();
+  return state.projectWorkers.find((worker) => worker.sessionId === sessionId || worker.workerId === sessionId) ?? null;
+}
+
+export function upsertFoxProjectWorker(input: {
+  workerId?: string;
+  parentSessionId?: string | null;
+  missionId?: string | null;
+  projectRoot: string;
+  projectName?: string;
+  hostId?: string;
+  lane?: string;
+  sessionId: string;
+  cwd: string;
+  branch?: string | null;
+  isWorktree?: boolean;
+  readOnly?: boolean;
+  taskSummary?: string;
+  status?: FoxProjectWorkerStatus;
+  lastOutputPreview?: string;
+  changedFiles?: string[];
+}): FoxProjectWorkerBinding {
+  const canonicalRoot = canonicalizePhysicalPath(input.projectRoot);
+  const hostId = input.hostId?.trim() || LOCAL_HOST_ID;
+  const lane = normalizeLane(input.lane);
+  const projectName = input.projectName?.trim() || canonicalRoot.split(/[\\/]/).filter(Boolean).pop() || canonicalRoot;
+  const now = Date.now();
+
+  return withLockedFoxState((state) => {
+    const existingIdx = state.projectWorkers.findIndex((worker) =>
+      (input.workerId && worker.workerId === input.workerId)
+      || worker.sessionId === input.sessionId
+      || (
+        worker.status !== "archived"
+        && comparableProjectPath(worker.projectRoot) === comparableProjectPath(canonicalRoot)
+        && worker.hostId === hostId
+        && normalizeLane(worker.lane) === lane
+      ),
+    );
+
+    const existing = existingIdx >= 0 ? state.projectWorkers[existingIdx] : null;
+    const record: FoxProjectWorkerBinding = {
+      workerId: existing?.workerId ?? input.workerId ?? randomUUID(),
+      parentSessionId: input.parentSessionId !== undefined ? input.parentSessionId : (existing?.parentSessionId ?? state.primary.sessionId ?? null),
+      missionId: input.missionId !== undefined ? input.missionId : (existing?.missionId ?? null),
+      projectRoot: canonicalRoot,
+      projectName,
+      hostId,
+      lane,
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      branch: input.branch !== undefined ? input.branch : (existing?.branch ?? null),
+      isWorktree: input.isWorktree ?? existing?.isWorktree ?? false,
+      ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : existing?.readOnly !== undefined ? { readOnly: existing.readOnly } : {}),
+      taskSummary: (input.taskSummary ?? existing?.taskSummary ?? "").slice(0, 500),
+      status: input.status ?? existing?.status ?? "running",
+      lastOutputPreview: (input.lastOutputPreview ?? existing?.lastOutputPreview ?? "").slice(0, 1000),
+      changedFiles: input.changedFiles ?? existing?.changedFiles ?? [],
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    if (existingIdx >= 0) {
+      state.projectWorkers.splice(existingIdx, 1);
+    }
+    state.projectWorkers.unshift(record);
+    return { next: state, result: { ...record } };
+  });
+}
+
+export function updateFoxProjectWorker(
+  workerIdOrSessionId: string,
+  patch: Partial<Pick<FoxProjectWorkerBinding, "taskSummary" | "status" | "lastOutputPreview" | "changedFiles" | "cwd" | "branch" | "isWorktree" | "readOnly" | "archivedAt" | "missionId" | "parentSessionId">>,
+): FoxProjectWorkerBinding | null {
+  return withLockedFoxState((state) => {
+    const idx = state.projectWorkers.findIndex(
+      (worker) => worker.workerId === workerIdOrSessionId || worker.sessionId === workerIdOrSessionId,
+    );
+    if (idx < 0) return { result: null };
+    const current = state.projectWorkers[idx];
+    const updated: FoxProjectWorkerBinding = {
+      ...current,
+      ...(patch.taskSummary !== undefined ? { taskSummary: patch.taskSummary.slice(0, 500) } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.lastOutputPreview !== undefined ? { lastOutputPreview: patch.lastOutputPreview.slice(0, 1000) } : {}),
+      ...(patch.changedFiles !== undefined ? { changedFiles: patch.changedFiles.slice(0, 40) } : {}),
+      ...(patch.cwd !== undefined ? { cwd: patch.cwd } : {}),
+      ...(patch.branch !== undefined ? { branch: patch.branch } : {}),
+      ...(patch.isWorktree !== undefined ? { isWorktree: patch.isWorktree } : {}),
+      ...(patch.readOnly !== undefined ? { readOnly: patch.readOnly } : {}),
+      ...(patch.archivedAt !== undefined ? { archivedAt: patch.archivedAt } : {}),
+      ...(patch.missionId !== undefined ? { missionId: patch.missionId } : {}),
+      ...(patch.parentSessionId !== undefined ? { parentSessionId: patch.parentSessionId } : {}),
+      updatedAt: Date.now(),
+    };
+    state.projectWorkers[idx] = updated;
+    return { next: state, result: { ...updated } };
+  });
+}
+
+export function rebindFoxWorkerSessionId(oldSessionId: string, newSessionId: string): boolean {
+  if (!oldSessionId || !newSessionId || oldSessionId === newSessionId) return false;
+  return withLockedFoxState((state) => {
+    let changed = false;
+    if (state.primary.sessionId === oldSessionId) {
+      state.primary = { ...state.primary, sessionId: newSessionId, updatedAt: Date.now() };
+      changed = true;
+    }
+    state.missions = state.missions.map((mission) => {
+      if (mission.sessionId === oldSessionId) {
+        changed = true;
+        return { ...mission, sessionId: newSessionId, updatedAt: Date.now() };
+      }
+      return mission;
+    });
+    state.projectWorkers = state.projectWorkers.map((worker) => {
+      let nextWorker = worker;
+      if (worker.sessionId === oldSessionId) {
+        changed = true;
+        nextWorker = { ...nextWorker, sessionId: newSessionId, updatedAt: Date.now() };
+      }
+      if (worker.parentSessionId === oldSessionId) {
+        changed = true;
+        nextWorker = { ...nextWorker, parentSessionId: newSessionId };
+      }
+      return nextWorker;
+    });
+    state.inbox = state.inbox.map((ev) => {
+      if (ev.sessionId === oldSessionId) {
+        changed = true;
+        return { ...ev, sessionId: newSessionId };
+      }
+      return ev;
+    });
+    return changed ? { next: state, result: true } : { result: false };
+  });
+}
+
+export function archiveFoxProjectWorker(workerIdOrSessionId: string): FoxProjectWorkerBinding | null {
+  return updateFoxProjectWorker(workerIdOrSessionId, {
+    status: "archived",
+    archivedAt: Date.now(),
+  });
+}
+
+export function listFoxInbox(filter?: {
+  unreadOnly?: boolean;
+  projectRoot?: string;
+  limit?: number;
+}): FoxInboxEvent[] {
+  const state = readStateFromDisk();
+  const rootKey = filter?.projectRoot ? comparableProjectPath(canonicalizePhysicalPath(filter.projectRoot)) : null;
+  const limit = Math.max(1, Math.min(MAX_INBOX_EVENTS, filter?.limit ?? MAX_INBOX_EVENTS));
+  return state.inbox
+    .filter((ev) => {
+      if (filter?.unreadOnly && ev.read) return false;
+      if (rootKey && (!ev.projectRoot || comparableProjectPath(canonicalizePhysicalPath(ev.projectRoot)) !== rootKey)) return false;
+      return true;
+    })
+    .slice(0, limit);
+}
+
+export function appendFoxInboxEvent(
+  input: Omit<FoxInboxEvent, "id" | "createdAt" | "read">,
+): FoxInboxEvent {
+  return withLockedFoxState((state) => {
+    const now = Date.now();
+    const newest = state.inbox[0];
+    if (
+      newest
+      && !newest.read
+      && newest.kind === input.kind
+      && newest.sessionId === input.sessionId
+      && newest.summary === input.summary
+      && now - newest.createdAt < 10_000
+    ) {
+      return { result: { ...newest } };
+    }
+    const event: FoxInboxEvent = {
+      id: randomUUID(),
+      kind: input.kind,
+      createdAt: now,
+      read: false,
+      ...(input.workerId ? { workerId: input.workerId } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.hostId ? { hostId: input.hostId } : {}),
+      ...(input.hostLabel ? { hostLabel: input.hostLabel } : {}),
+      ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
+      ...(input.projectName ? { projectName: input.projectName } : {}),
+      ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      title: input.title.slice(0, 160),
+      summary: input.summary.slice(0, 800),
+      ...(input.changedFiles ? { changedFiles: input.changedFiles.slice(0, 20) } : {}),
+    };
+    state.inbox = [event, ...state.inbox].slice(0, MAX_INBOX_EVENTS);
+    return { next: state, result: { ...event } };
+  });
+}
+
+export function markFoxInboxRead(ids?: string[] | "all"): { updated: number; unreadInboxCount: number } {
+  return withLockedFoxState((state) => {
+    const targetAll = ids === undefined || ids === "all";
+    const idSet = targetAll ? null : new Set(ids);
+    let updated = 0;
+    state.inbox = state.inbox.map((ev) => {
+      if (!ev.read && (targetAll || idSet?.has(ev.id))) {
+        updated += 1;
+        return { ...ev, read: true };
+      }
+      return ev;
+    });
+    const unreadInboxCount = state.inbox.filter((ev) => !ev.read).length;
+    return updated > 0
+      ? { next: state, result: { updated, unreadInboxCount } }
+      : { result: { updated: 0, unreadInboxCount } };
+  });
+}
+
+export function dismissFoxInboxEvent(id: string): boolean {
+  return withLockedFoxState((state) => {
+    const idx = state.inbox.findIndex((ev) => ev.id === id);
+    if (idx < 0) return { result: false };
+    state.inbox.splice(idx, 1);
+    return { next: state, result: true };
+  });
+}
+
+function resolveMissionWorkerIds(state: PersistedFoxState, sessions: SessionInfo[], mission: FoxMissionRecord): string[] {
+  const ids = new Set<string>();
+  for (const session of sessions) {
+    if (session.parentSessionId === mission.sessionId) ids.add(session.id);
+  }
+  for (const worker of state.projectWorkers) {
+    if (worker.status === "archived") continue;
+    if (worker.missionId === mission.missionId || worker.parentSessionId === mission.sessionId) {
+      ids.add(worker.sessionId);
+    }
+  }
+  return [...ids];
+}
+
 function summarizeMissionsWithLiveLineage(
   state: PersistedFoxState,
   sessions: SessionInfo[],
@@ -764,12 +1168,12 @@ function summarizeMissionsWithLiveLineage(
   awaitingIds: Set<string>,
 ): FoxMissionLiveSummary[] {
   return state.missions.map((mission) => {
-    const workers = sessions.filter((session) => session.parentSessionId === mission.sessionId);
+    const workerIds = resolveMissionWorkerIds(state, sessions, mission);
     let runningWorkers = runningIds.has(mission.sessionId) ? 1 : 0;
     let awaitingAsks = awaitingIds.has(mission.sessionId) ? 1 : 0;
-    for (const worker of workers) {
-      if (runningIds.has(worker.id)) runningWorkers += 1;
-      if (awaitingIds.has(worker.id)) awaitingAsks += 1;
+    for (const workerId of workerIds) {
+      if (runningIds.has(workerId)) runningWorkers += 1;
+      if (awaitingIds.has(workerId)) awaitingAsks += 1;
     }
     const pendingApprovals = state.approvals.filter(
       (approval) => approval.missionId === mission.missionId && approval.status === "pending",
@@ -786,7 +1190,7 @@ function summarizeMissionsWithLiveLineage(
     return {
       ...mission,
       runningWorkers,
-      totalWorkers: workers.length,
+      totalWorkers: workerIds.length,
       pendingApprovals,
       visualState,
     };
@@ -805,6 +1209,8 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
   const running = getRunningRpcSessions();
   const runningIds = new Set(running.map((item) => item.id));
   const awaitingIds = new Set(running.filter((item) => item.awaitingInput).map((item) => item.id));
+  const exitedById = new Map(getExitedRpcSessions().map((item) => [item.id, item]));
+  const labels = hostLabelMap();
   const agentToolsEnabled = readWebServerSettingsFromDisk().agentToolsEnabled;
 
   const pendingApprovals = state.approvals
@@ -815,6 +1221,41 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
     .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt))
     .slice(0, MAX_RECENT_SNAPSHOT_APPROVALS);
 
+  let unreadInboxCount = 0;
+  for (const ev of state.inbox) {
+    if (!ev.read) unreadInboxCount += 1;
+  }
+
+  const projectWorkers: FoxProjectWorkerLiveSummary[] = state.projectWorkers
+    .filter((worker) => worker.status !== "archived")
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((worker) => {
+      const isRunning = runningIds.has(worker.sessionId);
+      const isAwaiting = awaitingIds.has(worker.sessionId);
+      const exited = exitedById.get(worker.sessionId);
+      const isErrored = worker.status === "error" || Boolean(exited && ((exited.code !== null && exited.code !== 0) || exited.signal !== null));
+      const effectiveStatus: FoxProjectWorkerStatus = isAwaiting
+        ? "needs_input"
+        : isRunning
+          ? "running"
+          : worker.status === "running"
+            ? (isErrored ? "error" : "idle")
+            : worker.status;
+      const unreadCount = state.inbox.filter(
+        (ev) => !ev.read && (ev.workerId === worker.workerId || ev.sessionId === worker.sessionId),
+      ).length;
+      return {
+        ...worker,
+        status: effectiveStatus,
+        hostLabel: labels.get(worker.hostId) ?? worker.hostId,
+        running: isRunning,
+        awaitingInput: isAwaiting,
+        errored: isErrored,
+        stalled: false,
+        unreadCount,
+      };
+    });
+
   return {
     primary: state.primary,
     workspaceDir: getFoxWorkspaceDir(),
@@ -824,6 +1265,9 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
     recentApprovals,
     agentToolsEnabled,
     nonSandboxNotice: true,
+    projectWorkers,
+    inbox: state.inbox.slice(0, MAX_SNAPSHOT_INBOX_EVENTS),
+    unreadInboxCount,
   };
 }
 
@@ -1037,7 +1481,7 @@ export async function stopFoxMission(missionId: string): Promise<{
     const state = readStateFromDisk();
     const target = state.missions.find((m) => m.missionId === missionId);
     if (target) {
-      childIds = sessions.filter((s) => s.parentSessionId === target.sessionId).map((s) => s.id);
+      childIds = resolveMissionWorkerIds(state, sessions, target);
     }
   } catch {
     childIds = [];
@@ -1115,37 +1559,54 @@ export async function buildMissionWorkbenchSnapshot(missionId: string): Promise<
 
   const { todoPhases } = await readNativeSessionContextSafe(mission.sessionId, mission.hostId);
 
-  const workerSessions = sessions.filter((session) => session.parentSessionId === mission.sessionId);
+  const missionWorkerIds = new Set(resolveMissionWorkerIds(state, sessions, mission));
+  const sessionById = new Map(sessions.map((session) => [session.id, session]));
+  const bindingBySession = new Map(state.projectWorkers.map((worker) => [worker.sessionId, worker]));
+  const workerDescriptors = [...missionWorkerIds].map((id) => ({
+    sessionId: id,
+    session: sessionById.get(id),
+    binding: bindingBySession.get(id),
+  }));
   const workers: FoxWorkerLiveSummary[] = await Promise.all(
-    workerSessions.map(async (worker) => {
-      const workerHostId = worker.hostId ?? LOCAL_HOST_ID;
-      const workerRunning = runningIds.has(worker.id);
-      const workerAwaiting = awaitingIds.has(worker.id);
-      const exited = exitedById.get(worker.id);
-      const errored = Boolean(exited && ((exited.code !== null && exited.code !== 0) || exited.signal !== null));
+    workerDescriptors.map(async ({ sessionId, session, binding }) => {
+      const workerHostId = session?.hostId ?? binding?.hostId ?? LOCAL_HOST_ID;
+      const workerCwd = session?.cwd ?? binding?.cwd ?? mission.cwd;
+      const workerRunning = runningIds.has(sessionId);
+      const workerAwaiting = awaitingIds.has(sessionId);
+      const exited = exitedById.get(sessionId);
+      const errored = binding?.status === "error" || Boolean(exited && ((exited.code !== null && exited.code !== 0) || exited.signal !== null));
       const [ctx, changedFiles] = await Promise.all([
-        readNativeSessionContextSafe(worker.id, workerHostId),
-        readChangedFilesSafe(workerHostId, worker.cwd),
+        readNativeSessionContextSafe(sessionId, workerHostId),
+        readChangedFilesSafe(workerHostId, workerCwd),
       ]);
       const lastMsg = [...ctx.messages].reverse().find((msg) => extractMessageText(msg).length > 0);
-      const lastOutputPreview = lastMsg ? extractMessageText(lastMsg) : (worker.firstMessage || "");
+      const lastOutputPreview = lastMsg ? extractMessageText(lastMsg) : (session?.firstMessage || binding?.lastOutputPreview || "");
       const hasIncompleteTodo = ctx.todoPhases.some((phase) =>
         phase.tasks.some((task) => task.status === "in_progress" || task.status === "pending"),
       );
 
       return {
-        sessionId: worker.id,
+        sessionId,
         hostId: workerHostId,
         hostLabel: labels.get(workerHostId) ?? workerHostId,
-        name: worker.name || worker.firstMessage || worker.id,
-        cwd: worker.cwd,
+        name: session?.name || binding?.projectName || session?.firstMessage || sessionId,
+        cwd: workerCwd,
         running: workerRunning,
         awaitingInput: workerAwaiting,
         errored,
         stalled: !workerRunning && !errored && !workerAwaiting && hasIncompleteTodo,
-        modified: worker.modified,
+        modified: session?.modified ?? new Date(binding?.updatedAt ?? Date.now()).toISOString(),
         lastOutputPreview,
         changedFiles,
+        ...(binding ? {
+          workerId: binding.workerId,
+          projectRoot: binding.projectRoot,
+          projectName: binding.projectName,
+          lane: binding.lane,
+          branch: binding.branch,
+          isWorktree: binding.isWorktree,
+          status: binding.status,
+        } : {}),
       };
     }),
   );
@@ -1203,6 +1664,10 @@ export async function completeFoxMission(missionId: string): Promise<FoxMissionR
 }
 
 export async function buildWorkerLiveSnapshot(sessionId: string): Promise<FoxWorkerLiveSnapshot> {
+  const state = readStateFromDisk();
+  const binding = state.projectWorkers.find((w) => w.sessionId === sessionId || w.workerId === sessionId);
+  const targetSessionId = binding?.sessionId ?? sessionId;
+
   let sessions: SessionInfo[] = [];
   try {
     sessions = await listSessionsAllHosts();
@@ -1210,18 +1675,18 @@ export async function buildWorkerLiveSnapshot(sessionId: string): Promise<FoxWor
     sessions = [];
   }
   const running = getRunningRpcSessions();
-  const runningEntry = running.find((item) => item.id === sessionId);
-  const session = sessions.find((item) => item.id === sessionId);
-  if (!session && !runningEntry) {
+  const runningEntry = running.find((item) => item.id === targetSessionId);
+  const session = sessions.find((item) => item.id === targetSessionId);
+  if (!session && !runningEntry && !binding) {
     throw new FoxStoreError(404, "worker_session_not_found", `Worker session not found: ${sessionId}`);
   }
 
-  const hostId = session?.hostId ?? runningEntry?.hostId ?? LOCAL_HOST_ID;
-  const cwd = session?.cwd ?? runningEntry?.cwd ?? "";
+  const hostId = session?.hostId ?? runningEntry?.hostId ?? binding?.hostId ?? LOCAL_HOST_ID;
+  const cwd = session?.cwd ?? runningEntry?.cwd ?? binding?.cwd ?? "";
   const labels = hostLabelMap();
 
   const [ctx, changedFiles] = await Promise.all([
-    readNativeSessionContextSafe(sessionId, hostId),
+    readNativeSessionContextSafe(targetSessionId, hostId),
     readChangedFilesSafe(hostId, cwd),
   ]);
 
@@ -1234,16 +1699,31 @@ export async function buildWorkerLiveSnapshot(sessionId: string): Promise<FoxWor
     .filter((entry) => entry.text.length > 0)
     .slice(-8);
 
+  const unreadCount = binding
+    ? state.inbox.filter((ev) => !ev.read && (ev.workerId === binding.workerId || ev.sessionId === binding.sessionId)).length
+    : state.inbox.filter((ev) => !ev.read && ev.sessionId === targetSessionId).length;
+
   return {
-    sessionId,
+    sessionId: targetSessionId,
     hostId,
     hostLabel: labels.get(hostId) ?? hostId,
-    name: session?.name || session?.firstMessage || sessionId,
+    name: session?.name || binding?.projectName || session?.firstMessage || targetSessionId,
     cwd,
     running: Boolean(runningEntry),
     awaitingInput: Boolean(runningEntry?.awaitingInput),
     recentMessages,
     changedFiles,
+    ...(binding ? {
+      workerId: binding.workerId,
+      projectRoot: binding.projectRoot,
+      projectName: binding.projectName,
+      lane: binding.lane,
+      branch: binding.branch,
+      isWorktree: binding.isWorktree,
+      ...(binding.readOnly !== undefined ? { readOnly: binding.readOnly } : {}),
+      status: binding.status,
+      unreadCount,
+    } : {}),
   };
 }
 

@@ -1,16 +1,32 @@
 import { execFile } from "child_process";
-import { existsSync, promises as fs } from "fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, promises as fs, realpathSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import * as path from "path";
 import { promisify } from "util";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { existingPathWithinRootsChecker, getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { resolveOmpBin, versionFingerprint, wrapWindowsScript } from "@/lib/omp/omp-cli";
 import { ensureAgentDir, getAgentDir } from "@/lib/omp/paths";
 import { createChildProcessEnvironment } from "@/lib/project-command-env";
 import { isRecord } from "@/lib/type-guards";
-import type { SkillInfo } from "@/lib/api-types";
+import type {
+  SkillActivationMode,
+  SkillInfo,
+  SkillTier,
+  SkillTriggerConfig,
+} from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
+import {
+  ensureSkillRecallExtension,
+  getExistingSyncedRulePath,
+  hasActiveTrigger,
+  normalizeTriggerConfig,
+  readSkillTriggerState,
+  removeSkillTtsrRule,
+  resolveProjectRootFromSkillPath,
+  syncSkillTtsrRule,
+  writeSkillTrigger,
+} from "@/lib/skill-triggers";
 
 /**
  * Pure-Node skill discovery mirroring omp's providers
@@ -117,6 +133,12 @@ function buildScanRoots(cwd: string): SkillScanRoot[] {
   // codex compat: user ~/.codex/skills + project .codex/skills.
   roots.push({ dir: path.join(home, ".codex", "skills"), source: ".codex", scope: "user" });
   roots.push({ dir: path.join(cwd, ".codex", "skills"), source: ".codex", scope: "project" });
+
+  // grok compat: project .grok/skills walk-up + user ~/.grok/skills.
+  for (const dir of projectAncestors) {
+    roots.push({ dir: path.join(dir, ".grok", "skills"), source: ".grok", scope: "project" });
+  }
+  roots.push({ dir: path.join(home, ".grok", "skills"), source: ".grok", scope: "user" });
 
   // github compat: <repoRoot>/.github/skills.
   const repoRoot = ancestors[ancestors.length - 1];
@@ -246,6 +268,7 @@ const SOURCE_LABEL_BY_PROVIDER: Record<string, string> = {
   claude: ".claude",
   agents: ".agents",
   codex: ".codex",
+  grok: ".grok",
   github: ".github",
   "omp-managed": "managed",
 };
@@ -349,7 +372,25 @@ export async function discoverSkills(
   scope?: "user",
 ): Promise<SkillsWithDiagnostics> {
   const viaCli = await discoverSkillsViaCli(cwd, ompBin);
-  if (viaCli) return viaCli;
+  if (viaCli) {
+    // Supplement CLI discovery with compat roots OMP doesn't natively scan (e.g. .grok/skills).
+    const grokRoots = buildScanRoots(cwd).filter(
+      (root) => root.source === ".grok" && (!scope || root.scope === scope),
+    );
+    if (grokRoots.length === 0) return viaCli;
+    const grokDiagnostics: SkillDiagnostic[] = [];
+    const byName = new Map(viaCli.skills.map((skill) => [skill.name, skill] as const));
+    for (const root of grokRoots) {
+      for (const skill of await scanRoot(root, grokDiagnostics)) {
+        if (!byName.has(skill.name)) byName.set(skill.name, skill);
+      }
+    }
+    const mergedSkills = [...byName.values()].sort((a, b) => {
+      const cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return cmp !== 0 ? cmp : a.filePath.localeCompare(b.filePath);
+    });
+    return { skills: mergedSkills, diagnostics: [...viaCli.diagnostics, ...grokDiagnostics] };
+  }
   const diagnostics: SkillDiagnostic[] = [];
   const byName = new Map<string, SkillInfo>();
   for (const root of buildScanRoots(cwd)) {
@@ -382,14 +423,67 @@ export async function getSkillToggleRoots(cwd?: string): Promise<Set<string>> {
   return roots;
 }
 
+async function discoverGlobalSkillNames(cwd: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  const dummyDiagnostics: SkillDiagnostic[] = [];
+  const userRoots = buildScanRoots(cwd).filter((root) => root.scope === "user");
+  const scanned = await Promise.all(userRoots.map((root) => scanRoot(root, dummyDiagnostics)));
+  for (const list of scanned) {
+    for (const skill of list) names.add(skill.name);
+  }
+  return names;
+}
+
+function enrichSkillInfo(
+  skill: SkillInfo,
+  options: { cwd: string; globalNames: ReadonlySet<string> },
+): SkillInfo {
+  const triggerState = readSkillTriggerState(skill.baseDir);
+  const triggerActive = Boolean(
+    skill.disableModelInvocation && triggerState.enabled && hasActiveTrigger(triggerState.trigger),
+  );
+  const activationMode: SkillActivationMode = !skill.disableModelInvocation
+    ? "always"
+    : triggerActive
+      ? "conditional"
+      : "manual";
+  const tier: SkillTier =
+    skill.sourceInfo?.scope === "project"
+      ? "project"
+      : skill.sourceInfo?.scope === "user"
+        ? "global"
+        : "external";
+  const overridesGlobal = tier === "project" && options.globalNames.has(skill.name);
+  const syncedRulePath =
+    activationMode === "conditional" ? getExistingSyncedRulePath(skill, options.cwd) : undefined;
+
+  return {
+    ...skill,
+    tier,
+    activationMode,
+    ...(triggerState.trigger ? { trigger: triggerState.trigger, triggerEnabled: triggerState.enabled } : {}),
+    ...(overridesGlobal ? { overridesGlobal: true } : {}),
+    ...(syncedRulePath ? { syncedRulePath } : {}),
+  };
+}
+
 export async function loadSkillsWithInstallInfo(cwd: string, ompBin: string | null = resolveOmpBin(), scope?: "user") {
-  const [{ skills, diagnostics }, toggleRoots] = await Promise.all([discoverSkills(cwd, ompBin, scope), getSkillToggleRoots(cwd)]);
+  const [{ skills, diagnostics }, toggleRoots, globalNames] = await Promise.all([
+    discoverSkills(cwd, ompBin, scope),
+    getSkillToggleRoots(cwd),
+    scope === "user" ? Promise.resolve(new Set<string>()) : discoverGlobalSkillNames(cwd),
+  ]);
   const isTogglable = existingPathWithinRootsChecker(toggleRoots);
   return {
-    skills: annotateSkillsWithInstallInfo(skills, { cwd, agentDir: getAgentDir() }).map((skill) => ({
-      ...skill,
-      togglable: isTogglable(skill.filePath),
-    })),
+    skills: annotateSkillsWithInstallInfo(skills, { cwd, agentDir: getAgentDir() }).map((skill) =>
+      enrichSkillInfo(
+        {
+          ...skill,
+          togglable: isTogglable(skill.filePath),
+        },
+        { cwd, globalNames },
+      ),
+    ),
     diagnostics,
   };
 }
@@ -399,4 +493,308 @@ export async function loadSkillsWithInstallInfo(cwd: string, ompBin: string | nu
 export async function loadUserSkillsWithInstallInfo(ompBin: string | null = resolveOmpBin()) {
   const listed = await loadSkillsWithInstallInfo(ensureAgentDir(), ompBin, "user");
   return { ...listed, skills: listed.skills.filter((skill) => skill.sourceInfo?.scope !== "project") };
+}
+
+const VALID_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const STRICT_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export class SkillManageError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  constructor(message: string, statusCode: number, code: string) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export interface MoveSkillScopeResult {
+  success: true;
+  newFilePath: string;
+  newBaseDir: string;
+  targetScope: "project" | "global";
+  activationMode: SkillActivationMode;
+  syncedRulePath?: string;
+}
+
+/**
+ * Move a user-owned skill directory between global (`~/.omp/agent/skills/<slug>`)
+ * and project (`<cwd>/.omp/skills/<slug>`), transferring sidecar triggers and
+ * updating native OMP TTSR rules cleanly.
+ */
+export async function moveSkillScope(opts: {
+  filePath: string;
+  targetScope: "project" | "global";
+  cwd?: string;
+  overwrite?: boolean;
+}): Promise<MoveSkillScopeResult> {
+  if (!opts.filePath || path.basename(opts.filePath) !== "SKILL.md") {
+    throw new SkillManageError("not a SKILL.md file", 400, "not_a_skill_file");
+  }
+  if (!existsSync(opts.filePath)) {
+    throw new SkillManageError("file not found", 404, "file_not_found");
+  }
+
+  const allowedRoots = await getAllowedFileRoots();
+  if (opts.targetScope === "project") {
+    if (!opts.cwd || !isExistingFilePathAllowed(opts.cwd, allowedRoots)) {
+      throw new SkillManageError("Access denied for target project cwd", 403, "access_denied");
+    }
+  } else if (opts.cwd && !isExistingFilePathAllowed(opts.cwd, allowedRoots)) {
+    throw new SkillManageError("Access denied for cwd", 403, "access_denied");
+  }
+
+  const toggleRoots = await getSkillToggleRoots(opts.cwd);
+  const resolvedFilePath = realpathSync(opts.filePath);
+  if (!isExistingFilePathAllowed(resolvedFilePath, toggleRoots)) {
+    throw new SkillManageError("Access denied", 403, "access_denied");
+  }
+
+  const sourceDir = path.dirname(resolvedFilePath);
+  const unresolvedSourceDir = path.dirname(path.resolve(opts.filePath));
+  const slug = path.basename(unresolvedSourceDir);
+  if (!VALID_SKILL_SLUG_RE.test(slug)) {
+    throw new SkillManageError("Invalid skill folder slug", 400, "invalid_slug");
+  }
+
+  const targetRoot =
+    opts.targetScope === "project"
+      ? path.join(path.resolve(opts.cwd!), ".omp", "skills")
+      : path.join(getAgentDir(), "skills");
+  const targetDir = path.join(targetRoot, slug);
+  const targetFilePath = path.join(targetDir, "SKILL.md");
+
+  if (path.resolve(sourceDir) === path.resolve(targetDir)) {
+    throw new SkillManageError("Skill is already in target tier", 400, "same_scope");
+  }
+  if (existsSync(targetDir) && !opts.overwrite) {
+    throw new SkillManageError(`Target already contains ${slug}`, 409, "target_exists");
+  }
+
+  mkdirSync(targetRoot, { recursive: true });
+  cpSync(sourceDir, targetDir, { recursive: true, force: Boolean(opts.overwrite) });
+
+  const oldScope: "project" | "global" = /[/\\]\.(?:omp|claude|agents|agent|codex|grok|github)[\\/]skills[\\/]/i.test(
+    unresolvedSourceDir,
+  ) && !unresolvedSourceDir.startsWith(getAgentDir())
+    ? "project"
+    : "global";
+  const oldProjectRoot =
+    oldScope === "project" ? resolveProjectRootFromSkillPath(unresolvedSourceDir, opts.cwd) : undefined;
+  removeSkillTtsrRule(slug, oldScope, oldProjectRoot);
+
+  // Remove original writable folder unless it's a symlink.
+  try {
+    const stat = lstatSync(unresolvedSourceDir);
+    if (!stat.isSymbolicLink() && isExistingFilePathAllowed(resolvedFilePath, toggleRoots)) {
+      rmSync(sourceDir, { recursive: true, force: true });
+    }
+  } catch {
+    // Best effort removal after successful copy.
+  }
+
+  const content = await fs.readFile(targetFilePath, "utf8");
+  const { frontmatter } = parseSkillFrontmatter(content);
+  const name = typeof frontmatter.name === "string" && frontmatter.name.trim() ? frontmatter.name.trim() : slug;
+  const description = typeof frontmatter.description === "string" ? frontmatter.description : "";
+  const disabledFlag = readDisableModelInvocation(frontmatter);
+  const triggerState = readSkillTriggerState(targetDir);
+  const activationMode: SkillActivationMode = !disabledFlag
+    ? "always"
+    : triggerState.enabled && hasActiveTrigger(triggerState.trigger)
+      ? "conditional"
+      : "manual";
+
+  const syncedRulePath = syncSkillTtsrRule(
+    {
+      name,
+      description,
+      filePath: targetFilePath,
+      baseDir: targetDir,
+      sourceInfo: { source: ".omp", scope: opts.targetScope === "project" ? "project" : "user" },
+    },
+    triggerState.trigger,
+    activationMode,
+    opts.cwd,
+  );
+  if (activationMode === "conditional") ensureSkillRecallExtension();
+
+  return {
+    success: true,
+    newFilePath: targetFilePath,
+    newBaseDir: targetDir,
+    targetScope: opts.targetScope,
+    activationMode,
+    ...(syncedRulePath ? { syncedRulePath } : {}),
+  };
+}
+
+export interface CreateSkillOnDiskResult {
+  success: true;
+  filePath: string;
+  baseDir: string;
+  activationMode: SkillActivationMode;
+  trigger?: SkillTriggerConfig;
+  syncedRulePath?: string;
+}
+
+/** Write a spec-compliant SKILL.md + optional `.foxnio-trigger.json` + synced TTSR rule to disk. */
+export async function createSkillOnDisk(opts: {
+  slug: string;
+  name?: string;
+  description: string;
+  body: string;
+  scope: "project" | "global";
+  cwd?: string;
+  activationMode?: SkillActivationMode;
+  trigger?: SkillTriggerConfig;
+  overwrite?: boolean;
+}): Promise<CreateSkillOnDiskResult> {
+  const slug = opts.slug.trim().toLowerCase();
+  if (!STRICT_SKILL_SLUG_RE.test(slug)) {
+    throw new SkillManageError(
+      "Skill slug must match /^[a-z0-9][a-z0-9-]{0,63}$/",
+      400,
+      "invalid_slug",
+    );
+  }
+  const description = opts.description.replace(/\r?\n/g, " ").trim();
+  if (!description) {
+    throw new SkillManageError("Description is required", 400, "description_required");
+  }
+  const activationMode: SkillActivationMode = opts.activationMode ?? "conditional";
+  const normalizedTrigger = opts.trigger
+    ? normalizeTriggerConfig(opts.trigger, { strictRegex: true })
+    : undefined;
+  if (activationMode === "conditional" && !hasActiveTrigger(normalizedTrigger)) {
+    throw new SkillManageError(
+      "Conditional activation requires at least one trigger condition",
+      400,
+      "trigger_required",
+    );
+  }
+
+  if (opts.scope === "project") {
+    const allowedRoots = await getAllowedFileRoots();
+    if (!opts.cwd || !isExistingFilePathAllowed(opts.cwd, allowedRoots)) {
+      throw new SkillManageError("Access denied for project cwd", 403, "access_denied");
+    }
+  }
+
+  const rootDir =
+    opts.scope === "project"
+      ? path.join(path.resolve(opts.cwd!), ".omp", "skills")
+      : path.join(getAgentDir(), "skills");
+  const baseDir = path.join(rootDir, slug);
+  const filePath = path.join(baseDir, "SKILL.md");
+  if (existsSync(filePath) && !opts.overwrite) {
+    throw new SkillManageError(`Skill '${slug}' already exists in ${opts.scope}`, 409, "target_exists");
+  }
+
+  const skillName = (opts.name?.trim() || slug).replace(/\r?\n/g, " ");
+  const fmObj: Record<string, unknown> = {
+    name: skillName,
+    description,
+  };
+  if (activationMode !== "always") {
+    fmObj["disable-model-invocation"] = true;
+  }
+
+  const bodyClean = opts.body.trimStart();
+  const fullDoc = `---\n${stringifyYaml(fmObj).trimEnd()}\n---\n\n${bodyClean.endsWith("\n") ? bodyClean : `${bodyClean}\n`}`;
+
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(filePath, fullDoc, "utf8");
+
+  const savedTrigger = normalizedTrigger
+    ? writeSkillTrigger(baseDir, normalizedTrigger, { enabled: activationMode === "conditional" })
+    : undefined;
+
+  const syncedRulePath = syncSkillTtsrRule(
+    {
+      name: skillName,
+      description,
+      filePath,
+      baseDir,
+      sourceInfo: { source: ".omp", scope: opts.scope === "project" ? "project" : "user" },
+    },
+    savedTrigger,
+    activationMode,
+    opts.cwd,
+  );
+  if (activationMode === "conditional") ensureSkillRecallExtension();
+
+  return {
+    success: true,
+    filePath,
+    baseDir,
+    activationMode,
+    ...(savedTrigger ? { trigger: savedTrigger } : {}),
+    ...(syncedRulePath ? { syncedRulePath } : {}),
+  };
+}
+
+export interface SkillTierSuggestion {
+  filePath: string;
+  name: string;
+  currentTier: SkillTier;
+  currentMode: SkillActivationMode;
+  suggestedTier: SkillTier;
+  suggestedMode: SkillActivationMode;
+  suggestedTrigger?: SkillTriggerConfig;
+  reason: string;
+}
+
+/** Generate deterministic tier & conditional recall suggestions for active global skills. */
+export function suggestSkillTiers(skills: SkillInfo[], cwd?: string): SkillTierSuggestion[] {
+  const repoBasename = cwd ? path.basename(path.resolve(cwd)).toLowerCase() : "";
+  const suggestions: SkillTierSuggestion[] = [];
+
+  for (const skill of skills) {
+    if (skill.togglable === false) continue;
+    const currentTier: SkillTier =
+      skill.tier ?? (skill.sourceInfo?.scope === "project" ? "project" : "global");
+    const currentMode: SkillActivationMode =
+      skill.activationMode ?? (skill.disableModelInvocation ? "manual" : "always");
+
+    const nameTokens = skill.name
+      .toLowerCase()
+      .split(/[-_]+/)
+      .filter((tok) => tok.length >= 3);
+    const haystack = `${skill.name} ${skill.description}`.toLowerCase();
+
+    if (
+      currentTier === "global" &&
+      repoBasename &&
+      repoBasename.length >= 3 &&
+      haystack.includes(repoBasename)
+    ) {
+      suggestions.push({
+        filePath: skill.filePath,
+        name: skill.name,
+        currentTier,
+        currentMode,
+        suggestedTier: "project",
+        suggestedMode: "conditional",
+        suggestedTrigger: { keywords: [repoBasename, ...nameTokens.slice(0, 3)] },
+        reason: `Mentions workspace "${repoBasename}" — better scoped to project`,
+      });
+      continue;
+    }
+
+    if (currentMode === "always" && nameTokens.length >= 2) {
+      suggestions.push({
+        filePath: skill.filePath,
+        name: skill.name,
+        currentTier,
+        currentMode,
+        suggestedTier: currentTier,
+        suggestedMode: "conditional",
+        suggestedTrigger: { keywords: [...new Set(nameTokens.slice(0, 4))] },
+        reason: "Domain-specific workflow can move from always-on prompt to conditional recall",
+      });
+    }
+  }
+
+  return suggestions;
 }

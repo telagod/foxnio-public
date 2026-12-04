@@ -8,8 +8,9 @@ const { translate } = await import("@/lib/i18n");
 
 const { RightPanel } = await import("./RightPanel.tsx");
 const { FoxFleetStrip } = await import("./FoxFleetStrip.tsx");
+const { FoxInboxStrip } = await import("./FoxInboxStrip.tsx");
 const { FoxEvidenceCard } = await import("./FoxEvidenceCard.tsx");
-const { FoxTasksPanel, FoxLivePanel, FoxArtifactsPanel } = await import("./FoxRightWorkbench.tsx");
+const { FoxTasksPanel, FoxLivePanel, FoxProjectsPanel, FoxArtifactsPanel } = await import("./FoxRightWorkbench.tsx");
 
 const originalResizeObserver = globalThis.ResizeObserver;
 const originalMatchMedia = window.matchMedia;
@@ -434,4 +435,147 @@ test("FoxFleetStrip renders running/waiting/done counts and inspects clicked wor
   assert.ok(view.getByText("1 running · 0 waiting · 1 done"));
   fireEvent.click(view.getByTestId("fox-fleet-worker-w-1"));
   assert.deepEqual(inspected, ["w-1"]);
+});
+
+test("FoxInboxStrip, FoxProjectsPanel, and FoxLivePanel support multi-project follow-up, diff, merge, and dirty cleanup confirmation", async () => {
+  const wb = sampleWorkbench();
+  const wtWorkers = [
+    {
+      ...wb.workers[0],
+      workerId: "pw-1",
+      projectRoot: "/srv/web",
+      projectName: "web-app",
+      lane: "default",
+      branch: "fox/web-app-abc123",
+      isWorktree: true,
+      unreadCount: 1,
+    },
+  ];
+  const inboxItems = [
+    {
+      id: "ev-1",
+      kind: "completed",
+      createdAt: 1000,
+      read: false,
+      workerId: "pw-1",
+      sessionId: "w-1",
+      hostId: "node-2",
+      hostLabel: "gpu-box",
+      projectRoot: "/srv/web",
+      projectName: "web-app",
+      branch: "fox/web-app-abc123",
+      title: "web-app (fox/web-app-abc123)",
+      summary: "PKCE verifier implemented and tests passed.",
+      changedFiles: ["src/auth/callback.ts"],
+    },
+  ];
+
+  const asked = [];
+  const inspected = [];
+  const inboxView = render(
+    React.createElement(FoxInboxStrip, {
+      items: inboxItems,
+      onInspectSession: (sid) => inspected.push(sid),
+      onAskFox: (item) => asked.push(item.id),
+      onMarkAllRead() {},
+    }),
+  );
+  assert.ok(inboxView.getByTestId("fox-inbox-strip"));
+  fireEvent.click(inboxView.getByTestId("fox-inbox-inspect-ev-1"));
+  fireEvent.click(inboxView.getByTestId("fox-inbox-ask-ev-1"));
+  assert.deepEqual(inspected, ["w-1"]);
+  assert.deepEqual(asked, ["ev-1"]);
+
+  const archived = [];
+  const projectsView = render(
+    React.createElement(FoxProjectsPanel, {
+      workers: wtWorkers,
+      inbox: inboxItems,
+      onInspectWorker() {},
+      onTakeOver() {},
+      onArchiveWorker: async (sid) => { archived.push(sid); },
+    }),
+  );
+  assert.ok(projectsView.getByTestId("fox-projects-panel"));
+  assert.ok(projectsView.getByTestId("fox-project-card-w-1"));
+  await act(async () => {
+    fireEvent.click(projectsView.getByTestId("fox-project-archive-w-1"));
+  });
+  assert.deepEqual(archived, ["w-1"]);
+
+  const followUps = [];
+  const worktreeCalls = [];
+  const liveView = render(
+    React.createElement(FoxLivePanel, {
+      workers: wtWorkers,
+      selectedWorkerId: "w-1",
+      onSelectWorker() {},
+      workerLive: {
+        sessionId: "w-1",
+        hostId: "node-2",
+        hostLabel: "gpu-box",
+        name: "OAuth Worker",
+        cwd: "/srv/web-worktrees/fox-web-app-abc123",
+        running: false,
+        awaitingInput: false,
+        recentMessages: [{ role: "assistant", text: "Completed callback refactor." }],
+        changedFiles: ["src/auth/callback.ts"],
+        isWorktree: true,
+        branch: "fox/web-app-abc123",
+      },
+      loading: false,
+      onRefresh() {},
+      onTakeOver() {},
+      onSendFollowUp: async (sid, msg) => {
+        followUps.push({ sid, msg });
+        return { ok: true };
+      },
+      onRunWorktreeAction: async (sid, action, opts) => {
+        worktreeCalls.push({ sid, action, opts });
+        if (action === "diff") {
+          return {
+            ok: true,
+            data: {
+              diff: {
+                cwd: "/srv/web-worktrees/fox-web-app-abc123",
+                projectRoot: "/srv/web",
+                branch: "fox/web-app-abc123",
+                isWorktree: true,
+                dirty: false,
+                statusLines: [],
+                changedFiles: ["src/auth/callback.ts"],
+                aheadCommits: ["abc1234 feat: pkce"],
+                diffStat: "1 file changed",
+                diffPreview: "+pkce()",
+              },
+            },
+          };
+        }
+        if (action === "cleanup" && !opts?.force) {
+          return { ok: false, dirty: true, error: "Worktree has uncommitted files" };
+        }
+        return { ok: true, data: {} };
+      },
+    }),
+  );
+
+  fireEvent.change(liveView.getByTestId("fox-live-followup-input"), { target: { value: "Add edge test" } });
+  await act(async () => {
+    fireEvent.submit(liveView.getByTestId("fox-live-followup-form"));
+  });
+  assert.deepEqual(followUps, [{ sid: "w-1", msg: "Add edge test" }]);
+
+  await act(async () => {
+    fireEvent.click(liveView.getByTestId("fox-live-diff-btn"));
+  });
+  assert.ok(liveView.getByTestId("fox-live-diff-box"));
+
+  await act(async () => {
+    fireEvent.click(liveView.getByTestId("fox-live-cleanup-btn"));
+  });
+  assert.ok(liveView.getByTestId("fox-live-force-cleanup-btn"));
+  await act(async () => {
+    fireEvent.click(liveView.getByTestId("fox-live-force-cleanup-btn"));
+  });
+  assert.equal(worktreeCalls.some((c) => c.action === "cleanup" && c.opts?.force === true), true);
 });

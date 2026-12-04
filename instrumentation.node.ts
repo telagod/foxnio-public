@@ -141,6 +141,21 @@ export async function register(): Promise<void> {
     console.warn(`[omp-web] github watcher not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  // FOX multi-project worker observer & scheduled read-only routines.
+  try {
+    const { startFoxCoordinatorObserver } = await import("@/lib/fox/coordinator");
+    startFoxCoordinatorObserver();
+  } catch (error) {
+    console.warn(`[omp-web] fox coordinator observer not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  try {
+    const { startFoxRoutineScheduler } = await import("@/lib/fox/routine-scheduler");
+    startFoxRoutineScheduler();
+  } catch (error) {
+    console.warn(`[omp-web] fox routine scheduler not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
   // Crash/stall journal: a long-running server that dies or wedges while the
   // user is away leaves no trace in a terminal that no longer exists (CLI runs
   // are killed with their terminal; pages then show endless loading until the

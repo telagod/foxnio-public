@@ -1578,6 +1578,7 @@ function friendlyHiddenLabel(customType: string, t: (key: string) => string): st
     "image-attachment-description": "Image note",
     "extension_debug": "Extension",
     "lsp-late-diagnostic": "Diagnostics",
+    "foxnio-skill-recall": t("messageView.skillRecallLabel"),
   };
   if (map[customType]) return map[customType];
   if (!customType) return t("messageView.extensionType");

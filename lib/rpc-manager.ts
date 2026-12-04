@@ -28,8 +28,18 @@ import {
   type AgentToolDeliverResult,
   type AgentToolSessionOps,
 } from "./agent-tools";
+import {
+  FOX_COORDINATOR_READ_TOOL_DEFINITIONS,
+  FOX_COORDINATOR_TOOL_NAMES,
+  FOX_COORDINATOR_WRITE_TOOL_DEFINITIONS,
+  FOX_COORDINATOR_WRITE_TOOL_NAMES,
+  executeFoxCoordinatorTool,
+} from "./fox/coordinator-tools";
+import { canonicalizePhysicalPath, evaluateFoxActionPolicy } from "./fox/policy";
+import { findFoxProjectWorkerBySession, loadFoxPersistedState, updateFoxProjectWorker, upsertFoxProjectWorker } from "./fox/store";
+import { syncFoxWorkspaceContext } from "./fox/workspace";
 import { isFoxWorkspacePath } from "./fox/workspace-path";
-import { addWorktree } from "./worktree";
+import { addWorktree, resolveProject } from "./worktree";
 import type { AgentToolHost } from "./agent-tool-hosts";
 import { createGithubToolOps, GITHUB_REPLAY_SAFE_TOOLS, GITHUB_TOOL_NAMES } from "./github/tools";
 import { markShuttingDown, recordRunningSessions, resumeOnHostLink, takeInterruptedSessions, type InterruptibleSession } from "./session-resume";
@@ -58,7 +68,7 @@ import { freezeHostLinks, getHost, hostOwnsLifecycle, isNotifier, lastUplinkAt, 
 import { CREATION_ID_RE, HISTORY_MUTATING_COMMANDS, HostOpError, PEER_MESSAGE_FRAME, PEER_PROMPT_OUTCOME_FRAME } from "./hosts/link-protocol";
 import { LOCAL_HOST_ID } from "./hosts/registry";
 import type { OpResult } from "./hosts/session-ops";
-import { hostForSessionId, invalidateHostSessionList, listSessionsAllHosts, sessionSpawnTarget } from "./hosts/session-index";
+import { hostForSessionId, invalidateHostSessionList, listProjectsAllHosts, listSessionsAllHosts, sessionSpawnTarget } from "./hosts/session-index";
 import { loadPools, poolProjectBindings } from "./hosts/pools";
 import { PoolStartError, startPooledSession } from "./hosts/pool-starts";
 import { comparableProjectPath } from "./comparable-path";
@@ -75,7 +85,10 @@ function serverHostTools(cwd: string): HostToolDefinition[] {
     tools.push(...FOX_MEMORY_TOOL_DEFINITIONS, ...FOX_DISTILL_READ_TOOL_DEFINITIONS);
   }
   if (isFox) {
-    tools.push(...FOX_DISTILL_WRITE_TOOL_DEFINITIONS);
+    tools.push(...FOX_DISTILL_WRITE_TOOL_DEFINITIONS, ...FOX_COORDINATOR_READ_TOOL_DEFINITIONS);
+    if (agentToolsOn) {
+      tools.push(...FOX_COORDINATOR_WRITE_TOOL_DEFINITIONS);
+    }
   }
   return tools;
 }
@@ -1559,6 +1572,28 @@ export class AgentSessionWrapper {
           void this.answerFoxDistillTool(event, sourceProc);
           return;
         }
+        if (id && toolName && FOX_COORDINATOR_TOOL_NAMES.has(toolName)) {
+          if (!isFoxWorkspacePath(this.cwd)) {
+            this.proc.sendFrame({
+              type: "host_tool_result",
+              id,
+              isError: true,
+              result: { content: [{ type: "text", text: "FOX coordinator tools are only available in the FOX workspace." }] },
+            });
+            return;
+          }
+          if (FOX_COORDINATOR_WRITE_TOOL_NAMES.has(toolName) && this.replaying) {
+            this.proc.sendFrame({
+              type: "host_tool_result",
+              id,
+              isError: true,
+              result: { content: [{ type: "text", text: unknownOutcome(toolName) }] },
+            });
+            return;
+          }
+          void this.answerFoxCoordinatorTool(event, sourceProc);
+          return;
+        }
         if (id && toolName && AGENT_TOOL_NAMES.has(toolName)) {
           // Independent pooled creations have durable native-request identity; other mutations stay unknown.
           if (this.replaying && toolName !== "list_sessions" && !GITHUB_REPLAY_SAFE_TOOLS.has(toolName) && (toolName !== "new_session" || !loadWebServerSettings().agentToolsEnabled)) {
@@ -2295,6 +2330,68 @@ export class AgentSessionWrapper {
     }
   }
 
+  private async answerFoxCoordinatorTool(event: UnsequencedAgentEvent, sourceProc: RpcProcess): Promise<void> {
+    const id = typeof event.id === "string" ? event.id : "";
+    const toolName = typeof event.toolName === "string" ? event.toolName : "";
+    if (!id) return;
+    const proc = sourceProc;
+    const sendResult = (text: string, isError = false) => {
+      proc.sendFrame({
+        type: "host_tool_result",
+        id,
+        isError,
+        result: { content: [{ type: "text", text }] },
+      });
+    };
+    if (!this._alive || sourceProc === this.restartingProc) {
+      sendResult(this._alive ? RESTARTING_MESSAGE : "Session is no longer running", true);
+      return;
+    }
+    const sourceSessionId = this.sessionId;
+    const sourceSessionFile = this._sessionFile;
+    const cancel = new AbortController();
+    const sendToolResult = (text: string, isError = false) => {
+      if (cancel.signal.aborted && (this.sessionId !== sourceSessionId || this._sessionFile !== sourceSessionFile)) return;
+      sendResult(text, isError);
+    };
+    this.serverToolCalls.set(id, cancel);
+    try {
+      const args = event.arguments && typeof event.arguments === "object" ? event.arguments as Record<string, unknown> : {};
+      const getSessionId = () => this.sessionId;
+      const context: AgentToolContext = {
+        get sourceSessionId() { return getSessionId(); },
+        sourceSessionName: this._sessionName ?? null,
+        sourceRequestId: id,
+        sourceCwd: this.cwd,
+        sourceHostId: this.host.id,
+        sourceHostLabel: this.host.label,
+        enabled: loadWebServerSettings().agentToolsEnabled,
+        guard: getAgentToolGuard(),
+        confirm: (title, payload) => this.confirmFromServer(title, payload, cancel.signal),
+        signal: cancel.signal,
+      };
+      const result = await executeFoxCoordinatorTool(toolName, args, {
+        ops: createAgentToolOps(context, this.replaying),
+        listProjects: listProjectsAllHosts,
+        isSessionRunning: (sid) => Boolean(getRpcSession(sid)?.isRunning()),
+        isSessionAwaitingInput: (sid) => Boolean(getRpcSession(sid)?.isAwaitingInput()),
+        waitForSessionTurn: async (sid, timeoutMs) => {
+          const s = getRpcSession(sid);
+          if (!s?.isAlive()) return null;
+          await s.waitForTurnEnd(timeoutMs, 1);
+          const last = (await s.send({ type: "get_last_assistant_text" })) as { text?: unknown } | null;
+          return typeof last?.text === "string" ? last.text : null;
+        },
+        syncWorkspace: async () => { await syncFoxWorkspaceContext(); },
+      }, context);
+      sendToolResult(typeof result === "string" ? result : JSON.stringify(result));
+    } catch (error) {
+      sendToolResult(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      if (this.serverToolCalls.get(id) === cancel) this.serverToolCalls.delete(id);
+    }
+  }
+
   /**
    * Answer a server-side agent tool call (#275) from this wrapper's child.
    * Runs on the server, with no browser involved, and answers directly
@@ -2344,7 +2441,57 @@ export class AgentSessionWrapper {
       if (this.replaying && toolName === "new_session" && (
         args.shareWorkspace === true || args.worktree === true || args.host != null || !poolProjectBindings(loadPools()).get(this.host.id)?.size
       )) throw new Error(AGENT_TOOL_UNKNOWN_OUTCOME);
+
+      const fromFox = isFoxWorkspacePath(this.cwd);
+      const requestedCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : null;
+      if (fromFox && toolName === "new_session" && requestedCwd && !isFoxWorkspacePath(requestedCwd)) {
+        const foxState = loadFoxPersistedState();
+        const lockCheck = evaluateFoxActionPolicy({
+          action: "file_write",
+          hostId: typeof args.host === "string" && args.host.trim() ? args.host.trim() : this.host.id,
+          targetPath: requestedCwd,
+          missionId: null,
+          rules: foxState.rules,
+          agentToolsEnabled: context.enabled,
+          readOnly: false,
+        });
+        if (!lockCheck.allowed && lockCheck.tier === 3) {
+          throw new Error(lockCheck.reason);
+        }
+      }
+
       const result = await executeAgentTool(toolName, args, createAgentToolOps(context, this.replaying), context);
+
+      if (
+        fromFox
+        && toolName === "new_session"
+        && isRecord(result)
+        && typeof result.sessionId === "string"
+        && isRecord(result.session)
+        && typeof result.session.cwd === "string"
+        && !isFoxWorkspacePath(result.session.cwd)
+      ) {
+        const launchedCwd = result.session.cwd;
+        const launchedHostId = typeof result.session.hostId === "string" ? result.session.hostId : this.host.id;
+        const worktreeBranch = typeof result.worktreeBranch === "string" ? result.worktreeBranch : null;
+        const resolved = launchedHostId === LOCAL_HOST_ID ? await resolveProject(launchedCwd).catch(() => null) : null;
+        const projectRoot = canonicalizePhysicalPath(resolved?.projectRoot ?? (requestedCwd || launchedCwd));
+        const projectName = projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? projectRoot;
+        upsertFoxProjectWorker({
+          parentSessionId: context.sourceSessionId,
+          projectRoot,
+          projectName,
+          hostId: launchedHostId,
+          lane: `adhoc-${randomUUID().slice(0, 6)}`,
+          sessionId: result.sessionId,
+          cwd: launchedCwd,
+          branch: worktreeBranch,
+          isWorktree: Boolean(worktreeBranch || resolved?.isWorktree),
+          taskSummary: typeof args.prompt === "string" ? args.prompt : (typeof args.name === "string" ? args.name : projectName),
+          status: typeof args.prompt === "string" && args.prompt.trim() ? "running" : "idle",
+        });
+      }
+
       sendToolResult(typeof result === "string" ? result : JSON.stringify(result));
     } catch (error) {
       if (error instanceof PoolStartError) {
@@ -3963,6 +4110,47 @@ function createAgentToolOps(source: AgentToolContext, replaying: boolean): Agent
       return (await hostForSessionId(sessionId))?.id ?? null;
     },
   };
+}
+
+/**
+ * Deliver a direct follow-up prompt from the FOX UI (or worker inspect pane)
+ * to a tracked worker session, warming/resuming it on demand if currently idle on disk.
+ */
+export async function deliverFoxWorkerFollowUp(
+  sessionId: string,
+  message: string,
+): Promise<{ accepted: true; sessionId: string; delivery: "prompt" | "followUp" }> {
+  const trimmed = message.trim();
+  if (!trimmed) throw new Error("Follow-up message cannot be empty.");
+
+  const live = getRpcSession(sessionId);
+  let wrapper = live?.isAlive() ? live : undefined;
+  let cold = false;
+  if (!wrapper) {
+    const host = await hostForSessionId(sessionId);
+    const target = host && await sessionSpawnTarget(sessionId, host);
+    if (!host || !target) throw new Error(`Session not found: ${sessionId}`);
+    const started = await startRpcSession(sessionId, target.sessionFile, target.cwd, undefined, undefined, target.recordedCwd, undefined, host, true);
+    wrapper = started.session;
+    cold = true;
+  }
+
+  const send = async () => {
+    const wasRunning = wrapper.isRunning();
+    const delivery: "prompt" | "followUp" = wasRunning ? "followUp" : "prompt";
+    await wrapper.send({
+      type: DELIVERY_COMMAND[delivery],
+      message: trimmed,
+      clientMessageId: randomUUID(),
+    });
+    return delivery;
+  };
+
+  const delivery = cold ? await wrapper.withPendingCommand(send, true) : await send();
+  if (findFoxProjectWorkerBySession(sessionId)) {
+    updateFoxProjectWorker(sessionId, { taskSummary: trimmed, status: "running" });
+  }
+  return { accepted: true, sessionId, delivery };
 }
 
 /** A creation uses the existing startup locks/registry, including a child whose handshake was interrupted. */
