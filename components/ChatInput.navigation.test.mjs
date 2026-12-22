@@ -30,9 +30,31 @@ function warnsOnExit() {
 function Guard() {
   // The actual history protocol is exercised in useSidebarHistory.test.mjs.
   // This mounts the same document guard with the real composer/draft store.
-  useSidebarHistory({ active: false, ready: false, sidebarOpen: true, setSidebarOpen() {}, panelOpen: false, closePanel() {}, url: "" });
+  useSidebarHistory({ active: false, ready: false, sidebarOpen: true, setSidebarOpen() {}, panelOpen: false, closePanel: () => false, url: "" });
   return null;
 }
+
+test("mobile Back closes more actions and the full-screen editor without aborting or losing the draft", async () => {
+  window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+  const user = userEvent.setup();
+  const ref = React.createRef();
+  let aborted = false;
+  render(React.createElement(ChatInput, {
+    ref, draftKey: "draft-a", isStreaming: true,
+    onAbort: () => { aborted = true; }, onSend: async () => ({ status: "accepted" }),
+  }));
+  const editor = screen.getByRole("textbox");
+  await user.type(editor, "draft still here");
+  for (const name of [/More actions|chatInput\.plusMenu/, /Expand editor|chatInput\.expandEditor/]) {
+    await user.click(screen.getByRole("button", { name }));
+    await act(() => { assert.equal(ref.current.dismissOverlay(), true); });
+    assert.equal(screen.queryByRole("menu"), null);
+    assert.equal(screen.queryByRole("dialog"), null);
+    assert.equal(ref.current.dismissOverlay(), false);
+    assert.equal(editor.value, "draft still here");
+    assert.equal(aborted, false);
+  }
+});
 
 test("no-key composer text survives minimization and warns on document exit until sent", async () => {
   const user = userEvent.setup();

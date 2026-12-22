@@ -112,11 +112,15 @@ function browserHistory({ prior = true, standalone = false } = {}) {
   return result;
 }
 
-async function mount({ open = false, strict = false, active = true, panel = false } = {}) {
+async function mount({ open = false, strict = false, active = true, panel = false, dismissMenu } = {}) {
   const hook = renderHook(({ url }) => {
     const [sidebarOpen, setSidebarOpen] = React.useState(open);
     const [panelOpen, setPanelOpen] = React.useState(panel);
-    const closePanel = React.useCallback(() => setPanelOpen(false), []);
+    const closePanel = () => {
+      if (!panelOpen) return dismissMenu?.() ?? false;
+      setPanelOpen(false);
+      return true;
+    };
     const navigation = useSidebarHistory({ active, ready: true, sidebarOpen, setSidebarOpen, panelOpen, closePanel, url });
     return { ...navigation, sidebarOpen, setSidebarOpen, panelOpen, setPanelOpen };
   }, {
@@ -163,6 +167,27 @@ test("Back closes an open full-screen panel first and keeps the conversation and
     assert.equal(shell.api.sidebarOpen, false);
     assert.equal(world.departed, false);
     // The step is reused, not pushed again, so native Back still stays here.
+    world.nativeBack();
+    await world.flush();
+    assert.equal(shell.api.sidebarOpen, true);
+    assert.equal(world.departed, false);
+  } finally { await shell.unmount(); }
+});
+
+test("native Back dismisses a composer menu before opening the sidebar, even without a draft", async () => {
+  const world = browserHistory();
+  let menu = true;
+  const shell = await mount({ dismissMenu() {
+    const open = menu;
+    menu = false;
+    return open;
+  } });
+  try {
+    world.activate();
+    world.nativeBack();
+    await world.flush();
+    assert.equal(menu, false);
+    assert.equal(shell.api.sidebarOpen, false);
     world.nativeBack();
     await world.flush();
     assert.equal(shell.api.sidebarOpen, true);

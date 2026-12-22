@@ -286,6 +286,7 @@ export interface ChatInputHandle {
   prependText: (text: string) => void;
   addFiles: (files: File[]) => void;
   openContextPanel: () => void;
+  dismissOverlay: () => boolean;
   /** Retarget captured queue recoveries before a confirmed move can render. */
   retargetPendingRecovery: (from: string, to: string) => void;
 }
@@ -685,6 +686,21 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     },
     openContextPanel() {
       setContextOpen(true);
+    },
+    dismissOverlay() {
+      // Native Back and tab taps don't produce a DOM outside click. Don't
+      // synthesize Escape here: in the composer that could abort a live turn.
+      if (activeDeleteTarget) setQueuedDeleteTarget(null);
+      else if (editorFullscreen) setEditorFullscreen(false);
+      else if (modelDropdownOpen) setModelDropdownOpen(false);
+      else if (thinkingDropdownOpen) setThinkingDropdownOpen(false);
+      else if (plusMenuOpen) setPlusMenuOpen(false);
+      else if (contextOpen) setContextOpen(false);
+      else if (historyMenuVisible) setHistoryMenuOpen(false);
+      else if (slashMenuVisible) setSlashMenuOpen(false);
+      else if (atMenuVisible) setAtMenuOpen(false);
+      else return false;
+      return true;
     },
     retargetPendingRecovery(from, to) {
       const identity = draftRecoveryIdentityRef.current;

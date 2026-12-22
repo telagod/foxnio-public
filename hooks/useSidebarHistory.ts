@@ -17,9 +17,10 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
   ready: boolean;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
-  /** A full-screen panel (the compact right panel) that Back closes first. */
+  /** Keep a Back step for a full-screen panel even outside a conversation. */
   panelOpen: boolean;
-  closePanel: () => void;
+  /** Return true if a panel or a transient conversation menu consumed Back. */
+  closePanel: () => boolean;
   url: string;
 }) {
   const [exitConfirmationOpen, setExitConfirmationOpen] = useState(false);
@@ -89,11 +90,10 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
         return;
       }
       if (leaveAllowed.current) return;
-      if (marker.entry === "base" && latest.current.panelOpen) {
-        // The panel covers the whole screen: Back closes it and nothing else.
-        latest.current.closePanel();
-        // `latest` still reports the panel open until the next render.
-        if ((latest.current.active && !latest.current.sidebarOpen) || hasUnsentDrafts()) {
+      const inChat = latest.current.active && !latest.current.sidebarOpen;
+      if (marker.entry === "base" && (latest.current.panelOpen || inChat) && latest.current.closePanel()) {
+        // An overlay consumed this step. Re-arm it for the underlying chat.
+        if (inChat || hasUnsentDrafts()) {
           pending.current = { sidebarOpen: latest.current.sidebarOpen };
           window.history.forward();
         }
@@ -101,7 +101,7 @@ export function useSidebarHistory({ active, ready, sidebarOpen, setSidebarOpen, 
       }
       if (marker.entry === "top") {
         if (latest.current.active) latest.current.setSidebarOpen(marker.sidebarOpen);
-      } else if (latest.current.active && !latest.current.sidebarOpen) {
+      } else if (inChat) {
         latest.current.setSidebarOpen(true);
         writeEntry("base", true);
         // Reuse the forward entry. pushState after Back makes Chromium mark

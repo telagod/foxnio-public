@@ -2547,7 +2547,12 @@ export function AppShell({ appName }: { appName: string }) {
       else if (settingsTab) {
         if (!settingsSearchClearRef.current?.()) setSettingsTab(null);
       } else if (rightPanelIsModal) closeRightPanel();
+      else if (sessionMenuOpen) setSessionMenuOpen(false);
+      else if (activeTopPanel) setActiveTopPanel(null);
+      else if (chatInputRef.current?.dismissOverlay()) return true;
       else if (childId) selectChild(null);
+      else return false;
+      return true;
     },
     url: searchParams.toString(),
   });
@@ -3755,6 +3760,7 @@ export function AppShell({ appName }: { appName: string }) {
           }
           setActiveTopPanel(null);
           setSessionMenuOpen(false);
+          chatInputRef.current?.dismissOverlay();
           setSettingsTab(tab === "settings" ? "general" : null);
           setSidebarOpen(tab === "workspaces");
           setRightPanelOpen(tab === "tools");
