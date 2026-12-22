@@ -2,6 +2,7 @@ pub mod agent;
 pub mod events;
 pub mod git;
 pub mod llm;
+mod message_search;
 mod queue;
 pub mod routes;
 mod search;
@@ -21,6 +22,7 @@ pub struct EmbeddedOmpCore {
     pub events: Arc<EventHub>,
     pub agent: Arc<AgentManager>,
     pub http_client: reqwest::Client,
+    message_search: message_search::Search,
 }
 
 impl EmbeddedOmpCore {
@@ -37,6 +39,7 @@ impl EmbeddedOmpCore {
             events,
             agent,
             http_client,
+            message_search: message_search::Search::new(),
         }))
     }
 

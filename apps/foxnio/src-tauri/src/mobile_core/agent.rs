@@ -370,7 +370,7 @@ impl AgentManager {
             resolved_model.as_deref(),
             Some(&thinking),
             name.as_deref(),
-            &[],
+            None,
         )?;
 
         let authorized_cwd = self.storage.authorize_workspace_path(&raw_cwd)?;
@@ -500,8 +500,13 @@ impl AgentManager {
                 .queue
                 .status(&body["clientMessageIds"]),
             "fork" | "edit_message" => {
-                let entry = body["entryId"].as_str().ok_or("entryId is required")?;
-                self.branch(live, entry, cmd_type == "fork")
+                let fork = cmd_type == "fork";
+                let entry = if fork && body["clone"] == true {
+                    None
+                } else {
+                    Some(body["entryId"].as_str().ok_or("entryId is required")?)
+                };
+                self.branch(live, entry, fork)
             }
             "set_model" => {
                 let provider = body["provider"].as_str().ok_or("provider is required")?;
@@ -648,7 +653,12 @@ impl AgentManager {
         Ok(message)
     }
 
-    fn branch(&self, live: &LiveSession, entry_id: &str, fork: bool) -> Result<Value, String> {
+    fn branch(
+        &self,
+        live: &LiveSession,
+        entry_id: Option<&str>,
+        fork: bool,
+    ) -> Result<Value, String> {
         let st = live.state.lock().unwrap();
         if st.is_running || st.shell_abort.is_some() || st.closing || st.queue.next(false).is_some()
         {
@@ -657,18 +667,25 @@ impl AgentManager {
         let sid = &live.session_id;
         let loaded = self
             .storage
-            .load_session_at(sid, fork.then_some(entry_id))
+            .load_session_at(sid, entry_id.filter(|_| fork))
             .ok_or("Session or entry not found")?;
         let context = &loaded.context;
-        let index = context
-            .entry_ids
-            .iter()
-            .position(|id| id == entry_id)
-            .ok_or("Message is not in the active conversation")?;
-        let prompt = &context.messages[index];
-        if prompt["role"] != "user" {
-            return Err("Select a user message".into());
-        }
+        // The newest assistant reply clones the full active transcript. A
+        // prompt fork keeps only earlier messages and returns the draft.
+        let (index, draft) = if let Some(target) = entry_id {
+            let index = context
+                .entry_ids
+                .iter()
+                .position(|id| id == target)
+                .ok_or("Message is not in the active conversation")?;
+            let prompt = &context.messages[index];
+            if prompt["role"] != "user" {
+                return Err("Select a user message".into());
+            }
+            (index, extract_message_plain_text(prompt))
+        } else {
+            (context.messages.len(), String::new())
+        };
         if fork {
             let model = context.model.as_ref();
             let id = self.storage.create_session(
@@ -677,13 +694,13 @@ impl AgentManager {
                 model.map(|m| m.model_id.as_str()),
                 Some(&context.configured_thinking_level),
                 None,
-                &context.messages[..index],
+                Some((sid, &context.messages[..index])),
             )?;
             self.events.emit_running_event(&json!({
                 "type": "sessions-changed", "sessionIds": [id], "refreshSessionList": true,
             }));
             return Ok(json!({
-                "cancelled": false, "newSessionId": id, "text": extract_message_plain_text(prompt),
+                "cancelled": false, "newSessionId": id, "text": draft,
             }));
         }
 
@@ -692,7 +709,7 @@ impl AgentManager {
         let entry = loaded
             .raw_entries
             .iter()
-            .find(|e| e["id"] == entry_id)
+            .find(|e| e["id"] == context.entry_ids[index])
             .unwrap();
         let leaf = self.storage.append_entry(
             sid,

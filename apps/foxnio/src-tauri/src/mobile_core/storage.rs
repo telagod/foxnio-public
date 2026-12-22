@@ -133,6 +133,8 @@ type ModelCatalog = (Vec<Value>, Option<ModelRef>, Vec<Value>);
 pub struct SessionInfo {
     pub path: String,
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
     pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -574,6 +576,27 @@ struct SessionSummary {
     modified: std::time::SystemTime,
     size: u64,
     info: SessionInfo,
+}
+
+// Same private registry and limit as lib/session-pin-registry.ts. Pins are UI
+// state, so pinning never changes a transcript's activity time or its leaf.
+const MAX_SESSION_PINS: usize = 200;
+
+#[derive(Serialize, Deserialize)]
+struct SessionPins {
+    pins: Vec<String>,
+}
+
+pub(super) enum PinChange<'a> {
+    Pin,
+    PlaceBefore(Option<&'a str>),
+    Unpin,
+}
+
+pub(super) enum PinResult {
+    Applied,
+    Missing,
+    Full,
 }
 
 pub struct EmbeddedStorage {
@@ -1344,7 +1367,7 @@ impl EmbeddedStorage {
             .map(|d| d.path())
     }
 
-    fn session_files(&self) -> impl Iterator<Item = PathBuf> {
+    pub(super) fn session_files(&self) -> impl Iterator<Item = PathBuf> {
         self.session_dirs()
             .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
             .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
@@ -1373,7 +1396,7 @@ impl EmbeddedStorage {
         model_id: Option<&str>,
         thinking_level: Option<&str>,
         name: Option<&str>,
-        history: &[Value],
+        fork: Option<(&str, &[Value])>,
     ) -> Result<String, String> {
         let authorized_cwd = self.authorize_workspace_path(cwd)?;
         if !authorized_cwd.exists() {
@@ -1394,6 +1417,9 @@ impl EmbeddedStorage {
             "timestamp": ts,
             "cwd": cwd_str,
         });
+        if let Some((parent, _)) = fork {
+            header["parentSessionId"] = json!(parent);
+        }
         if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
             header["title"] = json!(n);
             header["titleSource"] = json!("user");
@@ -1427,7 +1453,7 @@ impl EmbeddedStorage {
             push(json!({ "type": "session_info", "name": n }))?;
         }
         // A fork copies the selected transcript, never the source outbox or delivery ids.
-        for message in history {
+        for message in fork.map_or(&[][..], |(_, history)| history) {
             let mut entry = json!({ "type": "message", "message": message, "copied": true });
             if let Some(msg) = entry["message"].as_object_mut() {
                 msg.remove("clientMessageId");
@@ -1486,18 +1512,84 @@ impl EmbeddedStorage {
         Ok(true)
     }
 
+    pub(super) fn session_pins(&self) -> Result<Vec<String>, String> {
+        let path = self.web_dir.join("session-pins.json");
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("read session pins: {e}")),
+        };
+        let registry: SessionPins =
+            serde_json::from_slice(&bytes).map_err(|e| format!("parse session pins: {e}"))?;
+        Ok(registry.pins)
+    }
+
+    fn write_session_pins(&self, pins: Vec<String>) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&SessionPins { pins }).map_err(|e| e.to_string())?;
+        self.write_private_file(&self.web_dir.join("session-pins.json"), &bytes)
+    }
+
+    fn forget_pin(&self, mut pins: Vec<String>, id: &str) -> Result<(), String> {
+        if let Some(pos) = pins.iter().position(|pin| pin == id) {
+            pins.remove(pos);
+            self.write_session_pins(pins)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn change_session_pin(
+        &self,
+        id: &str,
+        change: PinChange<'_>,
+    ) -> Result<PinResult, String> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut pins = self.session_pins()?;
+        if matches!(change, PinChange::Unpin) {
+            self.forget_pin(pins, id)?;
+            return Ok(PinResult::Applied);
+        }
+        if self.find_session_file(id).is_none() {
+            return Ok(PinResult::Missing);
+        }
+        if let Some(pos) = pins.iter().position(|pin| pin == id) {
+            if matches!(change, PinChange::Pin) {
+                return Ok(PinResult::Applied);
+            }
+            pins.remove(pos);
+        }
+        if pins.len() >= MAX_SESSION_PINS {
+            let active: HashSet<_> = self.list_sessions().into_iter().map(|s| s.id).collect();
+            pins.retain(|pin| active.contains(pin));
+            if pins.len() >= MAX_SESSION_PINS {
+                return Ok(PinResult::Full);
+            }
+        }
+        let pos = match change {
+            PinChange::PlaceBefore(Some(before)) => pins.iter().position(|pin| pin == before),
+            _ => None,
+        };
+        pins.insert(pos.unwrap_or(pins.len()), id.to_owned());
+        self.write_session_pins(pins)?;
+        Ok(PinResult::Applied)
+    }
+
     pub fn remove_session(&self, id: &str, archive: bool) -> Result<Option<PathBuf>, String> {
         let _guard = self.io_lock.lock().unwrap();
-        let Some(path) = self.find_session_file(id) else { return Ok(None) };
-        if archive {
+        let Some(path) = self.find_session_file(id) else {
+            return Ok(None);
+        };
+        let pins = self.session_pins()?;
+        let removed = if archive {
             let key = format!("{}-{}", now_epoch_ms(), Uuid::new_v4());
             let dest = self.archive_dir.join(format!("{key}.jsonl"));
             fs::rename(path, &dest).map_err(|e| format!("archive session: {e}"))?;
-            Ok(Some(dest))
+            dest
         } else {
             fs::remove_file(&path).map_err(|e| format!("delete session: {e}"))?;
-            Ok(Some(path))
-        }
+            path
+        };
+        self.forget_pin(pins, id)?;
+        Ok(Some(removed))
     }
 
     pub fn list_archives(&self) -> Result<Vec<Value>, String> {
@@ -1849,6 +1941,7 @@ fn parse_session_file(path: &Path, requested_leaf: Option<&str>) -> Option<Loade
     let info = SessionInfo {
         path: path.to_string_lossy().to_string(),
         id,
+        parent_session_id: header["parentSessionId"].as_str().map(str::to_owned),
         cwd,
         name,
         created,
@@ -1925,7 +2018,14 @@ mod tests {
         let (dir, storage) = temp_storage();
         let cwd = storage.default_cwd.clone();
         let sid = storage
-            .create_session(&cwd, Some("openai"), Some("gpt-5"), Some("medium"), Some("Mobile Test"), &[])
+            .create_session(
+                &cwd,
+                Some("openai"),
+                Some("gpt-5"),
+                Some("medium"),
+                Some("Mobile Test"),
+                None,
+            )
             .unwrap();
 
         let e1 = storage

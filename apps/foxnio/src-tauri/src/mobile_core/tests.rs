@@ -191,7 +191,7 @@ async fn search_and_history_follow_the_active_leaf_and_keep_entry_ids() {
     let app = App::new();
     let storage = &app.core.storage;
     let sid = storage
-        .create_session(&storage.default_cwd, None, None, None, Some("Plan"), &[])
+        .create_session(&storage.default_cwd, None, None, None, Some("Plan"), None)
         .unwrap();
     let add = |entry| storage.append_entry(&sid, entry).unwrap();
     let user = add(
@@ -377,13 +377,20 @@ async fn usage_counts_original_completions_once_and_never_returns_prompt_content
         "usage":{"input":20,"output":7,"reasoning":4,"cacheRead":10,"cacheWrite":2,"totalTokens":39}
     });
     let sid = storage
-        .create_session(&storage.default_cwd, None, None, None, None, &[])
+        .create_session(&storage.default_cwd, None, None, None, None, None)
         .unwrap();
     storage
         .append_entry(&sid, json!({"type":"message","message":message}))
         .unwrap();
     storage
-        .create_session(&storage.default_cwd, None, None, None, None, &[message])
+        .create_session(
+            &storage.default_cwd,
+            None,
+            None,
+            None,
+            None,
+            Some((&sid, &[message])),
+        )
         .unwrap();
     let report = app.get("usage?from=2000&to=2000").await;
     assert_eq!(report["transcriptsScanned"], 2);
@@ -410,7 +417,7 @@ async fn archive_restore_preserves_the_transcript_and_never_overwrites_an_active
             None,
             None,
             Some("Work"),
-            &[],
+            None,
         )
         .unwrap();
     assert_eq!(app.get("sessions").await["sessions"][0]["messageCount"], 0);
@@ -455,6 +462,68 @@ async fn archive_restore_preserves_the_transcript_and_never_overwrites_an_active
     assert_eq!(app.get("sessions/archive").await["archives"], json!([]));
     app.request("DELETE", &path, Value::Null, 200).await;
     assert_eq!(app.get("sessions").await["sessions"], json!([]));
+}
+
+#[tokio::test]
+async fn session_pins_keep_order_on_restart_and_are_forgotten_on_archive_or_delete() {
+    let mut app = App::new();
+    let make = || app.request("POST", "agent/new", json!({"type":"ensure_session"}), 200);
+    let a = make().await["sessionId"].as_str().unwrap().to_owned();
+    let b = make().await["sessionId"].as_str().unwrap().to_owned();
+    let first = format!("sessions/{a}");
+    let second = format!("sessions/{b}");
+    app.request("PATCH", &first, json!({"pinned":true}), 200)
+        .await;
+    app.request("PATCH", &second, json!({"pinned":true,"pinBefore":a}), 200)
+        .await;
+    app.request(
+        "PATCH",
+        &first,
+        json!({"name":"Renamed","pinned":true}),
+        200,
+    )
+    .await;
+    app.reopen();
+    let list = app.get("sessions").await;
+    assert_eq!(list["pinnedSessionIds"], json!([b, a]));
+    assert_eq!(app.get(&first).await["info"]["name"], "Renamed");
+    app.request(
+        "PATCH",
+        &second,
+        json!({"pinned":true,"pinBefore":null}),
+        200,
+    )
+    .await;
+    assert_eq!(app.get("sessions").await["pinnedSessionIds"], json!([a, b]));
+    for body in [
+        json!({"pinned":"true"}),
+        json!({"pinned":false,"pinBefore":a}),
+        json!({"pinned":true,"pinBefore":""}),
+        json!({"pinned":false,"name":""}),
+    ] {
+        app.request("PATCH", &second, body, 400).await;
+    }
+    app.request("PATCH", "sessions/missing", json!({"pinned":true}), 404)
+        .await;
+    app.request("PATCH", &first, json!({"pinned":false}), 200)
+        .await;
+    assert_eq!(app.get("sessions").await["pinnedSessionIds"], json!([b]));
+    app.request("PATCH", &first, json!({"pinned":true}), 200)
+        .await;
+    app.request("POST", &format!("{second}/archive"), Value::Null, 200)
+        .await;
+    let archives = app.get("sessions/archive").await;
+    app.request(
+        "POST",
+        "sessions/archive",
+        json!({"key":archives["archives"][0]["key"]}),
+        200,
+    )
+    .await;
+    assert_eq!(app.get("sessions").await["pinnedSessionIds"], json!([a]));
+    app.request("DELETE", &first, Value::Null, 200).await;
+    app.reopen();
+    assert_eq!(app.get("sessions").await["pinnedSessionIds"], json!([]));
 }
 
 #[tokio::test]
@@ -506,6 +575,25 @@ async fn editing_and_forking_keep_previous_history_without_replaying_the_origina
     assert_eq!(copy["model"]["modelId"], "model");
     assert_eq!(copy["configuredThinkingLevel"], "high");
     assert_eq!(app.get(&session).await["entryIds"], json!(entries));
+
+    let cloned = app
+        .command(id, json!({"type":"fork","entryId":entries[3],"clone":true}))
+        .await;
+    let clone_id = cloned["newSessionId"].as_str().unwrap();
+    let history = app.get(&format!("sessions/{clone_id}")).await;
+    assert_eq!(history["info"]["parentSessionId"], id);
+    assert_eq!(history["context"]["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        history["context"]["messages"][3]["content"][0]["text"],
+        "World"
+    );
+    assert!(!history["context"]["messages"]
+        .to_string()
+        .contains("clientMessageId"));
+    let blocked = app
+        .request("POST", &format!("sessions/{id}/archive"), Value::Null, 409)
+        .await;
+    assert_eq!(blocked["code"], "session_has_children");
 
     let edit = app
         .command(id, json!({"type":"edit_message","entryId":entries[2]}))
@@ -918,4 +1006,155 @@ fn tool_modes_honor_the_shell_override_and_keep_read_access() {
         permission(&restricted, "git", &json!({"args":["checkout"]})),
         Ask
     );
+}
+
+#[tokio::test]
+async fn message_search_is_local_literal_and_pages_the_original_files() {
+    let mut app = App::new();
+    let s = &app.core.storage;
+    let id = s
+        .create_session(&s.default_cwd, None, None, None, Some("Map"), None)
+        .unwrap();
+    let add = |entry| s.append_entry(&id, entry).unwrap();
+    let first =
+        add(json!({"type":"message","message":{"role":"user","content":"Older A+B result"}}));
+    add(json!({"type":"message","message":{"role":"toolResult","content":"private A+B result"}}));
+    add(
+        json!({"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"A+B"}]}}),
+    );
+    add(json!({"type":"message","message":{"role":"user","content":"AAB regex"}}));
+    let second = add(
+        json!({"type":"message","message":{"role":"assistant","content":[
+        {"type":"thinking","thinking":"hidden"},{"type":"text","text":"👋  你好\na+b result"}]}}),
+    );
+    let base = "sessions/messages/search?q=A%2BB";
+    let page = app.get(&format!("{base}&limit=1")).await;
+    assert_eq!(page["scope"], "local");
+    assert_eq!(page["partial"], true);
+    let hit = &page["results"][0];
+    assert_eq!(hit["sessionId"], id);
+    assert_eq!(hit["title"], "Map");
+    assert_eq!(hit["entryId"], second);
+    assert_eq!(hit["role"], "assistant");
+    assert_eq!(hit["snippet"], "…👋 你好 a+b result…");
+    assert_eq!(hit["matchStart"], 7);
+    assert_eq!(hit["matchEnd"], 10);
+    let cursor = page["cursor"].as_str().unwrap();
+    let more = format!("{base}&cursor={cursor}");
+    add(json!({"type":"message","message":{"role":"user","content":"A+B appended"}}));
+    let page2 = app.get(&more).await;
+    assert_eq!(page2["results"].as_array().unwrap().len(), 1);
+    assert_eq!(page2["results"][0]["entryId"], first);
+    assert_eq!(page2["partial"], false);
+    assert!(page2["cursor"].is_null());
+    assert_eq!(app.get(base).await["results"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        app.get("app-info").await["capabilities"]["messageSearch"],
+        true
+    );
+    for (path, code) in [
+        ("q=%20", "query_required"),
+        ("q=x&limit=1e1", "invalid_limit"),
+        ("q=x&limit=%2B1", "invalid_limit"),
+        ("q=x&limit=0001", "invalid_limit"),
+        ("q=x&limit=101", "invalid_limit"),
+        ("q=x&cursor=bad", "invalid_cursor"),
+        (&format!("q=y&cursor={cursor}"), "cursor_query_mismatch"),
+        (&format!("q={}", "x".repeat(201)), "query_too_long"),
+    ] {
+        assert_eq!(
+            app.request(
+                "GET",
+                &format!("sessions/messages/search?{path}"),
+                Value::Null,
+                400
+            )
+            .await["code"],
+            code
+        );
+    }
+    app.reopen();
+    assert_eq!(
+        app.request("GET", &more, Value::Null, 409).await["code"],
+        "cursor_expired"
+    );
+}
+
+#[tokio::test]
+async fn message_search_skips_oversize_lines_and_preserves_chunk_boundaries() {
+    let app = App::new();
+    let s = &app.core.storage;
+    let id = s
+        .create_session(&s.default_cwd, None, None, None, None, None)
+        .unwrap();
+    let add = |text| {
+        s.append_entry(
+            &id,
+            json!({"type":"message","message":{"role":"user","content":text}}),
+        )
+        .unwrap()
+    };
+    let a = add("before needle".to_owned());
+    add(format!("needle {}", "x".repeat(1024 * 1024)));
+    let b = add(format!(
+        "{} needle {}",
+        "x".repeat(278000),
+        "界".repeat(90000)
+    ));
+    let results = app.get("sessions/messages/search?q=needle").await;
+    assert_eq!(results["results"].as_array().unwrap().len(), 2);
+    assert_eq!(results["results"][0]["entryId"], b);
+    assert_eq!(results["results"][1]["entryId"], a);
+}
+
+#[tokio::test]
+async fn message_search_rejects_excess_work_until_a_slot_is_available() {
+    let app = App::new();
+    let path = "sessions/messages/search?q=test";
+    let slots = app.core.message_search.slots.try_acquire_many(2).unwrap();
+    assert_eq!(
+        app.request("GET", path, Value::Null, 429).await["code"],
+        "search_busy"
+    );
+    drop(slots);
+    assert_eq!(app.get(path).await["results"], json!([]));
+}
+
+#[tokio::test]
+async fn message_search_limits_context_and_continues_after_the_file_budget() {
+    let app = App::new();
+    let s = &app.core.storage;
+    let id = s
+        .create_session(&s.default_cwd, None, None, None, None, None)
+        .unwrap();
+    let context = "👋".repeat(100);
+    s.append_entry(&id, json!({"type":"message","message":{"role":"user","content":format!("{context}needle{context}")}})).unwrap();
+    let transcript = s.session_files().next().unwrap();
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&transcript)
+        .unwrap();
+    // A sparse, unfinished line spans the per-file read limit.
+    file.set_len(17 * 1024 * 1024).unwrap();
+    let path = "sessions/messages/search?q=needle";
+    let first = app.get(path).await;
+    assert_eq!(first["partial"], true);
+    assert_eq!(first["scannedBytes"], 16 * 1024 * 1024);
+    assert_eq!(first["results"], json!([]));
+    let next = app
+        .get(&format!(
+            "{path}&cursor={}",
+            first["cursor"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(next["partial"], false);
+    let hit = &next["results"][0];
+    assert_eq!(hit["matchStart"], 81);
+    assert_eq!(hit["matchEnd"], 87);
+    assert_eq!(hit["snippet"].as_str().unwrap().encode_utf16().count(), 168);
+    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    let skipped = app.get(path).await;
+    assert_eq!(skipped["skippedFiles"], 1);
+    assert_eq!(skipped["scannedBytes"], 0);
+    assert_eq!(skipped["partial"], false);
 }

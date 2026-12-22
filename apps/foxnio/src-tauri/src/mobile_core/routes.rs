@@ -5,7 +5,7 @@ use crate::mobile_core::git;
 use crate::mobile_core::storage::{
     build_tree, builtin_provider_presets, mask_models_config, now_epoch_ms, now_iso8601,
     restore_masked_api_keys, select_history_range, validate_models_config, ModelsFileConfig,
-    SessionHistoryCursor, MAX_SYNC_MESSAGES,
+    PinChange, PinResult, SessionHistoryCursor, MAX_SYNC_MESSAGES,
 };
 use crate::mobile_core::EmbeddedOmpCore;
 use axum::body::Body;
@@ -54,10 +54,20 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
                 .patch(patch_project)
                 .delete(delete_project),
         )
-        .route("/api/projects/clone", post(post_clone_project).delete(noop_ok))
+        .route(
+            "/api/projects/clone",
+            post(post_clone_project).delete(noop_ok),
+        )
         .route("/api/sessions", get(get_sessions))
         .route("/api/sessions/search", get(search_sessions))
-        .route("/api/sessions/archive", get(list_archives).post(restore_archive))
+        .route(
+            "/api/sessions/messages/search",
+            get(super::message_search::get),
+        )
+        .route(
+            "/api/sessions/archive",
+            get(list_archives).post(restore_archive),
+        )
         .route("/api/sessions/{id}/archive", post(archive_session))
         .route(
             "/api/sessions/{id}",
@@ -170,6 +180,7 @@ async fn get_app_info() -> Json<Value> {
         "capabilities": {
             "heartbeatParam": true,
             "appDeviceAuth": true,
+            "messageSearch": true,
             "embeddedMobileCore": true,
         }
     }))
@@ -749,8 +760,17 @@ async fn get_sessions(
         None => core.storage.list_sessions(),
     };
     let (running_ids, running_sessions) = core.agent.running_sessions_payload();
+    let mut pins = match core.storage.session_pins() {
+        Ok(pins) => pins,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "session_pins_failed", e),
+    };
+    if !pins.is_empty() {
+        let ids: std::collections::HashSet<_> = sessions.iter().map(|s| &s.id).collect();
+        pins.retain(|pin| ids.contains(pin));
+    }
     let payload = json!({
         "sessions": sessions,
+        "pinnedSessionIds": pins,
         "runningSessionIds": running_ids,
         "runningSessions": running_sessions,
     });
@@ -871,25 +891,90 @@ async fn get_session_detail(
     Json(payload).into_response()
 }
 
-#[derive(Deserialize)]
-struct RenameSessionBody {
-    name: String,
-}
-
 async fn patch_session(
     State(core): State<Arc<EmbeddedOmpCore>>,
     AxumPath(id): AxumPath<String>,
-    Json(body): Json<RenameSessionBody>,
+    Json(body): Json<Value>,
 ) -> Response {
-    match core.storage.rename_session(&id, &body.name) {
+    let pinned = body["pinned"].as_bool();
+    if body.get("pinned").is_some() && pinned.is_none() {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_pinned",
+            "Expected a boolean",
+        );
+    }
+    let before = body.get("pinBefore");
+    if let Some(value) = before {
+        if pinned != Some(true)
+            || !(value.is_null()
+                || value
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 256))
+        {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "invalid_session_pin_before",
+                "Expected a session ID or null with pinned: true",
+            );
+        }
+    }
+    let name = body["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if name.is_none() && (pinned.is_none() || body.get("name").is_some()) {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "session_name_required",
+            "name is required",
+        );
+    }
+    if let Some(pinned) = pinned {
+        let change = match (pinned, before) {
+            (false, _) => PinChange::Unpin,
+            (true, None) => PinChange::Pin,
+            (true, Some(value)) => PinChange::PlaceBefore(value.as_str()),
+        };
+        match core.storage.change_session_pin(&id, change) {
+            Ok(PinResult::Applied) => {}
+            Ok(PinResult::Missing) => {
+                return err_resp(
+                    StatusCode::NOT_FOUND,
+                    "session_not_found",
+                    "Session not found",
+                )
+            }
+            Ok(PinResult::Full) => {
+                return err_resp(
+                    StatusCode::CONFLICT,
+                    "session_pin_limit",
+                    "At most 200 sessions can be pinned",
+                )
+            }
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "session_pins_failed", e),
+        }
+    }
+    let Some(name) = name else {
+        return Json(json!({"ok": true, "pinned": pinned})).into_response();
+    };
+    match core.storage.rename_session(&id, name) {
         Ok(true) => {
             if let Some(live) = core.agent.get_live(&id) {
-                *live.name.lock().unwrap() = Some(body.name.trim().to_string());
+                *live.name.lock().unwrap() = Some(name.to_string());
             }
             Json(json!({ "ok": true })).into_response()
         }
-        Ok(false) => err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
-        Err(err) => err_resp(StatusCode::BAD_REQUEST, "session_name_required", err),
+        Ok(false) => err_resp(
+            StatusCode::NOT_FOUND,
+            "session_not_found",
+            "Session not found",
+        ),
+        Err(err) => err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_rename_failed",
+            err,
+        ),
     }
 }
 
@@ -908,10 +993,32 @@ async fn archive_session(
     State(core): State<Arc<EmbeddedOmpCore>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
+    if core
+        .storage
+        .list_sessions()
+        .iter()
+        .any(|s| s.parent_session_id.as_deref() == Some(&id))
+    {
+        return err_resp(
+            StatusCode::CONFLICT,
+            "session_has_children",
+            "Archive child sessions first",
+        );
+    }
     match core.agent.remove_session(&id, true).await {
-        Ok(Some(path)) => Json(json!({ "ok": true, "archived": true, "archivedPath": path })).into_response(),
-        Ok(None) => err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "session_archive_failed", e),
+        Ok(Some(path)) => {
+            Json(json!({ "ok": true, "archived": true, "archivedPath": path })).into_response()
+        }
+        Ok(None) => err_resp(
+            StatusCode::NOT_FOUND,
+            "session_not_found",
+            "Session not found",
+        ),
+        Err(e) => err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_archive_failed",
+            e,
+        ),
     }
 }
 
