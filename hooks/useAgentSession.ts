@@ -45,7 +45,7 @@ import { toast } from "@/components/ui/toast";
 import { expandWebSlashCommand } from "@/lib/web-slash-commands";
 import { validateOutgoingPrompt } from "@/lib/image-attachments";
 import { createActiveGoal, parseActiveGoal, type ActiveGoal, type ActivePlan } from "@/lib/web-mode-state";
-import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
+import type { HostToolDefinition, HostUriSchemeDefinition, RpcAvailableSlashCommand, ScheduledPromptInfo, SessionStatsInfo, SlowModeScope, TodoPhase, UsageLimitState } from "@/lib/pi-types";
 import { isRecord } from "@/lib/type-guards";
 import { subscribeSessionsChanged } from "@/lib/session-change-bus";
 import { EVENT_STREAM_CLOSED, EVENT_STREAM_OPEN, addToOutbox, dropFromOutbox, newOutboxId, openEventStream, reconcileOutbox, subscribeOutbox, type EventStream, type LocalOutboxEntry } from "@/lib/event-stream";
@@ -499,6 +499,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     configuredThinkingLevel?: string; observedThinkingLevel?: string;
   }>({});
   const [thinkingLevelPending, setThinkingLevelPending] = useState(false);
+  // Separate from thinkingLevelPending: the branch-to-live confirmation must not be released early by the
+  // finally in ensureNewSession or changeThinking.
+  const [branchConfirmPending, setBranchConfirmPending] = useState(false);
+  const branchConfirmationRef = useRef<symbol | null>(null);
   const thinkingPendingRef = useRef(false);
   // A model update need not report a mode or an observation. Only a new
   // value for the same field, or a real branch change, supersedes its read.
@@ -518,6 +522,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [anthropicSlowMode, setAnthropicSlowMode] = useState(false);
   // omp's provider usage-limit stage (wrap-up allowance / /slow low priority).
   const [usageLimit, setUsageLimit] = useState<UsageLimitState | undefined>(undefined);
+  const [liveScheduledPrompts, setScheduledPrompts] = useState<ScheduledPromptInfo[] | undefined>(undefined);
+  const scheduledRevisionRef = useRef(0);
   // Runtime session modes returned by get_state and changed via RPC
   // (set_interrupt_mode / set_auto_compaction).
   const [interruptMode, setInterruptMode] = useState<"immediate" | "wait">("immediate");
@@ -632,6 +638,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     updateQueuedMessages(readQueueSnapshot(value) ?? EMPTY_QUEUE);
   }, [updateQueuedMessages]);
   const [subagents, setSubagents] = useState<SubagentInfo[]>([]);
+  const subagentsRef = useRef(subagents);
+  subagentsRef.current = subagents;
   const [subagentEvents, setSubagentEvents] = useState<Record<string, SubagentActivityEvent[]>>({});
   const [subagentTranscriptVersions, setSubagentTranscriptVersions] = useState<Record<string, number>>({});
   const [todoPhases, setTodoPhases] = useState<TodoPhase[]>([]);
@@ -746,6 +754,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const wasRunningForGaugeRef = useRef(false);
   // so a stale get_subagents cannot target a session that was switched away.
   const rosterRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rosterRefreshInFlightRef = useRef<{ sid: string; runId: number; generation: number } | null>(null);
   const promptRunIdRef = useRef(0);
   // An idle snapshot during local startup is not evidence the new prompt finished.
   const promptDispatchPendingRef = useRef(false);
@@ -807,6 +816,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     metadata: (context: SessionContext, version: number, hasLive?: boolean) => void;
   } | null>(null);
   const catchUpRef = useRef<SessionCatchUp | null>(null);
+  const confirmedViewRef = useRef({ leafId: null as string | null, includePreCompaction: false, activeLeafId: null as string | null });
   if (catchUpRef.current === null) {
     catchUpRef.current = createSessionCatchUp({
       sessionId: () => sessionIdRef.current,
@@ -815,6 +825,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       scope: () => hookAliveRef.current && !editInFlightRef.current ? `${sessionIdRef.current}:${promptRunIdRef.current}:${contextRequestSeqRef.current}` : null,
       metadataVersion: () => authoritativeModelSeqRef.current,
       history: (context, leafId, metadata) => {
+        confirmedViewRef.current = { ...(catchUpRef.current?.view() ?? { leafId: null, includePreCompaction: false }), activeLeafId: leafId };
+        setShowPreCompactionHistory(confirmedViewRef.current.includePreCompaction);
         const pending = unconfirmedErrorNoticeRef.current;
         if (pending && sessionIdRef.current === pending.sessionId && promptRunIdRef.current === pending.runId
           && responseRunVersionRef.current === pending.responseVersion && !catchUpRef.current?.view().leafId) {
@@ -1072,6 +1084,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const requestedAt = Date.now();
     const runId = promptRunIdRef.current;
     const generation = subagentRosterGenerationRef.current;
+    const pending = rosterRefreshInFlightRef.current;
+    if (pending?.sid === sid && pending.runId === runId && pending.generation === generation) return;
+    const request = { sid, runId, generation };
+    rosterRefreshInFlightRef.current = request;
     try {
       const result = await sendAgentCommand<{ subagents?: SubagentSnapshotLike[] }>(sid, { type: "get_subagents" });
       // Fence: the request may resolve after the user switched sessions, the
@@ -1093,6 +1109,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // state we got and must survive the prune.
       const liveIds = new Set(snapshots.map((s) => s.id));
       setSubagents((prev) => {
+        if (!hookAliveRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId || subagentRosterGenerationRef.current !== generation) return prev;
         const next = prev.filter((s) => s.source !== "live" || liveIds.has(s.id) || (s.lastUpdate ?? 0) >= requestedAt);
         return next.length === prev.length ? prev : next;
       });
@@ -1102,12 +1119,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       void refreshSubagentHistory(sid);
     } catch {
       // Best effort: subagent_lifecycle/progress frames are the primary source.
+    } finally {
+      if (rosterRefreshInFlightRef.current === request) rosterRefreshInFlightRef.current = null;
     }
   }, [mergeSubagents, refreshSubagentHistory]);
 
-  // Clear per-run activity state at run end. MUST also cancel the pending
-  // version-flush rAF: a queued subagent_event flush would otherwise repopulate
-  // the version map for dead subagent ids right after the clear.
+  // Clear per-run activity and cancel its pending rAF. Keep the bounded
+  // transcript versions: an open dialog must still observe a child's final
+  // revision when its lifecycle and the main agent_end arrive in one batch.
   const resetSubagentActivityState = useCallback(() => {
     if (subagentVersionFlushFrameRef.current !== null) {
       cancelAnimationFrame(subagentVersionFlushFrameRef.current);
@@ -1116,7 +1135,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     subagentVersionFlushRef.current = null;
     subagentActivityFlushRef.current = null;
     setSubagentEvents({});
-    setSubagentTranscriptVersions({});
+    // Versions are capped by pruneSubagentIdMap, including across prompt runs.
   }, []);
 
   // Monotonic sequence for authoritative model syncs. Every async sync
@@ -1174,18 +1193,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // idle-disposed session restarts omp, which re-resolves the model from the
   // session file — the freshly resolved model (and clamped thinking level)
   // must reach the composer so the ladder/active level match reality.
-  const refreshLiveModelState = useCallback(async (sid: string, confirmThinking = false, confirmedInitialThinking?: string) => {
+  const refreshLiveModelState = useCallback(async (
+    sid: string, confirmThinking = false, confirmedInitialThinking?: string,
+    confirmation?: { signal: AbortSignal; isCurrent: () => boolean },
+  ) => {
+    if (confirmation && !confirmation.isCurrent()) return;
     const token = beginAuthoritativeModelSync();
     const branch = branchRevisionRef.current;
     const observationToken = thinkingObservationSeqRef.current;
     const modeToken = confirmThinking ? ++thinkingModeSeqRef.current : undefined;
-    const deadline = thinkingConfirmDeadline();
+    const deadline = confirmation ? undefined : thinkingConfirmDeadline();
+    const signal = confirmation?.signal ?? deadline?.signal;
     try {
       const [agentState, metadata] = await Promise.all([
-        fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, { signal: deadline.signal }).then((res) => res.ok ? res.json() as Promise<{ running: boolean; state?: AgentStateResponse }> : null).catch(() => null),
-        confirmThinking ? readSessionMetadata(sid, deadline.signal) : undefined,
+        fetch(`/api/sessions/${encodeURIComponent(sid)}/state`, { signal }).then((res) => res.ok ? res.json() as Promise<{ running: boolean; state?: AgentStateResponse }> : null).catch(() => null),
+        confirmThinking ? readSessionMetadata(sid, signal) : undefined,
       ]);
-      if (!hookAliveRef.current || sessionIdRef.current !== sid || branchRevisionRef.current !== branch) return;
+      if (!hookAliveRef.current || sessionIdRef.current !== sid || branchRevisionRef.current !== branch || (confirmation && !confirmation.isCurrent())) return;
       const modelCurrent = token === authoritativeModelSeqRef.current;
       if (catchUp.view().leafId === null && modeToken === thinkingModeSeqRef.current) {
         const info = metadata?.info;
@@ -1211,6 +1235,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setSlowModeEnabled(agentState.state?.slowModeEnabled ?? false);
       setSlowModeScope(agentState.state?.slowModeScope);
       setUsageLimit(agentState.state?.usageLimit);
+      setScheduledPrompts(agentState.state?.scheduledPrompts);
       if (agentState.state?.autoRetryEnabled !== undefined) setAutoRetryEnabled(agentState.state.autoRetryEnabled);
       if (agentState.state?.interruptMode !== undefined) setInterruptMode(agentState.state.interruptMode);
       if (agentState.state?.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(agentState.state.autoCompactionEnabled);
@@ -1219,9 +1244,35 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Best effort; the next loadSession/reconcile re-syncs.
     } finally {
-      deadline.cancel();
+      deadline?.cancel();
     }
   }, [applyAuthoritativeModel, applyLiveThinking, beginAuthoritativeModelSync, catchUp]);
+
+  const confirmBranchLiveThinking = useCallback(async (sid: string, catchUpFirst = false) => {
+    const branch = branchRevisionRef.current;
+    const confirmation = Symbol();
+    branchConfirmationRef.current = confirmation;
+    setBranchConfirmPending(true);
+    setSessionThinking({});
+    const deadline = thinkingConfirmDeadline();
+    const isCurrent = () => !deadline.signal.aborted && branchConfirmationRef.current === confirmation
+      && hookAliveRef.current && sessionIdRef.current === sid && branchRevisionRef.current === branch;
+    try {
+      await Promise.race([
+        (async () => {
+          if (catchUpFirst) await catchUp.request();
+          await refreshLiveModelState(sid, true, undefined, { signal: deadline.signal, isCurrent });
+        })(),
+        new Promise<void>((resolve) => deadline.signal.addEventListener("abort", () => resolve(), { once: true })),
+      ]);
+    } finally {
+      deadline.cancel();
+      if (branchConfirmationRef.current === confirmation) {
+        branchConfirmationRef.current = null;
+        if (hookAliveRef.current) setBranchConfirmPending(false);
+      }
+    }
+  }, [catchUp, refreshLiveModelState]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, fenceRunId?: number) => {
     const requestSeq = ++contextRequestSeqRef.current;
@@ -1330,6 +1381,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setSlowModeEnabled(liveState.slowModeEnabled ?? false);
           setSlowModeScope(liveState.slowModeScope);
           setUsageLimit(liveState.usageLimit);
+          setScheduledPrompts(liveState.scheduledPrompts);
           if (liveState.autoRetryEnabled !== undefined) setAutoRetryEnabled(liveState.autoRetryEnabled);
           if (liveState.interruptMode !== undefined) setInterruptMode(liveState.interruptMode);
           if (liveState.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(liveState.autoCompactionEnabled);
@@ -1373,41 +1425,62 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const runId = promptRunIdRef.current;
     const changingBranch = catchUp.view().leafId !== leafId;
     if (changingBranch) branchRevisionRef.current += 1;
-    const metadataVersion = authoritativeModelSeqRef.current;
+    const current = () => hookAliveRef.current && sessionIdRef.current === sid
+      && contextRequestSeqRef.current === seq && promptRunIdRef.current === runId;
     catchUp.select({ leafId, includePreCompaction });
     setEchoedUserMessage(null);
     setShowCorrelatedMessages(!leafId);
     const position = catchUp.position();
     eventCoalescer.reset();
     dispatch({ type: "reset" });
+    const deadline = thinkingConfirmDeadline();
+    const expired = new Promise<never>((_, reject) => deadline.signal.addEventListener("abort",
+      () => reject(new Error("History request timed out")), { once: true }));
+    const metadataRequest = verifyTip && leafId
+      ? Promise.race([readSessionMetadata(sid, deadline.signal), expired]).catch(() => undefined)
+      : Promise.resolve(undefined);
     try {
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
       if (leafId) params.set("leafId", leafId);
       if (includePreCompaction) params.set("includePreCompaction", "1");
-      const url = `/api/sessions/${encodeURIComponent(sid)}/context?${params}`;
-      const [res, metadata] = await Promise.all([fetch(url), verifyTip && leafId ? readSessionMetadata(sid) : undefined]);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as Pick<SessionData, "context">;
-      // Fence like loadSession: drop the response if the session changed or a
-      // newer navigate started while this request was in flight.
-      if (!hookAliveRef.current || sessionIdRef.current !== sid || contextRequestSeqRef.current !== seq || promptRunIdRef.current !== runId) return false;
-      // The navigator sends a concrete entry even for the native tip. Keep
-      // other branches read-only, including when the current tip is unreadable.
+      const d = await Promise.race([
+        fetch(`/api/sessions/${encodeURIComponent(sid)}/context?${params}`, { signal: deadline.signal }).then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.json() as Pick<SessionData, "context">;
+        }), expired,
+      ]);
+      if (!current()) return false;
+      const context = catchUp.seed(d.context, position);
+      if (leafId !== null) restoreThinking(context);
+      setShowPreCompactionHistory(includePreCompaction);
+      const metadata = await metadataRequest;
+      if (!current()) return false;
       const selectedTip = leafId !== null && metadata?.leafId === leafId;
       if (selectedTip) {
         branchRevisionRef.current += 1;
         catchUp.select({ leafId: null, includePreCompaction });
+        confirmedViewRef.current = { leafId: null, includePreCompaction, activeLeafId: leafId };
+        setActiveLeafId(leafId);
       }
-      catchUp.seed(d.context, position);
-      if (selectedTip || (changingBranch && (leafId !== null || metadataVersion === authoritativeModelSeqRef.current))) restoreThinking(d.context);
-      setShowPreCompactionHistory(includePreCompaction);
-      void catchUp.request();
+      deadline.cancel();
+      if (selectedTip || (changingBranch && leafId === null)) await confirmBranchLiveThinking(sid);
+      if (current()) void catchUp.request();
     } catch (e) {
-      console.error("Failed to load context:", e);
+      if (current()) {
+        const view = confirmedViewRef.current;
+        catchUp.select(view);
+        branchRevisionRef.current += 1;
+        setActiveLeafId(view.activeLeafId);
+        setShowCorrelatedMessages(view.leafId === null);
+        addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
+        if (view.leafId === null && leafId !== null) await confirmBranchLiveThinking(sid);
+      }
       return false;
+    } finally {
+      deadline.cancel();
     }
     return true;
-  }, [catchUp, eventCoalescer, restoreThinking]);
+  }, [addNotice, catchUp, eventCoalescer, restoreThinking, confirmBranchLiveThinking]);
 
   const reloadActiveSessionHistory = useCallback((sid: string) => {
     catchUp.select({ leafId: null, includePreCompaction: false });
@@ -1429,7 +1502,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const togglePreCompactionHistory = useCallback(() => {
     const sid = sessionIdRef.current;
     if (!sid || editInFlightRef.current) return;
-    void loadContext(sid, catchUp.view().leafId, !showPreCompactionHistory);
+    void loadContext(sid, catchUp.view().leafId, !showPreCompactionHistory, true);
   }, [catchUp, loadContext, showPreCompactionHistory]);
 
   const promoteNewSession = useCallback((messageCount = 0, firstMessage?: string) => {
@@ -1729,7 +1802,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     catchUp.disconnect();
     const es = openEventStream({ kind: "session", sessionId: sid });
     eventSourceRef.current = es;
-    const runId = promptRunIdRef.current;
 
     return new Promise((resolve) => {
       let settled = false;
@@ -1737,7 +1809,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       let resuming = restoreWrapper !== false || readInitialThinking;
       const restore = () => {
         if (!restoreWrapper || restored || !hookAliveRef.current || sessionIdRef.current !== sid
-          || promptRunIdRef.current !== runId || eventSourceRef.current !== es) return;
+          || eventSourceRef.current !== es) return;
         restored = true;
         reconnectActionsRef.current?.(sid);
       };
@@ -1828,6 +1900,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
       };
       es.onerror = () => {
+        restored = false;
+        // Even a stream opened for this tab's own send must rehydrate after
+        // reconnect. Wait for connected so a wrapper-less held stream stays passive.
+        restoreWrapper = "connected";
         // The server rejected this chat's pending host tools when its subscription left (rejectPendingHostTools), and
         // the cancel it emitted had no listener: withdraw them here so nothing answers or opens a settled call.
         resuming = true;
@@ -2312,8 +2388,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setSubagents([]);
       setAdvisorActiveAt(0);
       subagentRosterGenerationRef.current += 1;
-      // Bound per-run activity state: without this, subagentEvents and the
-      // transcript-version map retain one entry per subagent id forever.
+      // Drop per-run activity; retain bounded transcript versions for open dialogs.
       resetSubagentActivityState();
       // loadSession above already hydrated on-disk history, but it may have
       // resolved BEFORE this clear — re-issue so finished runs repopulate the
@@ -2519,13 +2594,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const sid = sessionIdRef.current;
       if (!sid) return;
       let cancelled = false;
+      const revision = scheduledRevisionRef.current;
       void fetch(`/api/agent/${encodeURIComponent(sid)}`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { state?: AgentStateResponse } | null) => {
           if (cancelled) return;
           const tps = data?.state?.tokensPerSecond;
           setTokensPerSecond(typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : null);
-          if (data?.state) setUsageLimit(data.state.usageLimit);
+          if (data?.state) {
+            setUsageLimit(data.state.usageLimit);
+            if (revision === scheduledRevisionRef.current) setScheduledPrompts(data.state.scheduledPrompts);
+          }
         })
         .catch(() => {});
       return () => { cancelled = true; };
@@ -2535,6 +2614,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const id = setInterval(() => {
       const sid = sessionIdRef.current;
       if (!sid) return;
+      const revision = scheduledRevisionRef.current;
       void fetch(`/api/agent/${encodeURIComponent(sid)}`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { state?: AgentStateResponse } | null) => {
@@ -2542,7 +2622,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (cancelled) return;
           const tps = data?.state?.tokensPerSecond;
           // The usage-limit badge changes per provider response (lane entry, % left).
-          if (data?.state) setUsageLimit(data.state.usageLimit);
+          if (data?.state) {
+            setUsageLimit(data.state.usageLimit);
+            if (revision === scheduledRevisionRef.current) setScheduledPrompts(data.state.scheduledPrompts);
+          }
           setTokensPerSecond(typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : null);
         })
         .catch(() => {});
@@ -2821,6 +2904,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               setSlowModeEnabled(d.state?.slowModeEnabled ?? false);
               setSlowModeScope(d.state?.slowModeScope);
               setUsageLimit(d.state?.usageLimit);
+              setScheduledPrompts(d.state?.scheduledPrompts);
               if (d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
               if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
               if (d.state?.todoPhases !== undefined) setTodoPhases(d.state.todoPhases ?? []);
@@ -2881,10 +2965,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       case "notice": {
         const level = event.level as string | undefined;
-        const message = readAgentError(event.message)
-          ?? readAgentError(event.errorMessage)
-          ?? readAgentError(event.error)
-          ?? "";
+        const update = isRecord(event.branchUpdate) ? event.branchUpdate : null;
+        const message = update
+          ? translate(`agentSession.branchUpdate.${String(update.status)}`, {
+            branch: String(update.branch), upstream: String(update.upstream), detail: String(update.detail),
+            files: Array.isArray(update.files) ? update.files.slice(0, 5).join(", ") : "",
+          })
+          : readAgentError(event.message)
+            ?? readAgentError(event.errorMessage)
+            ?? readAgentError(event.error)
+            ?? "";
         if (/^xd:\/\/:\s*mounted\s+mcp__/i.test(message)) {
           toast.info("MCP tools updated", message, { clamp: true });
         } else {
@@ -2893,7 +2983,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             type: noticeType,
             message,
           });
-          if (isQuotaLikeError(message)) {
+          if (!update && isQuotaLikeError(message)) {
             lastQuotaErrorRef.current = message;
             // Quota errors are actionable (wait 4h / upgrade) — show them as
             // an inline chat error on the live assistant bubble, plus a shelf
@@ -2960,6 +3050,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             setSlowModeEnabled(d.state.slowModeEnabled ?? false);
             setSlowModeScope(d.state.slowModeScope);
             setUsageLimit(d.state.usageLimit);
+            setScheduledPrompts(d.state.scheduledPrompts);
             if (d.state.autoRetryEnabled !== undefined) setAutoRetryEnabled(d.state.autoRetryEnabled);
             if (d.state.interruptMode !== undefined) setInterruptMode(d.state.interruptMode);
             if (d.state.autoCompactionEnabled !== undefined) setAutoCompactionEnabled(d.state.autoCompactionEnabled);
@@ -3168,6 +3259,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "auto_retry_end":
         setRetryInfo(null);
         break;
+      case "scheduled_prompts_update":
+        scheduledRevisionRef.current++;
+        setScheduledPrompts(Array.isArray(event.prompts) ? event.prompts as ScheduledPromptInfo[] : []);
+        break;
       case "auto_compaction_start":
         compactionGenRef.current += 1;
         autoCompactingRef.current = true;
@@ -3194,6 +3289,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const info = parseSubagentLifecycle(event.payload);
         if (!info) break;
         mergeSubagents([info]);
+        if (info.status !== "started") {
+          // The final child event may have been throttled. Consume any queued
+          // bump for this child and invalidate its disk transcript immediately.
+          subagentVersionFlushRef.current?.delete(info.id);
+          setSubagentTranscriptVersions((prev) => pruneSubagentIdMap({ ...prev, [info.id]: (prev[info.id] ?? 0) + 1 }));
+        }
         break;
       }
       case "host_tool_call": {
@@ -3230,6 +3331,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const task = typeof payload?.task === "string" && payload.task.trim() ? payload.task : (progress?.task ?? null);
         const assignment = typeof payload?.assignment === "string" ? payload.assignment : progress?.assignment;
         if (!progressId && !task && !parentToolCallId && index < 0) break;
+        // Progress keeps arriving if the start frame was missed or the roster
+        // was cleared while detached children kept running. Recover from omp's
+        // registry, not from this possibly late frame (which may be stale).
+        if (progressId && (progress?.status === "running" || progress?.status === "pending")
+          && !subagentsRef.current.some((subagent) => subagent.id === progressId)) {
+          const sid = sessionIdRef.current;
+          if (sid) void refreshSubagentRoster(sid);
+        }
         // Fence progress frames against roster clear / new run (same as mergeSubagents).
         const progressGeneration = subagentRosterGenerationRef.current;
         const progressRunId = promptRunIdRef.current;
@@ -3292,8 +3401,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "subagent_event": {
         // An events-level subscription embeds raw child-session events here.
         // The transcript remains paged on the server; a per-child revision
-        // tells an open dialog to fetch only the appended byte range. Also
-        // keep a bounded live-activity buffer for the transcript dialog.
+        // tells an open subagent view to fetch only the appended byte range. Also
+        // keep a bounded live-activity buffer for that view.
         const payload = event.payload as { id?: unknown; event?: unknown } | undefined;
         const subagentId = typeof payload?.id === "string" ? payload.id : null;
         if (subagentId) {
@@ -3538,17 +3647,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
 
     if (!isNew && session) {
+      const sid = sessionIdRef.current ?? session.id;
       // The outbox owns delivery from here: Send ends once this browser has stored it, and the run state starts
       // from omp's own frames when the web server dispatches it (agent_start), not from this click.
       if (catchUp.view().leafId) {
+        contextRequestSeqRef.current += 1;
         catchUp.select({ leafId: null, includePreCompaction: catchUp.view().includePreCompaction });
-        // The branch's recorded level is not the live session's: confirm the live one before the branch read-back lands.
-        void (async () => {
-          await catchUp.request();
-          await refreshLiveModelState(sessionIdRef.current ?? session.id, true);
-        })();
+        branchRevisionRef.current += 1;
+        void confirmBranchLiveThinking(sid, true);
       }
-      return await holdMessage(sessionIdRef.current ?? session.id, "prompt", message, images, uploads, uploadProofs)
+      return await holdMessage(sid, "prompt", message, images, uploads, uploadProofs)
         ? { status: "accepted" }
         : { status: "rejected" };
     }
@@ -3699,7 +3807,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       dispatch({ type: "end" });
       return mayHaveRun ? { status: "accepted" } : { status: "rejected", recoveryKey: sessionIdRef.current ?? recoveryKey };
     }
-  }, [catchUp, eventCoalescer, isNew, pooled, newSessionPoolId, newSessionProjectId, newSessionCwd, newSessionHostId, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onSessionCreated, waitForPromptSettlement, addNotice, refreshSubagentRoster, clearLiveToolResults, clearTerminalReconcileTimer, snapshotRunEntries, holdMessage, refreshLiveModelState]);
+  }, [catchUp, eventCoalescer, isNew, pooled, newSessionPoolId, newSessionProjectId, newSessionCwd, newSessionHostId, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onSessionCreated, waitForPromptSettlement, addNotice, refreshSubagentRoster, clearLiveToolResults, clearTerminalReconcileTimer, snapshotRunEntries, holdMessage, confirmBranchLiveThinking]);
 
   /** Abort the running agent and send the message as a fresh prompt
    * (abort_and_prompt). Only valid mid-run; the old turn's agent_end is
@@ -4072,7 +4180,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   // editPrompt: omp's `branch` drops the chosen user prompt from the fork and
   // returns its text — put it in the fork's composer (edit-and-resend).
-  const handleFork = useCallback(async (entryId: string, editPrompt: boolean) => {
+  const handleFork = useCallback(async (entryId: string, editPrompt: boolean, clone?: boolean) => {
     if (bashRunningRef.current || agentRunningRef.current || forkInFlightRef.current || editInFlightRef.current) return;
     const sid = sessionIdRef.current;
     if (!sid) return;
@@ -4082,6 +4190,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string; text?: string }>(sid, {
         type: "fork",
         entryId,
+        // The newest reply clones the whole session; entryId only names the
+        // row for the forking state (lib/chat-fork.ts, #365).
+        ...(clone ? { clone: true } : {}),
       });
       const { cancelled, newSessionId, text } = result ?? {};
       if (!cancelled && newSessionId) {
@@ -4274,7 +4385,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   // Hotkeys and picker commits share delivery, ownership and read-back rules.
   const changeThinking = useCallback(async (level?: ThinkingLevelOption) => {
-    if (catchUp.view().leafId !== null || ensuringNewSessionRef.current || thinkingPendingRef.current) return;
+    if (catchUp.view().leafId !== null || ensuringNewSessionRef.current || thinkingPendingRef.current || branchConfirmationRef.current !== null) return;
     const sid = sessionIdRef.current;
     if (!sid) {
       if (level !== undefined) setThinkingLevel(level);
@@ -4320,6 +4431,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) });
     }
   }, [addNotice]);
+
+  const runScheduledPromptCommand = useCallback(async (type: "cancel_scheduled_prompt" | "send_scheduled_prompt_now", id: number) => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    scheduledRevisionRef.current++;
+    const removed = liveScheduledPrompts?.find((prompt) => prompt.id === id);
+    setScheduledPrompts((prompts) => prompts?.filter((prompt) => prompt.id !== id));
+    try {
+      await sendAgentCommand(sid, { type, id });
+    } catch (error) {
+      if (removed) setScheduledPrompts((prompts) => prompts?.some((prompt) => prompt.id === id) ? prompts : [...(prompts ?? []), removed].sort((a, b) => a.dueAt - b.dueAt));
+      addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) });
+    }
+  }, [addNotice, liveScheduledPrompts]);
+  const cancelScheduledPrompt = useCallback((id: number) => runScheduledPromptCommand("cancel_scheduled_prompt", id), [runScheduledPromptCommand]);
+  const sendScheduledPromptNow = useCallback((id: number) => runScheduledPromptCommand("send_scheduled_prompt_now", id), [runScheduledPromptCommand]);
+  const sessionScheduledPrompt = session?.scheduledPrompt;
+  const scheduledPrompt = useMemo(() => {
+    if (liveScheduledPrompts) return liveScheduledPrompts.reduce<ScheduledPromptInfo | null>((soonest, prompt) => soonest && soonest.dueAt <= prompt.dueAt ? soonest : prompt, null);
+    if (!sessionScheduledPrompt) return null;
+    return { dueAt: sessionScheduledPrompt.dueAt, usageReset: sessionScheduledPrompt.usageReset ? { attempt: 1, maxAttempts: 1 } : undefined };
+  }, [liveScheduledPrompts, sessionScheduledPrompt]);
 
   const handleHandoff = useCallback(async () => {
     const sid = sessionIdRef.current;
@@ -4646,6 +4779,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, holdMessage]);
 
+  // A held bubble that appears late (HeldMessageView's reveal delay) re-runs the follow-scroll effect.
+  const followHeldMessages = useCallback(() => setHeldFollow((n) => n + 1), []);
   const heldMessagesRef = useRef(heldMessages);
   heldMessagesRef.current = heldMessages;
   localOutboxRef.current = localOutbox;
@@ -5150,9 +5285,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, messages, entryIds, showPreCompactionHistory, streamState,
-    agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
+    agentRunning, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, sessionToolPreset, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit, scheduledPrompt, autoRetryEnabled, interruptMode, autoCompactionEnabled, steeringMode, followUpMode,
     configuredThinkingLevel: isNew && !sessionIdRef.current ? thinkingLevel : configuredThinkingLevel,
-    observedThinkingLevel, thinkingLevelPending, thinkingLevelDisabled: thinkingLevelPending || catchUp.view().leafId !== null,
+    observedThinkingLevel, thinkingLevelPending, thinkingLevelDisabled: thinkingLevelPending || branchConfirmPending || catchUp.view().leafId !== null,
     liveModelMeta,
     retryInfo, contextUsage, systemPrompt, forkingEntryId, editingEntryId,
     isCompacting, compactError, compactResult, tokensPerSecond, currentModel, displayModel, isAutoModelSelection: !displayModel, sessionStats, agentPhase,
@@ -5167,9 +5302,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     pendingScrollToUserRef, initialScrollDoneRef, holdScrollPosition,
     // Actions
     handleSend, handleAbort, handleFork, handleEdit, handleModelChange, handleFastModeChange, handleSlowModeChange, handleAutoRetryChange, handleInterruptModeChange, handleAutoCompactionChange, handleSteeringModeChange, handleFollowUpModeChange, handleCycleModel, handleCycleThinkingLevel, handleAbortRetry, handleInterruptAndReply,
+    cancelScheduledPrompt, sendScheduledPromptNow,
     retrySession: () => { const sid = sessionIdRef.current; if (sid) void loadSession(sid, true, true); },
     handleCompact, handleHandoff, handleSteer, handleFollowUp, handleAbortCompaction,
-    heldMessages, deleteHeldMessage, retryHeldMessage,
+    heldMessages, deleteHeldMessage, retryHeldMessage, followHeldMessages,
     handleBuiltinSlashCommand, togglePreCompactionHistory,
     handleToolPresetChange, handleThinkingLevelChange: changeThinking, loadSlashCommands, removeQueuedMessage, promoteQueuedToSteer, mergeQueuedMessages, setActiveLeafId, setData, setMessages,
     dispatch, setAgentRunning, setForkingEntryId,

@@ -158,12 +158,48 @@ test("a new session finishing during a slow refresh keeps its unread check", asy
   }
 });
 
+test("a new session finishing during a slow refresh keeps its unread check", async () => {
+  await mount();
+  const fetchBefore = globalThis.fetch;
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = (url, init) => {
+    if (String(url) !== "/api/sessions") return fetchBefore(url, init);
+    globalThis.fetch = fetchBefore;
+    return pending;
+  };
+  try {
+    act(() => { window.dispatchEvent(new window.Event("online")); });
+    deliverRunning(["s-new"]);
+    deliverRunning([]);
+    sessions = [session("s-new", "New background task", 0), ...SESSIONS];
+    await act(async () => { release(Response.json({ sessions: SESSIONS })); });
+    await screen.findByText("New background task");
+    assert.ok(hasCheck("New background task"));
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+
 test("a session that finishes while it is open never shows the check", async () => {
   await mount({ selected: "s-open" });
   deliverRunning(["s-open"]);
   deliverRunning([]);
   await waitFor(() => assert.equal(localStorage.getItem(UNREAD_KEY), null));
   assert.equal(hasCheck("Open task"), false);
+});
+
+test("a session that finishes while one of its subagents is shown keeps the check until it is shown again", async () => {
+  localStorage.setItem("omp-web:expanded-projects", JSON.stringify([PROJECT]));
+  const props = { selectedSessionId: "s-open", subagent: { id: "Child", agent: "task", index: 0, status: "started" }, onSelectSubagent: () => {}, onSelectSession: () => {}, addProjectOpen: false, setAddProjectOpen: () => {}, onOpenArchive: () => {}, skipInitialProjectSelection: true };
+  const view = render(React.createElement(SessionSidebar, props));
+  await screen.findByText("Seen task");
+  deliverRunning(["s-open"]);
+  deliverRunning([]);
+  await waitFor(() => assert.equal(hasCheck("Open task"), true));
+  view.rerender(React.createElement(SessionSidebar, { ...props, subagent: undefined }));
+  await waitFor(() => assert.equal(hasCheck("Open task"), false));
+  assert.equal(localStorage.getItem(UNREAD_KEY), null);
 });
 
 test("recent but already seen sessions show no check and stay in the running-only filter", async () => {

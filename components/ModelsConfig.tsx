@@ -973,6 +973,7 @@ export function ModelsConfig({
               <div className="providers-section-stack providers-section-stack--spacious">
                 <ModelDefaultsPage
                   embedded
+                  onOpenRoles={() => selectSection("roles")}
                   nativeSettings={effectiveNativeSettings}
                   patchSettings={effectivePatchSettings}
                   patchSection={effectivePatchSection}

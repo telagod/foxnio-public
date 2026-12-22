@@ -67,6 +67,35 @@ test("Delete confirmation never claims omp has not seen a message that may have 
   }
 });
 
+test("a queued message on its way stays hidden for a second; known-unqueued ones and prompts show at once", (t) => {
+  const base = { id: "held", message: "Queued text.", createdAt: Date.now(), local: true };
+  const shown = (held) => {
+    const view = render(React.createElement(HeldMessageView, { held }));
+    const count = view.container.querySelectorAll("[data-held-message]").length;
+    view.unmount();
+    return count;
+  };
+  for (const mode of ["followUp", "steer"]) {
+    for (const state of ["sending", "held", "delivering"]) assert.equal(shown({ ...base, mode, state }), 0, `${mode} ${state}`);
+    for (const state of ["failed", "waiting_host"]) assert.equal(shown({ ...base, mode, state }), 1, `${mode} ${state}`);
+  }
+  assert.equal(shown({ ...base, mode: "prompt", state: "sending" }), 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reveals = 0;
+  const props = { held: { ...base, mode: "followUp", state: "sending" }, onReveal: () => { reveals += 1; } };
+  const view = render(React.createElement(HeldMessageView, props));
+  const count = () => view.container.querySelectorAll("[data-held-message]").length;
+  act(() => t.mock.timers.tick(999));
+  assert.equal(count(), 0);
+  act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "delivering" } })));
+  act(() => t.mock.timers.tick(1));
+  assert.equal(count(), 1, "the timer survives state changes along the way");
+  assert.equal(reveals, 1, "the chat is told so it can follow the late bubble");
+  act(() => view.rerender(React.createElement(HeldMessageView, { ...props, held: { ...props.held, state: "held" } })));
+  assert.equal(count(), 1, "a shown bubble stays shown");
+  view.unmount();
+});
+
 test("sent messages without timestamps or branch metadata still offer copy", () => {
   const html = renderToStaticMarkup(React.createElement(MessageView, {
     message: { role: "user", content: "Keep this message copyable." },
@@ -444,7 +473,12 @@ test("tool-row file links keep Windows drive paths and colon filenames intact", 
     // Drive-letter colon is not a line suffix: splitting on ":" opened "C".
     ["C:\\Users\\me\\proj\\src\\file.ts", "C:\\Users\\me\\proj\\src\\file.ts"],
     ["C:/Users/me/proj/src/file.ts:42", "C:/Users/me/proj/src/file.ts"],
+    ["C:/Users/me/proj/src/file.ts:42-50", "C:/Users/me/proj/src/file.ts"],
     ["src/my:file.txt", "src/my:file.txt"],
+    // A :start-end range used to reach onOpenFile verbatim and open a
+    // "Not found" tab named `file.rs:290-300` (#584).
+    ["crates/audigma-configurator/tests/live.rs:290-300", "crates/audigma-configurator/tests/live.rs"],
+    ["src/foo.ts:10:5", "src/foo.ts"],
   ];
   for (const [path, expected] of cases) {
     const openedFiles = [];
@@ -458,6 +492,24 @@ test("tool-row file links keep Windows drive paths and colon filenames intact", 
     // File links render as a clickable span (role="button"), unlike web URLs.
     fireEvent.click(container.querySelector(".activity-file-link"));
     assert.deepEqual(openedFiles, [expected], path);
+    cleanup();
+  }
+});
+
+test("write and edit rows open the literal path without stripping a range suffix", () => {
+  // A write/edit path is the file the tool wrote, not a read selector: a
+  // colon filename such as `report:2024-01` must reach onOpenFile unchanged.
+  for (const toolName of ["write", "edit"]) {
+    const openedFiles = [];
+    const { container } = render(React.createElement(MessageView, {
+      onOpenFile(file) { openedFiles.push(file); },
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", toolCallId: "call-1", toolName, input: { path: "src/report:2024-01" } }],
+      },
+    }));
+    fireEvent.click(container.querySelector(".activity-file-link"));
+    assert.deepEqual(openedFiles, ["src/report:2024-01"], toolName);
     cleanup();
   }
 });

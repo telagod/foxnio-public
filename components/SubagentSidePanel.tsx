@@ -7,13 +7,62 @@ import { useI18n } from "@/lib/i18n";
 import { formatCost, formatDuration, formatTokens } from "@/lib/subagent-format";
 import { parseSubagentProgress, type SubagentActivityEvent, type SubagentSnapshotLike } from "@/lib/subagent-types";
 import type { SubagentInfo } from "@/hooks/useAgentSession";
-import type { AgentMessage } from "@/lib/types";
+import type { AgentMessage, ToolResultMessage } from "@/lib/types";
 import {
   CompletionBlock,
   SubagentDetails,
-  SubagentTranscriptRow,
   TaskBlock,
-} from "./SubagentTranscriptDialog";
+} from "./SubagentTranscript";
+
+/** Compact, defensive row for one raw transcript message (content may be a
+ * string, a block array, or absent — legacy pi / omp RPC shapes). */
+function SubagentTranscriptRow({ message }: { message: AgentMessage }) {
+  const label = message.role === "user" ? "U" : message.role === "assistant" ? "A" : "R";
+  const labelColor = message.role === "user" ? "var(--accent)" : message.role === "assistant" ? "var(--text-muted)" : "var(--text-dim)";
+  const rawContent = (message as ToolResultMessage).content;
+  const blocks: Array<{ type: string; text?: unknown }> = typeof rawContent === "string"
+    ? [{ type: "text", text: rawContent }]
+    : Array.isArray(rawContent)
+      ? rawContent as Array<{ type: string; text?: unknown }>
+      : [];
+  const text = blocks
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text as string)
+    .join("\n")
+    .slice(0, 400);
+  const isError = (message as ToolResultMessage).isError === true;
+  return (
+    <div style={{ display: "flex", gap: 8, minWidth: 0 }}>
+      <span style={{ flexShrink: 0, fontSize: 10, fontFamily: "var(--font-mono)", color: labelColor, paddingTop: 2 }}>{label}</span>
+      <div
+        style={{
+          fontSize: message.role === "toolResult" || message.role === "assistant" ? 11.5 : 12.5,
+          lineHeight: 1.55,
+          minWidth: 0,
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word",
+          color: message.role === "toolResult" ? "var(--text-muted)" : "var(--text)",
+          fontFamily: message.role === "toolResult" ? "var(--font-mono)" : "inherit",
+        }}
+      >
+        {message.role === "assistant" && typeof rawContent !== "string" && Array.isArray(rawContent)
+          ? rawContent.map((block, i) => (
+              <div key={i}>
+                {block && typeof block === "object" && (block as { type?: unknown }).type === "toolCall"
+                  // Cap the input JSON at the same 400-char budget as plain
+                  // text rows: a big file write/edit must not freeze the
+                  // panel with one unbounded row.
+                  ? `→ ${(block as { toolName?: unknown }).toolName ?? "tool"} ${JSON.stringify((block as { input?: unknown }).input ?? {}).slice(0, 400)}`
+                  : block && typeof block === "object" && (block as { type?: unknown }).type === "text"
+                    ? ((block as { text?: unknown }).text as string) ?? ""
+                    : ""}
+              </div>
+            ))
+          : text || (message.role === "user" || message.role === "assistant" ? "" : isError ? "(error)" : "(no output)")}
+      </div>
+    </div>
+  );
+}
 
 interface SubagentMessagesPage {
   sessionFile: string;

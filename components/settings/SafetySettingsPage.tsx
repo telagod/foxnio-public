@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Shield, ShieldCheck, Zap } from "lucide-react";
 import { ThemedSelect } from "@/components/ui/primitives";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 import { toast } from "@/components/ui/toast";
 import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
+import { isAgentToolChainDepth, MAX_AGENT_TOOL_CHAIN_DEPTH, MIN_AGENT_TOOL_CHAIN_DEPTH } from "@/lib/agent-tool-limits";
 import { isRecord } from "@/lib/type-guards";
 import type { GithubActionsOperation, GithubActionsPermission, GithubActionsPermissions } from "@/lib/web-settings";
 import {
@@ -68,7 +69,101 @@ function AgentToolsSetting() {
   );
 }
 
-function GithubWritesSetting() {
+/** Server-side omp-web setting (lib/web-settings.ts agentToolChainDepth): the cross-session loop cap (#591), 0 for none. */
+function AgentToolChainDepthSetting() {
+  const { t } = useI18n();
+  // The saved value; undefined until loaded.
+  const [saved, setSaved] = useState<number | undefined>(undefined);
+  // What the field shows while it is being edited; saved on blur or Enter.
+  const [draft, setDraft] = useState("");
+  // Blocks a second change until the save lands: two PUTs in flight could finish out of order.
+  const [saving, setSaving] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  // The server's value, or undefined (the field stays disabled) when it cannot be read.
+  const load = async (): Promise<number | undefined> => {
+    try {
+      const res = await fetch("/api/web-settings");
+      const data = res.ok ? (await res.json()) as { agentToolChainDepth?: number } : null;
+      return typeof data?.agentToolChainDepth === "number" ? data.agentToolChainDepth : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const show = (value: number | undefined) => {
+    if (!mounted.current) return;
+    setSaved(value);
+    setDraft(value === undefined ? "" : String(value));
+  };
+  useEffect(() => {
+    void load().then((value) => { if (value !== undefined) show(value); });
+  }, []);
+  const commit = async () => {
+    if (saved === undefined || saving) return;
+    const next = draft.trim() === "" ? Number.NaN : Number(draft);
+    // An out-of-range or fractional entry goes back to the saved value rather than reaching the server.
+    if (!isAgentToolChainDepth(next)) {
+      setDraft(String(saved));
+      return;
+    }
+    if (next === saved) {
+      setDraft(String(saved));
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch("/api/web-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentToolChainDepth: next }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setSaved(next);
+      setDraft(String(next));
+    } catch (error) {
+      toast.error(t("settingsConfig.agentToolChainDepthSaveFailed"), error instanceof Error ? error.message : String(error));
+      // The PUT may have been saved before its answer was lost: show what the server holds, not the old value.
+      show(await load());
+    } finally {
+      if (mounted.current) setSaving(false);
+    }
+  };
+  return (
+    <SettingsRow searchId="agent-tool-chain-depth" label={t("settingsConfig.agentToolChainDepth")} description={t("settingsConfig.agentToolChainDepthDesc")}>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={MIN_AGENT_TOOL_CHAIN_DEPTH}
+        max={MAX_AGENT_TOOL_CHAIN_DEPTH}
+        step={1}
+        aria-label={t("settingsConfig.agentToolChainDepth")}
+        value={draft}
+        disabled={saved === undefined || saving}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape" && saved !== undefined) setDraft(String(saved));
+        }}
+        style={{
+          width: 80,
+          height: "var(--control-height)",
+          padding: "0 10px",
+          border: "1px solid var(--border)",
+          borderRadius: "var(--radius-control)",
+          background: "var(--bg)",
+          color: "var(--text)",
+          fontSize: "var(--text-sm)",
+        }}
+      />
+    </SettingsRow>
+  );
+}
+
+function UnaskedSetting({ name, searchId }: { name: "agentMessagesUnasked" | "githubWritesUnasked"; searchId: string }) {
   const { t } = useI18n();
   // null until loaded, and after a failed load: showing "off" could hide writes the server allows.
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -78,12 +173,12 @@ function GithubWritesSetting() {
     try {
       const res = await fetch("/api/web-settings");
       if (!res.ok) return null;
-      const data: { githubWritesUnasked?: boolean } = await res.json();
-      return typeof data.githubWritesUnasked === "boolean" ? data.githubWritesUnasked : null;
+      const value = ((await res.json()) as Partial<Record<typeof name, unknown>>)[name];
+      return typeof value === "boolean" ? value : null;
     } catch {
       return null;
     }
-  }, []);
+  }, [name]);
   useEffect(() => {
     let alive = true;
     void load().then((value) => { if (alive) setEnabled(value); });
@@ -96,12 +191,12 @@ function GithubWritesSetting() {
       const res = await fetch("/api/web-settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ githubWritesUnasked: next }),
+        body: JSON.stringify({ [name]: next }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch (error) {
       setEnabled(null);
-      toast.error(t("settingsConfig.githubWritesUnaskedSaveFailed"), error instanceof Error ? error.message : String(error));
+      toast.error(t(`settingsConfig.${name}SaveFailed`), error instanceof Error ? error.message : String(error));
       setEnabled(await load());
     } finally {
       setSaving(false);
@@ -109,9 +204,9 @@ function GithubWritesSetting() {
   };
   return (
     <SettingsRow
-      searchId="github-writes-unasked"
-      label={t("settingsConfig.githubWritesUnasked")}
-      description={t("settingsConfig.githubWritesUnaskedDesc")}
+      searchId={searchId}
+      label={t(`settingsConfig.${name}`)}
+      description={t(`settingsConfig.${name}Desc`)}
     >
       <ToggleSwitch checked={enabled === true} disabled={enabled === null || saving} onChange={(next) => void change(next)} />
     </SettingsRow>
@@ -291,7 +386,9 @@ export function SafetySettingsPage({
 
       {!onDevice && <SettingsGroup title={t("settingsConfig.systemGroupAgentGithub")}>
         <AgentToolsSetting />
-        <GithubWritesSetting />
+        <AgentToolChainDepthSetting />
+        <UnaskedSetting name="agentMessagesUnasked" searchId="agent-messages-unasked" />
+        <UnaskedSetting name="githubWritesUnasked" searchId="github-writes-unasked" />
         <GithubActionsPermissionsSetting />
       </SettingsGroup>}
     </>

@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { ifNoneMatchSatisfied } from "@/lib/api-utils";
 import { listSessionsAllHosts } from "@/lib/hosts/session-index";
 import { getRunningRpcSessions } from "@/lib/rpc-manager";
+import { loadSessionPins } from "@/lib/session-pin-registry";
 
 // The session list mixes on-disk sessions with the live runningSessionIds set,
 // which changes on every agent turn, so it must never be cached by proxies or
@@ -30,9 +31,14 @@ export async function GET(req: Request) {
       });
     }
 
-    const body = { sessions, runningSessionIds, runningSessions };
+    // Pins are read fresh (a tiny file) so a pin made on another device shows on
+    // the next poll. Pins whose session is gone (deleted or archived elsewhere)
+    // are left out; live sessions not yet flushed to disk keep theirs.
+    const listedIds = new Set([...sessions.map((s) => s.id), ...runningSessionIds]);
+    const pinnedSessionIds = loadSessionPins().filter((id) => listedIds.has(id));
+    const body = { sessions, runningSessionIds, runningSessions, pinnedSessionIds };
     const bodyJson = JSON.stringify(body);
-    // Identity and gzip encode the same JSON using different bytes.
+    // Gzip and identity carry the same JSON but not the same bytes.
     const etag = `W/"${createHash("sha1").update(bodyJson).digest("hex").slice(0, 16)}"`;
     const headers = { ...SESSION_LIST_HEADERS, ETag: etag, Vary: "Cookie, Accept-Encoding" };
     if (ifNoneMatchSatisfied(req.headers.get("if-none-match"), etag)) {

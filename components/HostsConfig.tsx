@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { AlertTriangle, Copy, Pencil, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Copy, Gauge, Pencil, Plus, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/field";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/primitives";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
@@ -14,6 +14,7 @@ import { useI18n } from "@/lib/i18n";
 import { LOCAL_HOST_ID } from "@/lib/project-ordering";
 import { useHostRows } from "@/hooks/useHostRows";
 import { HOST_STATUS_COLOR, hostName, hostStatusText, isLocalRow, localInstallCommand } from "./host-status";
+import { HostResourcesDialog } from "./HostResources";
 import { HostUpdates } from "./HostUpdates";
 import { SettingsPageHeader, SettingsStatusStrip } from "./settings/SettingsPrimitives";
 
@@ -285,6 +286,7 @@ function HostCard({
   onLeave: () => void;
 }) {
   const { t } = useI18n();
+  const [resourcesOpen, setResourcesOpen] = useState(false);
   const name = hostName(t, host);
   const linked = "allowAgentStart" in host ? host : null;
   const member = isClusterMember(cluster.pools, host.id);
@@ -357,6 +359,15 @@ function HostCard({
         </div>
 
         <div className="hosts-card-actions">
+          <button
+            type="button"
+            className="settings-header-btn ui-focus-ring"
+            aria-label={t("hostResources.openFor", { host: name })}
+            onClick={() => setResourcesOpen(true)}
+          >
+            <Gauge size={12} aria-hidden="true" />
+            <span>{t("hostResources.open")}</span>
+          </button>
           <button
             type="button"
             className="settings-header-btn ui-focus-ring"
@@ -445,6 +456,7 @@ function HostCard({
       )}
 
       <HostUpdates host={host} />
+      {resourcesOpen && <HostResourcesDialog hostId={host.id} onClose={() => setResourcesOpen(false)} />}
     </li>
   );
 }

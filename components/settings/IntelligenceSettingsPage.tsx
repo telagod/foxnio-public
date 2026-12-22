@@ -365,6 +365,18 @@ export function IntelligenceSettingsPage({
         </SettingsRow>
 
         <SettingsRow
+          searchId="continue-after-usage-reset"
+          label={t("settingsConfig.continueAfterUsageReset")}
+          description={t("settingsConfig.continueAfterUsageResetDesc")}
+          scope="Native OMP"
+        >
+          <ToggleSwitch
+            checked={nativeSettings?.retry?.continueAfterUsageReset ?? true}
+            onChange={(checked) => patchSection("retry", { continueAfterUsageReset: checked })}
+          />
+        </SettingsRow>
+
+        <SettingsRow
           searchId="max-attempts"
           disabled={!retryEnabled}
           label={t("settingsConfig.maxAttempts")}

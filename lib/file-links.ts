@@ -28,7 +28,7 @@ export function extractLineRangeSuffix(filePath: string): { path: string; startL
     };
   }
 
-  const colonMatch = filePath.match(/:(\d+)(?:-(\d+)|:(\d+))?$/);
+  const colonMatch = filePath.match(/:(\d+)(?:-(\d+))?(?::\d+)?$/);
   if (colonMatch && colonMatch.index !== undefined && colonMatch.index > 0) {
     const prefix = filePath.slice(0, colonMatch.index);
     const startLine = Number(colonMatch[1]);
@@ -173,7 +173,7 @@ export function resolveLocalFileHref(
 
 const PATH_SEGMENT = String.raw`[\w.@+~\[\]-]+`;
 /**
- * Inline code that is exactly one local path, with an optional `:line[:col]` or `:start-end`.
+ * Inline code that is exactly one local path, with an optional `:line[:col]` or `:start-end` line range.
  * Conservative on purpose — anything with spaces, quotes, parens, `?`, `#` or
  * a scheme stays code:
  * - POSIX absolute with 2+ segments (`/var/tmp/x.png`; `/compact` stays a command)
@@ -187,7 +187,7 @@ const INLINE_CODE_PATH_RE = new RegExp(
     + `|~/${PATH_SEGMENT}(?:/${PATH_SEGMENT})*`
     + String.raw`|[A-Za-z]:[\\/]${PATH_SEGMENT}(?:[\\/]${PATH_SEGMENT})*`
     + `|(?:${PATH_SEGMENT}/)+[\\w.@+~\\[\\]-]*\\.[A-Za-z][A-Za-z0-9]*`
-    + String.raw`)(?::\d+(?:-\d+|:\d+)?)?$`,
+    + String.raw`)(?::\d+(?:-\d+)?(?::\d+)?)?$`,
 );
 
 /**

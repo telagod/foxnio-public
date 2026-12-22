@@ -26,7 +26,7 @@ function mountBridge(): void {
   const state: FoxnioBridgeGlobal = {
     platform: "app",
     isDesktop: false,
-    appVersion: "0.7.4",
+    appVersion: "0.9.0",
     activeServer: null,
     openServerManager: () => {
       window.location.assign("/_foxnio/");

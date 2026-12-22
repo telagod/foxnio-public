@@ -50,6 +50,7 @@ export type NativeSettings = {
     enabled?: boolean;
     maxRetries?: number;
     modelFallback?: boolean;
+    continueAfterUsageReset?: boolean;
     fallbackRevertPolicy?: "cooldown-expiry" | "never";
     fallbackChains?: Record<string, string[]>;
   };

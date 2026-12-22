@@ -262,6 +262,9 @@ async function fetchStub(url, init = {}) {
     return jsonResponse(200, {
       sessionId: decodeURIComponent(m[1]), filePath: f.filePath ?? "/fixture/session.jsonl", tree: f.tree ?? [],
       leafId: f.leafId,
+      ...(new URL(u, "http://localhost").searchParams.get("meta") === "1" ? { info: {
+        configuredThinkingLevel: f.configuredThinkingLevel, observedThinkingLevel: f.observedThinkingLevel, thinkingLevel: f.thinkingLevel,
+      } } : {}),
       context: { todoPhases: [], thinkingLevel: "off", model: null, ...f },
     });
   }
@@ -418,6 +421,7 @@ const { MessageView } = await import("@/components/MessageView");
 const { translate } = await import("@/lib/i18n");
 const { resetLiveSessionsStore } = await import("@/lib/live-sessions-store");
 const { ChatWindow } = await import("@/components/ChatWindow");
+const { SubagentTranscript } = await import("@/components/SubagentTranscript");
 const { SessionSidebar } = await import("@/components/SessionSidebar");
 const { CommandPaletteMount } = await import("@/components/CommandPaletteMount");
 const { AppShell } = await import("@/components/AppShell");
@@ -3454,6 +3458,131 @@ test("subagent roster is restored from the get_subagents snapshot after reconnec
   );
 });
 
+for (const [status, endRun] of [["completed", false], ["failed", false], ["aborted", false], ["completed", true]]) {
+  test(`an open child transcript refreshes on ${status}${endRun ? " alongside agent_end" : ""} without a final child event`, async () => {
+    resetWorld();
+    primeSession("s1", [userMsg("u0", "q")]);
+    const { w, es } = await startStreamingRun("s1");
+    const child = { id: "quiet-child", agent: "explore", status: "started", source: "live" };
+    let finished = false;
+    world.respond = (method, url) => {
+      if (method !== "GET" || !url.includes("/subagents/quiet-child?")) return null;
+      if (url.includes("mode=completion")) {
+        return jsonResponse(200, { completion: finished ? "Final child result" : "Partial child result", truncated: false });
+      }
+      const fromByte = Number(new URL(url, "http://localhost").searchParams.get("fromByte"));
+      return jsonResponse(200, {
+        sessionFile: "/sessions/quiet-child.jsonl",
+        fromByte,
+        nextByte: finished ? 84 : 42,
+        totalBytes: finished ? 84 : 42,
+        messages: finished
+          ? [{ role: "assistant", content: [{ type: "text", text: "Final transcript message" }] }]
+          : [{ role: "user", content: "Initial transcript message" }],
+      });
+    };
+    const reader = () => React.createElement(SubagentTranscript, {
+      subagent: child,
+      sessionId: "s1",
+      parentTitle: "Parent",
+      transcriptVersion: w.latest.subagentTranscriptVersions[child.id] ?? 0,
+      onBack() {},
+    });
+    const view = ownRoot(render(reader()));
+    await until(() => document.body.textContent.includes("Partial child result"), "initial completion loads");
+    await until(() => document.body.textContent.includes("Initial transcript message"), "initial transcript loads");
+
+    // No subagent_event reaches the browser after its last partial read.
+    finished = true;
+    await act(async () => {
+      es.emit({ type: "subagent_lifecycle", payload: { id: child.id, status } });
+      if (endRun) es.emit({ type: "agent_end", isTerminal: true });
+    });
+    view.rerender(reader());
+    await until(() => document.body.textContent.includes("Final transcript message"), "lifecycle completion must refresh the still-open transcript");
+    await until(() => document.body.textContent.includes("Final child result"), "lifecycle completion must refresh the result too");
+    assert.match(document.body.textContent, /Initial transcript message/, "the refresh appends without losing earlier messages");
+  });
+}
+
+test("unknown running progress restores a missed subagent without activating the chat", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  const child = { id: "missed-child", agent: "explore", status: "running", index: 0, task: "keep searching", progress: { id: "missed-child", status: "running", tokens: 42 } };
+  world.subagentSnapshots.set("s1", [child]);
+  let release;
+  world.holds.push({
+    match: (method, _url, body) => method === "POST" && body?.type === "get_subagents",
+    produce: () => new Promise((resolve) => { release = () => resolve({ value: { success: true, data: { subagents: [child] } } }); }),
+  });
+  const before = world.calls.filter((c) => c.body?.type === "get_subagents").length;
+  await act(async () => {
+    for (let i = 0; i < 5; i++) es.emit({ type: "subagent_progress", payload: { progress: child.progress } });
+  });
+  await until(() => !!release, "unknown progress must trigger registry recovery");
+  assert.equal(world.calls.filter((c) => c.body?.type === "get_subagents").length - before, 1, "concurrent recovery triggers share one read");
+  await act(async () => { release(); });
+  await until(() => w.latest.subagents.some((s) => s.id === child.id), "the missing chip appears without focus or another prompt");
+  assert.equal(w.latest.subagents.find((s) => s.id === child.id)?.progress.tokens, 42);
+  assert.equal(w.latest.agentRunning, true);
+});
+
+test("late unknown progress cannot fabricate a child absent from omp's registry", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  await act(async () => {
+    es.emit({ type: "subagent_progress", payload: { progress: { id: "old-child", status: "running", tokens: 42 } } });
+  });
+  await settle();
+  assert.deepEqual(w.latest.subagents, [], "a late frame is only a recovery hint, never proof of a running child");
+});
+
+test("roster recovery started by progress cannot repopulate a finished run", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  let release;
+  world.holds.push({
+    match: (method, _url, body) => method === "POST" && body?.type === "get_subagents",
+    produce: () => new Promise((resolve) => {
+      release = () => resolve({ value: { success: true, data: { subagents: [{ id: "old-child", agent: "explore", status: "running" }] } } });
+    }),
+  });
+  await act(async () => {
+    es.emit({ type: "subagent_progress", payload: { progress: { id: "old-child", status: "running" } } });
+  });
+  await until(() => !!release, "recovery read starts");
+  await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+  await until(() => !w.latest.agentRunning, "the main run finishes");
+  await act(async () => { release(); });
+  await settle();
+  assert.deepEqual(w.latest.subagents, [], "the old generation cannot restore a ghost chip");
+});
+
+test("every recoverable stream reconnect restores quiet subagents across prompt runs", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const { w, es } = await startStreamingRun("s1");
+  world.agents.set("s1", { running: true, state: { isStreaming: true } });
+  for (const id of ["first-reconnect", "next-run-reconnect"]) {
+    world.subagentSnapshots.set("s1", [{ id, agent: "explore", status: "running", index: 0, task: "quiet child" }]);
+    await act(async () => {
+      es.dropRecoverably();
+      es.open();
+    });
+    await until(() => w.latest.subagents.some((s) => s.id === id), "reopening the same stream must restore its roster");
+    if (id === "first-reconnect") {
+      await act(async () => { es.emit({ type: "agent_end", isTerminal: true }); });
+      await until(() => !w.latest.agentRunning, "the first prompt finishes");
+      await act(async () => { es.emit({ type: "agent_start" }); });
+      await settle();
+    }
+  }
+  assert.equal(w.latest.agentRunning, true);
+});
+
 /** Poll inside act until `check` holds (btw frames flush on a display-rate timer). */
 async function until(check, message, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs;
@@ -5424,29 +5553,24 @@ test("a late full branch context cannot replace a newer incremental history comm
   resetWorld();
   primeSession("s1", [userMsg("live", "live branch")]);
   const w = await mountSession("s1");
-  const branch = { leafId: "branch", messages: [userMsg("b", "branch question")], entryIds: ["b1"] };
+  const branch = { leafId: "branch", messages: [userMsg("b", "branch question")], entryIds: ["b1"], configuredThinkingLevel: "high", observedThinkingLevel: "high" };
   world.views.set("s1:branch:false", branch);
-  let release;
-  world.holds.push({
-    match: (method, url) => method === "GET" && url.includes("/api/sessions/s1/context?") && !url.includes("sync=1"),
-    produce: () => new Promise((resolve) => { release = () => resolve({ value: { context: branch } }); }),
-  });
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=branch") && !url.includes("sync=1"));
   let navigation;
+  await act(async () => { navigation = w.changeLeaf("branch"); });
+  await until(() => full.release, "full branch read did not start");
+  world.views.set("s1:branch:false", { ...branch, messages: [...branch.messages, assistantMsg("new", "new branch answer")], entryIds: ["b1", "b2"], configuredThinkingLevel: "auto", observedThinkingLevel: "low" });
+  await act(async () => { publishSessionsChanged(["s1"]); });
+  await until(() => w.latest.entryIds.includes("b2"), "new branch history did not land");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+  world.contextUnavailable = true;
   await act(async () => {
-    navigation = w.changeLeaf("branch");
-    await sleep(20);
-    world.views.set("s1:branch:false", { ...branch, messages: [...branch.messages, assistantMsg("new", "new branch answer")], entryIds: ["b1", "b2"] });
-    publishSessionsChanged(["s1"]);
-  });
-  await settle();
-  assert.deepEqual(w.latest.entryIds, ["b1", "b2"]);
-  await act(async () => {
-    release();
+    full.release({ context: branch });
     await navigation;
   });
-  await settle();
   assert.deepEqual(w.latest.entryIds, ["b1", "b2"]);
   assert.equal(w.latest.messages.at(-1).content[0].text, "new branch answer");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
 });
 
 for (const selected of ["active", "branch", "pre-compaction"]) {
@@ -6353,6 +6477,236 @@ test("only the concrete current native tip returns the thinking controls to live
   assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "cycle_thinking_level").length, 1);
 });
 
+test("returning to the native tip confirms peer thinking changes before accepting a pick", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { leafId: "tip", configuredThinkingLevel: "high", thinkingLevel: "high" });
+  world.views.set("s1:side:false", { ...base, leafId: "side" });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "high", thinkingLevel: "high" } });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("side"); });
+  const saved = structuredClone(base);
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=tip") && !url.includes("sync=1"));
+  const metadata = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("tip"); });
+  await act(async () => { metadata.release({ leafId: "tip" }); });
+  Object.assign(base, { leafId: "new-tip", configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", configured: "auto", thinkingLevel: "low" }); });
+  const state = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1/state");
+  await act(async () => { full.release({ context: saved }); });
+  const waiting = w.latest.thinkingLevelDisabled;
+  let cycle;
+  await act(async () => { cycle = w.latest.handleCycleThinkingLevel(); });
+  const cycles = callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "cycle_thinking_level").length;
+  await act(async () => {
+    state.release?.({ running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+    await navigation;
+    await cycle;
+  });
+  const confirmed = [w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel];
+  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
+  const sent = callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level);
+  assert.deepEqual({ waiting, cycles, confirmed, sent }, { waiting: true, cycles: 0, confirmed: ["auto", "low"], sent: ["high"] });
+});
+
+test("branch history displays while metadata waits and remains read-only after its deadline", async (t) => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  const branch = { ...base, messages: [userMsg("b0", "branch")], entryIds: ["b0"], configuredThinkingLevel: "high", thinkingLevel: "high" };
+  world.views.set("s1:side:false", branch);
+  const w = await mountSession("s1");
+  const metadata = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finished = false;
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side").then(() => { finished = true; }); });
+  const displayed = w.latest.entryIds;
+  await act(async () => { t.mock.timers.tick(30_000); });
+  const atDeadline = { finished, disabled: w.latest.thinkingLevelDisabled };
+  await act(async () => { metadata.release({ leafId: "side" }); await navigation; });
+  assert.deepEqual({ displayed, atDeadline, disabledAfterLateReply: w.latest.thinkingLevelDisabled }, {
+    displayed: ["b0"], atDeadline: { finished: true, disabled: true }, disabledAfterLateReply: true,
+  });
+});
+
+for (const failure of ["http", "timeout"]) {
+  test(`failed branch navigation (${failure}) retains the confirmed branch and explains the failure`, async (t) => {
+    resetWorld();
+    primeSession("s1", [userMsg("u0", "q")]);
+    const base = world.sessions.get("s1");
+    world.views.set("s1:first:false", { ...base, messages: [userMsg("f0", "first")], entryIds: ["f0"], configuredThinkingLevel: "high", thinkingLevel: "high" });
+    const w = await mountSession("s1");
+    await act(async () => { await w.changeLeaf("first"); });
+    const held = holdNext((method, url) => method === "GET" && url.includes("leafId=second") && !url.includes("sync=1"));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let finished = false;
+    let navigation;
+    await act(async () => { navigation = w.changeLeaf("second").then(() => { finished = true; }); });
+    if (failure === "http") await act(async () => { held.release({}, 503); await navigation; });
+    else await act(async () => { t.mock.timers.tick(30_000); });
+    const result = { finished, entries: w.latest.entryIds, leaf: w.latest.activeLeafId, notices: w.latest.notices.map((n) => n.type) };
+    if (failure === "timeout") await act(async () => { held.release({ context: { ...base, entryIds: ["late"], messages: [userMsg("late", "late")] } }); await navigation; });
+    assert.deepEqual(result, { finished: true, entries: ["f0"], leaf: "first", notices: ["error"] });
+    assert.deepEqual(w.latest.entryIds, ["f0"]);
+    assert.equal(w.latest.configuredThinkingLevel, "high");
+  });
+}
+
+test("an obsolete navigation failure cannot roll back a newer confirmed branch", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  world.views.set("s1:newer:false", { ...base, entryIds: ["newer"], messages: [userMsg("newer", "newer")] });
+  const w = await mountSession("s1");
+  const old = holdNext((method, url) => method === "GET" && url.includes("leafId=old") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("old"); });
+  await act(async () => { await w.changeLeaf("newer"); });
+  await act(async () => { old.release({}, 503); await navigation; });
+  assert.deepEqual([w.latest.entryIds, w.latest.activeLeafId, w.latest.notices], [["newer"], "newer", []]);
+});
+
+test("an expired native tip confirmation stays unknown when its old response arrives", async (t) => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { leafId: "tip", configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  world.views.set("s1:side:false", { ...base, configuredThinkingLevel: "high", thinkingLevel: "high" });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("side"); });
+  const state = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1/state");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("tip"); });
+  assert.ok(state.release);
+  assert.equal(w.latest.thinkingLevelDisabled, true);
+  await act(async () => { t.mock.timers.tick(30_000); await navigation; });
+  const expired = [w.latest.thinkingLevelDisabled, w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel];
+  await act(async () => { state.release({ running: true, state: { configuredThinkingLevel: "high", thinkingLevel: "high" } }); });
+  assert.deepEqual(expired, [false, undefined, undefined]);
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, undefined]);
+});
+
+test("a failed navigation from a live sync stays live instead of pinning its concrete tip", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  world.sessions.get("s1").leafId = "tip";
+  const w = await mountSession("s1");
+  await act(async () => { publishSessionsChanged(["s1"]); });
+  await settle(10);
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=side") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side"); });
+  await act(async () => { full.release({}, 503); await navigation; });
+  assert.equal(w.latest.thinkingLevelDisabled, false);
+  assert.equal(w.latest.activeLeafId, "tip");
+});
+
+test("a failed full navigation preserves its newer committed catch-up branch", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  const w = await mountSession("s1");
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=side") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side"); });
+  world.views.set("s1:side:false", { ...base, entryIds: ["side"], messages: [userMsg("side", "side")], configuredThinkingLevel: "high" });
+  await act(async () => { publishSessionsChanged(["s1"]); });
+  await until(() => w.latest.entryIds.includes("side"), "side catch-up did not land");
+  await act(async () => { full.release({}, 503); await navigation; });
+  assert.deepEqual([w.latest.activeLeafId, w.latest.entryIds, w.latest.thinkingLevelDisabled], ["side", ["side"], true]);
+});
+
+test("a pre-compaction toggle while tip verification waits still returns to live", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { leafId: "tip", configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("side"); });
+  const metadata = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("tip"); });
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  await act(async () => { metadata.release({ leafId: "tip" }); await navigation; });
+  await settle(10);
+  assert.deepEqual([w.latest.showPreCompactionHistory, w.latest.thinkingLevelDisabled], [true, false]);
+});
+
+test("rolling back to live confirms a peer change ignored during failed navigation", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "high", thinkingLevel: "high" });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "high", thinkingLevel: "high" } });
+  const w = await mountSession("s1");
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=side") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side"); });
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", configured: "auto", thinkingLevel: "low" }); });
+  await act(async () => { full.release({}, 503); await navigation; });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("a failed navigation preserves the native tip highlight from full hydration", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  world.sessions.get("s1").leafId = "tip";
+  const w = await mountSession("s1");
+  assert.equal(w.latest.activeLeafId, "tip");
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=side") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side"); });
+  await act(async () => { full.release({}, 503); await navigation; });
+  assert.equal(w.latest.activeLeafId, "tip");
+});
+
+test("a failed live history toggle retains confirmed thinking without readback", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "high", thinkingLevel: "high" });
+  const w = await mountSession("s1");
+  assert.equal(w.latest.configuredThinkingLevel, "high");
+  world.contextUnavailable = true;
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+});
+
+test("expanded catch-up publishes its display flag even when the full toggle fails", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const w = await mountSession("s1");
+  const full = holdNext((method, url) => method === "GET" && url.includes("includePreCompaction=1") && !url.includes("sync=1"));
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  world.views.set("s1::true", { ...world.sessions.get("s1"), entryIds: ["expanded"], messages: [userMsg("expanded", "expanded")] });
+  await act(async () => { publishSessionsChanged(["s1"]); });
+  await until(() => w.latest.entryIds.includes("expanded"), "expanded catch-up did not land");
+  await act(async () => { full.release({}, 503); });
+  assert.equal(w.latest.showPreCompactionHistory, true);
+});
+
+test("reselecting an in-flight historical branch restores the winning snapshot thinking", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const w = await mountSession("s1");
+  const old = holdNext((method, url) => method === "GET" && url.includes("leafId=side") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("side"); });
+  world.views.set("s1:side:false", { ...world.sessions.get("s1"), configuredThinkingLevel: "high", thinkingLevel: "high" });
+  world.respond = (method, url) => method === "GET" && url.includes("sync=1") ? jsonResponse(503, {}) : undefined;
+  await act(async () => { await w.changeLeaf("side"); });
+  await act(async () => { old.release({}, 503); await navigation; });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+});
+
 test("a failed effective-only readback leaves the configured mode unknown unless superseded", async () => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
@@ -6657,6 +7011,109 @@ test("sending from a historical branch confirms the live thinking level first", 
   await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
   assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["high"],
     "picking the branch's level is not mistaken for the live session's");
+});
+
+test("the thinking picker stays closed until a branch send's live level is confirmed", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { configuredThinkingLevel: "auto", thinkingLevel: "auto" });
+  world.views.set("s1:other:false", { ...base, configuredThinkingLevel: "high", thinkingLevel: "high" });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("other"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+  const state = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1/state");
+  await act(async () => { await w.latest.handleSend("next prompt"); await sleep(20); });
+  assert.equal(w.latest.thinkingLevelPending, false, "the branch gate is not the thinking-command flag");
+  assert.equal(w.latest.thinkingLevelDisabled, true, "the branch's mode is not selectable as the live baseline");
+  await act(async () => { await w.latest.handleCycleThinkingLevel(); });
+  assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => ["set_thinking_level", "cycle_thinking_level"].includes(body?.type)).length, 0,
+    "the cycle hotkey cannot act on the branch's stale mode either");
+  await act(async () => { state.release({ running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } }); await sleep(30); });
+  assert.equal(w.latest.thinkingLevelDisabled, false);
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("an older branch confirmation cannot reopen thinking controls", async () => {
+  resetWorld();
+  world.outboxHold = true;
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  world.views.set("s1:first:false", { ...base, configuredThinkingLevel: "high", thinkingLevel: "high" });
+  world.views.set("s1:second:false", { ...base, configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  const w = await mountSession("s1");
+  const holdState = () => holdNext((method, url) => method === "GET" && url === "/api/sessions/s1/state");
+  const live = { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } };
+  await act(async () => { await w.changeLeaf("first"); });
+  const first = holdState();
+  await act(async () => { assert.equal((await w.latest.handleSend("first")).status, "accepted"); });
+  await until(() => first.release, "first confirmation did not start");
+  await act(async () => { await w.changeLeaf("second"); });
+  const second = holdState();
+  await act(async () => { assert.equal((await w.latest.handleSend("second")).status, "accepted"); });
+  await until(() => second.release, "second confirmation did not start");
+  assert.equal(w.latest.thinkingLevelDisabled, true);
+  const commands = () => callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "cycle_thinking_level").length;
+  let whileWaiting;
+  try {
+    await act(async () => { first.release(live); });
+    const disabled = w.latest.thinkingLevelDisabled;
+    await act(async () => { await w.latest.handleCycleThinkingLevel(); });
+    whileWaiting = [disabled, commands()];
+  } finally {
+    await act(async () => { second.release(live); });
+  }
+  assert.deepEqual(whileWaiting, [true, 0]);
+  assert.equal(w.latest.thinkingLevelDisabled, false);
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("an expired branch confirmation leaves the live thinking level unknown", async (t) => {
+  resetWorld();
+  world.outboxHold = true;
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  world.views.set("s1:other:false", { ...base, configuredThinkingLevel: "high", thinkingLevel: "high" });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("other"); });
+  assert.equal(w.latest.configuredThinkingLevel, "high");
+  world.contextUnavailable = true;
+  const state = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1/state");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await act(async () => { assert.equal((await w.latest.handleSend("next prompt")).status, "accepted"); });
+  assert.ok(state.release, "the live-state read started before the deadline");
+  assert.equal(w.latest.thinkingLevelDisabled, true);
+  await act(async () => { t.mock.timers.tick(30_000); });
+  const afterDeadline = [w.latest.thinkingLevelDisabled, w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel];
+  await act(async () => { state.release({ running: true, state: { configuredThinkingLevel: "medium", thinkingLevel: "medium" } }); });
+  const afterLateResponse = [w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel];
+  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
+  const sent = callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level);
+  assert.deepEqual({ afterDeadline, afterLateResponse, sent }, {
+    afterDeadline: [false, undefined, undefined], afterLateResponse: [undefined, undefined], sent: ["high"],
+  });
+});
+
+test("a branch navigation finishing after Send cannot restore historical thinking", async () => {
+  resetWorld();
+  world.outboxHold = true;
+  primeSession("s1", [userMsg("u0", "q")]);
+  const live = world.sessions.get("s1");
+  Object.assign(live, { configuredThinkingLevel: "auto", observedThinkingLevel: "low" });
+  const historical = { ...live, messages: [userMsg("b0", "historical")], entryIds: ["b0"], configuredThinkingLevel: "high", observedThinkingLevel: "high" };
+  const w = await mountSession("s1");
+  const full = holdNext((method, url) => method === "GET" && url.includes("leafId=other") && !url.includes("sync=1"));
+  let navigation;
+  await act(async () => { navigation = w.changeLeaf("other"); });
+  await until(() => full.release, "history navigation did not start");
+  world.contextUnavailable = true;
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+  await act(async () => { assert.equal((await w.latest.handleSend("next prompt")).status, "accepted"); });
+  await until(() => !w.latest.thinkingLevelDisabled, "live confirmation did not finish");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+  await act(async () => { full.release({ context: historical }); await navigation; });
+  assert.deepEqual([w.latest.entryIds, w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [live.entryIds, "auto", "low"]);
 });
 
 test("cycling thinking reads the mode instead of inferring it from effective low", async () => {

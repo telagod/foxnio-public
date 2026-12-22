@@ -19,6 +19,8 @@ export function GET(): Response {
       heartbeatParam: true,
       /** App Device Bearer tokens (`Authorization: Bearer fox_app_...`) and pairing codes. */
       appDeviceAuth: true,
+      /** `GET /api/sessions/messages/search?q=&limit=&cursor=` searches this machine's transcripts. */
+      messageSearch: true,
     },
   }, { headers: { "Cache-Control": "no-store" } });
 }

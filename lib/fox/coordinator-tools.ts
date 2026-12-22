@@ -644,7 +644,7 @@ export async function executeFoxCoordinatorTool(
 
   if (toolName === "fox_dispatch") {
     ctx.guard.checkRate(ctx.sourceSessionId);
-    const depth = ctx.guard.checkChainDepth(ctx.sourceSessionId);
+    ctx.guard.checkChainDepth(ctx.sourceSessionId, ctx.maxChainDepth);
 
     const projectQuery = requiredString(record, "project");
     const task = requiredString(record, "task");
@@ -904,20 +904,18 @@ export async function executeFoxCoordinatorTool(
         handoffBlock,
       });
 
-      const isTargetRunning = deps.isSessionRunning(reusable.sessionId);
-      const delivery: "prompt" | "followUp" = isTargetRunning ? "followUp" : "prompt";
-      const origin = buildFoxOrigin(ctx, "send_to_session", delivery);
-      const bodyParts = [formatSessionOriginHeader(origin), ...(wakeupDelta ? [wakeupDelta] : []), task];
       const result = await deps.ops.deliver({
         sessionId: reusable.sessionId,
-        message: bodyParts.join("\n\n"),
         clientMessageId: randomUUID(),
-        origin,
-        delivery,
+        attribute(delivery) {
+          const origin = buildFoxOrigin(ctx, "send_to_session", delivery);
+          const parts = [formatSessionOriginHeader(origin), ...(wakeupDelta ? [wakeupDelta] : []), task];
+          return { message: parts.join("\n\n"), origin };
+        },
+        onAccepted: () => ctx.guard.recordDelivery(ctx.sourceSessionId, reusable.sessionId),
         wait,
         waitTimeoutMs,
       });
-      ctx.guard.setDepth(reusable.sessionId, depth);
       const updated = updateFoxProjectWorker(reusable.workerId, {
         taskSummary: task,
         status: "running",
@@ -1099,7 +1097,7 @@ export async function executeFoxCoordinatorTool(
       },
     );
 
-    ctx.guard.setDepth(created.sessionId, depth);
+    ctx.guard.recordDelivery(ctx.sourceSessionId, created.sessionId);
     const parentMission = state.missions.find((m) => m.sessionId === ctx.sourceSessionId);
     const binding = upsertFoxProjectWorker({
       parentSessionId: ctx.sourceSessionId,

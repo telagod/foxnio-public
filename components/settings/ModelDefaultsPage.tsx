@@ -31,11 +31,13 @@ export function ModelDefaultsPage({
   patchSettings,
   patchSection,
   onHideThinkingBlockChange,
+  onOpenRoles,
   embedded = false,
 }: {
   nativeSettings: NativeSettings | null;
   patchSettings: (patch: Partial<NativeSettings>) => void;
   patchSection: <K extends keyof NativeSettings>(key: K, patch: Partial<NonNullable<NativeSettings[K]>>) => void;
+  onOpenRoles: () => void;
   onHideThinkingBlockChange?: (hide: boolean) => void;
   embedded?: boolean;
 }) {
@@ -56,6 +58,16 @@ export function ModelDefaultsPage({
       )}
 
       <SettingsGroup title={t("settingsConfig.groupReasoningThinking")}>
+        <SettingsRow
+          searchId="default-model"
+          label={t("settingsConfig.defaultModel")}
+          description={t("settingsConfig.defaultModelDesc")}
+          scope="Native OMP"
+        >
+          <button type="button" className="settings-header-btn ui-focus-ring" aria-labelledby="open-omp-model-roles" onClick={onOpenRoles}>
+            <span id="open-omp-model-roles">{t("settingsConfig.openOmpSettings")}</span>
+          </button>
+        </SettingsRow>
         <SettingsRow
           searchId="reasoning"
           layout="stack"

@@ -815,7 +815,7 @@ function parseTodoPhases(value: unknown): TodoPhase[] | null {
 export function getTodoPhasesFromEntries(entries: SessionEntry[], leafId?: string | null): TodoPhase[] {
   if (leafId === null || entries.length === 0) return [];
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const resolvedLeafId = leafId ?? getLeafEntryId(entries, byId);
+  const resolvedLeafId = leafId ? leafId : getLeafEntryId(entries, byId);
   let entry = resolvedLeafId ? byId.get(resolvedLeafId) : undefined;
   const path: SessionEntry[] = [];
   const seen = new Set<string>();
@@ -932,7 +932,7 @@ function selectSessionContext(
   const byId = new Map<string, SessionEntry>();
   for (const e of entries) byId.set(e.id, e);
   if (leafId === null) return empty;
-  const resolvedLeafId = leafId && byId.has(leafId) ? leafId : getLeafEntryId(entries, byId);
+  const resolvedLeafId = (leafId !== undefined && byId.has(leafId) ? leafId : undefined) ?? getLeafEntryId(entries, byId);
   const leaf = resolvedLeafId ? byId.get(resolvedLeafId) : undefined;
   if (!leaf) return empty;
 

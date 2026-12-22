@@ -123,15 +123,32 @@ async function directValue(source: string, objectStart: number, wanted: string):
   return -1;
 }
 
-/** Distinguish a missing field from an explicit null (no active leaf). */
-async function directString(source: string, objectStart: number, key: string): Promise<string | null | undefined> {
+async function directString(source: string, objectStart: number, key: string): Promise<string | null> {
+  const start = await directValue(source, objectStart, key);
+  const end = start >= 0 ? await stringEnd(source, start) : -1;
+  if (end < 0) return null;
+  try {
+    return JSON.parse(source.slice(start, end)) as string;
+  } catch {
+    return null;
+  }
+}
+
+async function directNullableString(source: string, objectStart: number, key: string): Promise<string | null | undefined> {
   const start = await directValue(source, objectStart, key);
   if (start < 0) return undefined;
-  if (source.startsWith("null", start) && /[,}\s]/.test(source[start + 4])) return null;
+  if (source.startsWith("null", start)) {
+    const after = source[start + 4];
+    if (after === undefined || after === "," || after === "}" || after === " " || after === "\t" || after === "\r" || after === "\n") {
+      return null;
+    }
+    return undefined;
+  }
   const end = await stringEnd(source, start);
   if (end < 0) return undefined;
   try {
-    return JSON.parse(source.slice(start, end)) as string;
+    const parsed: unknown = JSON.parse(source.slice(start, end));
+    return typeof parsed === "string" ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -151,9 +168,14 @@ async function parseSearchRecord(line: string, legacy: boolean): Promise<Record<
   }
   if (legacy) return { type, ...(role ? { message: { role } } : {}) };
   const id = await directString(line, objectStart, "id");
-  const parentId = await directString(line, objectStart, "parentId");
-  if (!id || parentId === undefined) return JSON.parse(line) as Record<string, unknown>;
-  const activeLeafId = await directString(line, objectStart, "activeLeafId");
+  const parentStart = await directValue(line, objectStart, "parentId");
+  const parentId = parentStart >= 0 && line.startsWith("null", parentStart)
+    ? null
+    : await directString(line, objectStart, "parentId");
+  if (!id || parentStart < 0 || (parentId === null && !line.startsWith("null", parentStart))) {
+    return JSON.parse(line) as Record<string, unknown>;
+  }
+  const activeLeafId = await directNullableString(line, objectStart, "activeLeafId");
   return {
     type,
     id,
