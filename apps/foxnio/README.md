@@ -31,16 +31,18 @@ Local `omp-core-mobile` / `foxnio-server + omp-core` OR Remote Foxnio Server
 ### Security Model
 - **Zero tokens in WebView / localStorage**: Paired device tokens (`fox_app_...`) are persisted solely in Rust (`profiles.json` at `0600` on Unix).
 - The gateway binds only to `127.0.0.1`. It remembers its first OS-assigned port in the app data directory so WebView preferences, drafts and the outbox survive restarts. If the port is busy, the additional instance uses a temporary origin. Each launch exchanges a new single-use token at `/_foxnio/bootstrap` for an `HttpOnly; SameSite=Strict` cookie. The gateway rejects cross-origin requests (`403`).
-- **Revocable device access**: Any paired desktop or mobile client can be revoked instantly from **Settings → System → Paired Apps & Mobile Access**.
+- **Revocable device access**: Revoke a paired client on the server under **Settings → System & Hosts → Remote Client Pairing**.
 
 ---
 
 ## Pairing a Device with a Foxnio Server
 
-1. Open any Foxnio instance in a browser or desktop app.
-2. Go to **Settings → System → Paired Apps & Mobile Access** and click **Pair Mobile / Desktop App**.
-3. Copy the one-time **Pairing code** (`fox_pair_...`) or **Deep link** (`foxnio://pair?url=...&code=...`).
-4. Open Foxnio on Android, iOS, Windows, macOS, or Linux, paste the link/code into **Pairing Code / Link**, and tap **Pair & Connect**.
+1. On the server you want to connect to, open **Settings → System & Hosts → Remote Client Pairing** in a browser or desktop app.
+2. Select **Generate Pairing Code**, then **Copy link**.
+3. In the Foxnio app on your device, open **Settings → System & Hosts → Connect Remote Server** and select **Add Remote**.
+4. Under **Pairing Code / Link**, paste the one-time link or enter the server URL and pairing code separately. Select **Pair & Connect**.
+
+You can also use **URL & Password** with the server's address and access password. To return to the on-device engine, open **Settings → System & Hosts → Switch / Return Local** and select **Use Local**.
 
 ---
 
