@@ -3,13 +3,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use uuid::Uuid;
 
 pub const MASKED_API_KEY: &str = "••••••••";
 pub const MAX_SYNC_MESSAGES: usize = 200;
+const FOX_MEMORY_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -119,9 +120,13 @@ pub struct ManagedProject {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRef {
+    #[serde(skip)]
+    pub role_effort: Option<String>,
     pub provider: String,
     pub model_id: String,
 }
+
+type ModelCatalog = (Vec<Value>, Option<ModelRef>, Vec<Value>);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +147,7 @@ pub struct SessionInfo {
     pub model: Option<ModelRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    pub configured_thinking_level: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +156,7 @@ pub struct SessionContext {
     pub messages: Vec<Value>,
     pub entry_ids: Vec<String>,
     pub thinking_level: String,
+    pub configured_thinking_level: String,
     pub model: Option<ModelRef>,
     pub compaction_count: usize,
     pub todo_phases: Vec<Value>,
@@ -169,13 +176,14 @@ pub struct SessionHistoryCursor {
 pub struct SessionTreeNode {
     pub entry: Value,
     pub children: Vec<SessionTreeNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compressed_entry_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedSession {
     pub info: SessionInfo,
-    pub tree: Vec<SessionTreeNode>,
     pub leaf_id: Option<String>,
     pub context: SessionContext,
     pub raw_entries: Vec<Value>,
@@ -189,34 +197,59 @@ pub struct BuiltinProviderPreset {
     pub base_url: &'static str,
     pub api: &'static str,
     pub env_vars: &'static [&'static str],
-    pub models: &'static [(&'static str, &'static str, bool, u64, u64)],
+    pub models: Vec<ModelEntry>,
+}
+
+fn model(id: &str, name: &str, input: &[&str], efforts: &[&str], context: u64, max: u64) -> ModelEntry {
+    ModelEntry {
+        id: id.into(),
+        name: Some(name.into()),
+        api: None,
+        base_url: None,
+        reasoning: Some(!efforts.is_empty()),
+        thinking: (!efforts.is_empty()).then(|| ThinkingConfig {
+            mode: None,
+            efforts: Some(efforts.iter().map(|s| s.to_string()).collect()),
+            default_level: None,
+            effort_map: None,
+        }),
+        input: Some(input.iter().map(|s| s.to_string()).collect()),
+        context_window: Some(context),
+        max_tokens: Some(max),
+        headers: None,
+        cost: None,
+    }
 }
 
 pub fn builtin_provider_presets() -> &'static [BuiltinProviderPreset] {
-    &[
+    // A small offline selection from the pinned OMP catalog. Existing user
+    // definitions keep their own protocol, limits and model ids.
+    const VISION: &[&str] = &["text", "image"];
+    const EFFORTS: &[&str] = &["minimal", "low", "medium", "high"];
+    static PROVIDERS: LazyLock<Vec<BuiltinProviderPreset>> = LazyLock::new(|| vec![
         BuiltinProviderPreset {
             id: "anthropic",
             display_name: "Anthropic",
             base_url: "https://api.anthropic.com",
             api: "anthropic-messages",
             env_vars: &["ANTHROPIC_API_KEY"],
-            models: &[
-                ("claude-sonnet-4-5", "Claude Sonnet 4.5", true, 200_000, 16_384),
-                ("claude-opus-4-6", "Claude Opus 4.6", true, 200_000, 16_384),
-                ("claude-haiku-4-5", "Claude Haiku 4.5", true, 200_000, 8_192),
+            models: vec![
+                model("claude-sonnet-4-5", "Claude Sonnet 4.5", VISION, &["low", "medium", "high"], 200_000, 64_000),
+                model("claude-opus-4-6", "Claude Opus 4.6", VISION, &["low", "medium", "high"], 1_000_000, 128_000),
+                model("claude-haiku-4-5", "Claude Haiku 4.5", VISION, &["low", "medium", "high"], 200_000, 64_000),
             ],
         },
         BuiltinProviderPreset {
             id: "openai",
             display_name: "OpenAI",
             base_url: "https://api.openai.com/v1",
-            api: "openai-completions",
+            api: "openai-responses",
             env_vars: &["OPENAI_API_KEY"],
-            models: &[
-                ("gpt-5", "GPT-5", true, 200_000, 16_384),
-                ("gpt-4.1", "GPT-4.1", false, 128_000, 16_384),
-                ("gpt-4.1-mini", "GPT-4.1 mini", false, 128_000, 16_384),
-                ("o4-mini", "o4-mini", true, 200_000, 16_384),
+            models: vec![
+                model("gpt-5", "GPT-5", VISION, EFFORTS, 400_000, 128_000),
+                model("gpt-4.1", "GPT-4.1", VISION, &[], 1_047_576, 32_768),
+                model("gpt-4.1-mini", "GPT-4.1 mini", VISION, &[], 1_047_576, 32_768),
+                model("o4-mini", "o4-mini", VISION, &["low", "medium", "high"], 200_000, 100_000),
             ],
         },
         BuiltinProviderPreset {
@@ -225,9 +258,9 @@ pub fn builtin_provider_presets() -> &'static [BuiltinProviderPreset] {
             base_url: "https://generativelanguage.googleapis.com",
             api: "google-generative-ai",
             env_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-            models: &[
-                ("gemini-2.5-pro", "Gemini 2.5 Pro", true, 1_000_000, 16_384),
-                ("gemini-2.5-flash", "Gemini 2.5 Flash", true, 1_000_000, 16_384),
+            models: vec![
+                model("gemini-2.5-pro", "Gemini 2.5 Pro", VISION, EFFORTS, 1_048_576, 65_536),
+                model("gemini-2.5-flash", "Gemini 2.5 Flash", VISION, EFFORTS, 1_048_576, 65_536),
             ],
         },
         BuiltinProviderPreset {
@@ -236,9 +269,9 @@ pub fn builtin_provider_presets() -> &'static [BuiltinProviderPreset] {
             base_url: "https://api.deepseek.com/v1",
             api: "openai-completions",
             env_vars: &["DEEPSEEK_API_KEY"],
-            models: &[
-                ("deepseek-chat", "DeepSeek Chat", false, 128_000, 8_192),
-                ("deepseek-reasoner", "DeepSeek Reasoner", true, 128_000, 8_192),
+            models: vec![
+                model("deepseek-v4-flash", "DeepSeek V4 Flash", VISION, &["low", "high", "max"], 1_048_576, 393_216),
+                model("deepseek-v4-pro", "DeepSeek V4 Pro", &["text"], &["low", "high", "max"], 1_048_576, 393_216),
             ],
         },
         BuiltinProviderPreset {
@@ -247,13 +280,14 @@ pub fn builtin_provider_presets() -> &'static [BuiltinProviderPreset] {
             base_url: "https://openrouter.ai/api/v1",
             api: "openai-completions",
             env_vars: &["OPENROUTER_API_KEY"],
-            models: &[
-                ("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (OpenRouter)", true, 200_000, 16_384),
-                ("openai/gpt-5", "GPT-5 (OpenRouter)", true, 200_000, 16_384),
-                ("google/gemini-2.5-pro", "Gemini 2.5 Pro (OpenRouter)", true, 1_000_000, 16_384),
+            models: vec![
+                model("anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (OpenRouter)", VISION, &["low", "medium", "high"], 1_000_000, 64_000),
+                model("openai/gpt-5", "GPT-5 (OpenRouter)", VISION, &["low", "medium", "high"], 400_000, 128_000),
+                model("google/gemini-3.5-flash", "Gemini 3.5 Flash (OpenRouter)", VISION, &["low", "medium", "high"], 1_048_576, 65_536),
             ],
         },
-    ]
+    ]);
+    &PROVIDERS
 }
 
 fn find_preset(id: &str) -> Option<&'static BuiltinProviderPreset> {
@@ -267,38 +301,7 @@ fn preset_provider_entry(preset: &BuiltinProviderPreset, api_key: Option<String>
         api_key,
         auth: Some("apiKey".to_string()),
         headers: None,
-        models: Some(
-            preset
-                .models
-                .iter()
-                .map(|(id, name, reasoning, ctx, max_tok)| ModelEntry {
-                    id: (*id).to_string(),
-                    name: Some((*name).to_string()),
-                    api: Some(preset.api.to_string()),
-                    base_url: None,
-                    reasoning: Some(*reasoning),
-                    thinking: if *reasoning {
-                        Some(ThinkingConfig {
-                            mode: None,
-                            efforts: Some(vec![
-                                "low".to_string(),
-                                "medium".to_string(),
-                                "high".to_string(),
-                            ]),
-                            default_level: Some("medium".to_string()),
-                            effort_map: None,
-                        })
-                    } else {
-                        None
-                    },
-                    input: Some(vec!["text".to_string()]),
-                    context_window: Some(*ctx),
-                    max_tokens: Some(*max_tok),
-                    headers: None,
-                    cost: None,
-                })
-                .collect(),
-        ),
+        models: Some(preset.models.clone()),
     }
 }
 
@@ -484,11 +487,6 @@ pub fn validate_models_config(config: &ModelsFileConfig) -> Result<(), String> {
         }
         let models = provider.models.as_deref().unwrap_or(&[]);
         if !models.is_empty() {
-            if provider.base_url.as_deref().is_none_or(|u| u.trim().is_empty()) {
-                return Err(format!(
-                    "Provider {provider_id}: \"baseUrl\" is required when defining models."
-                ));
-            }
             let auth_none = provider.auth.as_deref() == Some("none");
             if !auth_none && provider.api_key.as_deref().is_none_or(|k| k.trim().is_empty()) {
                 return Err(format!(
@@ -500,14 +498,17 @@ pub fn validate_models_config(config: &ModelsFileConfig) -> Result<(), String> {
             if model.id.trim().is_empty() {
                 return Err(format!("Provider {provider_id}: model missing \"id\""));
             }
-            if provider.api.as_deref().is_none_or(|a| a.is_empty())
-                && model.api.as_deref().is_none_or(|a| a.is_empty())
-            {
+            let base_url = model.base_url.as_ref().or(provider.base_url.as_ref());
+            if !base_url.is_some_and(|s| url::Url::parse(s)
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())) {
                 return Err(format!(
-                    "Provider {provider_id}, model {}: no \"api\" specified.",
+                    "Provider {provider_id}, model {}: baseUrl must be an HTTP(S) URL.",
                     model.id
                 ));
             }
+            let api = model.api.as_deref().or(provider.api.as_deref()).unwrap_or_default();
+            super::llm::Format::from_api(api)
+                .map_err(|error| format!("Provider {provider_id}, model {}: {error}", model.id))?;
             if let Some(cw) = model.context_window {
                 if cw == 0 {
                     return Err(format!(
@@ -569,39 +570,70 @@ pub fn select_history_range(
     (mode, base_entry_id, start, end, next_cursor, has_more)
 }
 
+struct SessionSummary {
+    modified: std::time::SystemTime,
+    size: u64,
+    info: SessionInfo,
+}
+
 pub struct EmbeddedStorage {
     pub data_dir: PathBuf,
     pub agent_dir: PathBuf,
     pub sessions_dir: PathBuf,
+    archive_dir: PathBuf,
     pub web_dir: PathBuf,
     pub workspaces_dir: PathBuf,
     pub default_cwd: PathBuf,
+    pub fox_cwd: PathBuf,
+    pub outbox_scope: String,
     io_lock: Mutex<()>,
+    summaries: Mutex<HashMap<PathBuf, SessionSummary>>,
 }
 
 impl EmbeddedStorage {
     pub fn new(data_dir: PathBuf) -> Result<Self, String> {
         let agent_dir = data_dir.join("omp").join("agent");
         let sessions_dir = agent_dir.join("sessions");
+        let archive_dir = agent_dir.join("archive");
         let web_dir = agent_dir.join("omp-web");
         let workspaces_dir = data_dir.join("workspaces");
         let default_cwd = workspaces_dir.join("default");
+        let fox_cwd = workspaces_dir.join(".fox");
 
-        for dir in [&agent_dir, &sessions_dir, &web_dir, &workspaces_dir, &default_cwd] {
+        for dir in [&agent_dir, &sessions_dir, &archive_dir, &web_dir, &workspaces_dir, &default_cwd, &fox_cwd] {
             fs::create_dir_all(dir).map_err(|e| format!("create dir {}: {e}", dir.display()))?;
         }
 
         let canonical_workspaces = fs::canonicalize(&workspaces_dir).unwrap_or(workspaces_dir);
-        let canonical_default = fs::canonicalize(&default_cwd).unwrap_or(default_cwd);
+        let canonical_default = fs::canonicalize(&default_cwd).map_err(|e| e.to_string())?;
+        let canonical_fox = canonical_workspaces.join(".fox");
+        if fs::canonicalize(&fox_cwd).map_err(|e| e.to_string())? != canonical_fox {
+            return Err("The FOX workspace must be a local directory".into());
+        }
 
+        // A browser-held message must stay bound to this installation across restarts.
+        let scope_path = web_dir.join("outbox-scope");
+        let outbox_scope = match fs::read_to_string(&scope_path) {
+            Ok(scope) => Uuid::parse_str(&scope).map_err(|e| format!("read outbox scope: {e}"))?.to_string(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let scope = Uuid::new_v4().to_string();
+                fs::write(&scope_path, &scope).map_err(|e| format!("write outbox scope: {e}"))?;
+                scope
+            }
+            Err(e) => return Err(format!("read outbox scope: {e}")),
+        };
         let storage = Self {
             data_dir,
             agent_dir,
             sessions_dir,
+            archive_dir,
             web_dir,
             workspaces_dir: canonical_workspaces,
             default_cwd: canonical_default,
+            fox_cwd: canonical_fox,
+            outbox_scope,
             io_lock: Mutex::new(()),
+            summaries: Mutex::new(HashMap::new()),
         };
         storage.ensure_default_project_registered()?;
         Ok(storage)
@@ -627,18 +659,22 @@ impl EmbeddedStorage {
         self.web_dir.join("fox-v2-state.json")
     }
 
-    fn write_private_file(&self, path: &Path, content: &[u8], secret: bool) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create parent: {e}"))?;
-        }
+    fn write_private_file(&self, path: &Path, content: &[u8]) -> Result<(), String> {
         let tmp = path.with_extension(format!("tmp.{}", Uuid::new_v4()));
-        fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
-        if secret {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))?;
+        let mut file = options.open(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        let written = file.write_all(content);
+        drop(file);
+        if let Err(error) = written.and_then(|_| fs::rename(&tmp, path)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("save {}: {error}", path.display()));
+        }
         Ok(())
     }
 
@@ -671,7 +707,7 @@ impl EmbeddedStorage {
 
     fn save_registered_projects(&self, projects: &[ManagedProject]) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(projects).map_err(|e| format!("serialize projects: {e}"))?;
-        self.write_private_file(&self.projects_path(), &bytes, false)
+        self.write_private_file(&self.projects_path(), &bytes)
     }
 
     pub fn allowed_roots(&self) -> Vec<PathBuf> {
@@ -747,8 +783,9 @@ impl EmbeddedStorage {
             combined
         };
 
-        let roots = self.allowed_roots();
-        if roots.iter().any(|root| resolved.starts_with(root)) {
+        // A normal on-device file access should not scan every saved transcript.
+        if resolved.starts_with(&self.workspaces_dir)
+            || self.allowed_roots().iter().any(|root| resolved.starts_with(root)) {
             Ok(resolved)
         } else {
             Err(format!(
@@ -781,8 +818,8 @@ impl EmbeddedStorage {
         } else {
             return Err(format!("Path does not exist: {}", candidate.display()));
         };
-        let roots = self.allowed_roots();
-        if resolved.starts_with(&canonical_cwd) || roots.iter().any(|r| resolved.starts_with(r)) {
+        if resolved.starts_with(&canonical_cwd) || resolved.starts_with(&self.workspaces_dir)
+            || self.allowed_roots().iter().any(|r| resolved.starts_with(r)) {
             Ok(resolved)
         } else {
             Err("Access denied: path escapes workspace".to_string())
@@ -795,7 +832,7 @@ impl EmbeddedStorage {
             by_path.insert(p.path.clone(), p);
         }
         for s in self.list_sessions() {
-            if !s.cwd.is_empty() && !by_path.contains_key(&s.cwd) {
+            if !s.cwd.is_empty() && Path::new(&s.cwd) != self.fox_cwd && !by_path.contains_key(&s.cwd) {
                 by_path.insert(
                     s.cwd.clone(),
                     ManagedProject {
@@ -901,11 +938,20 @@ impl EmbeddedStorage {
         }
     }
 
-    pub fn read_models_config(&self) -> ModelsFileConfig {
-        let Ok(raw) = fs::read_to_string(self.models_config_path()) else {
-            return ModelsFileConfig::default();
+    fn read_config<T: serde::de::DeserializeOwned + Default>(&self, path: PathBuf) -> Result<T, String> {
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
         };
-        serde_json::from_str::<ModelsFileConfig>(&raw).unwrap_or_default()
+        // Do not include the offending value in an error: it may be a credential.
+        serde_json::from_slice(&raw).map_err(|e| format!(
+            "Invalid {} at line {}, column {}", path.display(), e.line(), e.column()
+        ))
+    }
+
+    pub fn read_models_config(&self) -> Result<ModelsFileConfig, String> {
+        self.read_config(self.models_config_path())
     }
 
     pub fn write_models_config(&self, config: &ModelsFileConfig) -> Result<(), String> {
@@ -913,7 +959,7 @@ impl EmbeddedStorage {
         let bytes = serde_json::to_vec_pretty(config)
             .map_err(|e| format!("serialize models config: {e}"))?;
         let _guard = self.io_lock.lock().unwrap();
-        self.write_private_file(&self.models_config_path(), &bytes, true)
+        self.write_private_file(&self.models_config_path(), &bytes)
     }
 
     pub fn set_provider_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String> {
@@ -924,7 +970,7 @@ impl EmbeddedStorage {
         if trimmed.contains(MASKED_API_KEY) {
             return Err("API key contains masked placeholder".to_string());
         }
-        let mut cfg = self.read_models_config();
+        let mut cfg = self.read_models_config()?;
         if let Some(existing) = cfg.providers.get_mut(provider_id) {
             existing.api_key = Some(trimmed.to_string());
             existing.auth = Some("apiKey".to_string());
@@ -950,7 +996,7 @@ impl EmbeddedStorage {
     }
 
     pub fn remove_provider_api_key(&self, provider_id: &str) -> Result<(), String> {
-        let mut cfg = self.read_models_config();
+        let mut cfg = self.read_models_config()?;
         if let Some(entry) = cfg.providers.get_mut(provider_id) {
             entry.api_key = None;
             if find_preset(provider_id).is_some() {
@@ -960,9 +1006,12 @@ impl EmbeddedStorage {
         self.write_models_config(&cfg)
     }
 
-    pub fn resolve_models_and_providers(&self) -> (Vec<Value>, Option<ModelRef>, Vec<Value>) {
-        let cfg = self.read_models_config();
-        let settings = self.read_omp_settings();
+    pub fn resolve_models_and_providers(&self) -> Result<ModelCatalog, String> {
+        self.models_for_settings(&self.read_omp_settings()?)
+    }
+
+    pub(super) fn models_for_settings(&self, settings: &Value) -> Result<ModelCatalog, String> {
+        let cfg = self.read_models_config()?;
         let disabled: HashSet<String> = settings
             .get("disabledProviders")
             .and_then(|v| v.as_array())
@@ -975,32 +1024,34 @@ impl EmbeddedStorage {
 
         let mut models: Vec<Value> = Vec::new();
         let mut connected_providers: Vec<Value> = Vec::new();
-        let mut seen_provider_ids: HashSet<String> = HashSet::new();
-
-        for (provider_id, provider) in &cfg.providers {
-            seen_provider_ids.insert(provider_id.clone());
+        let from_env = builtin_provider_presets().iter()
+            .filter(|p| !cfg.providers.contains_key(p.id))
+            .filter_map(|p| env_key_for_provider(p.id).map(|key|
+                (p.id.to_string(), preset_provider_entry(p, Some(key)))))
+            .collect::<Vec<_>>();
+        // Keep user-configured providers ahead of environment defaults.
+        for (provider_id, provider) in cfg.providers.into_iter().chain(from_env) {
+            let provider_id = provider_id.as_str();
             let has_key = provider.api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
                 || provider.auth.as_deref() == Some("none")
                 || env_key_for_provider(provider_id).is_some();
-            if has_key {
-                let display_name = find_preset(provider_id)
-                    .map(|p| p.display_name)
-                    .unwrap_or(provider_id.as_str());
-                connected_providers.push(json!({
-                    "id": provider_id,
-                    "name": display_name,
-                    "disabled": disabled.contains(provider_id),
-                }));
+            if !has_key {
+                continue;
             }
+            let display_name = find_preset(provider_id)
+                .map(|p| p.display_name)
+                .unwrap_or(provider_id);
+            connected_providers.push(json!({
+                "id": provider_id,
+                "name": display_name,
+                "disabled": disabled.contains(provider_id),
+            }));
             if disabled.contains(provider_id) {
                 continue;
             }
-            let list: Vec<ModelEntry> = match &provider.models {
-                Some(m) if !m.is_empty() => m.clone(),
-                _ => find_preset(provider_id)
-                    .map(|p| preset_provider_entry(p, None).models.unwrap_or_default())
-                    .unwrap_or_default(),
-            };
+            let list = provider.models.as_deref().filter(|models| !models.is_empty())
+                .or_else(|| find_preset(provider_id).map(|p| p.models.as_slice()))
+                .unwrap_or_default();
             for m in list {
                 let reasoning = m.reasoning.unwrap_or(false);
                 let mut thinking_levels = vec!["off".to_string()];
@@ -1013,8 +1064,11 @@ impl EmbeddedStorage {
                 }
                 models.push(json!({
                     "id": m.id,
-                    "name": m.name.unwrap_or_else(|| m.id.clone()),
+                    "name": m.name.as_deref().unwrap_or(&m.id),
                     "provider": provider_id,
+                    "api": m.api.as_ref().or(provider.api.as_ref()),
+                    "input": m.input,
+                    "supportsVision": m.input.as_ref().is_some_and(|input| input.iter().any(|k| k == "image")),
                     "thinkingLevels": thinking_levels,
                     "supportsFastMode": false,
                     "supportsSlowMode": false,
@@ -1024,48 +1078,22 @@ impl EmbeddedStorage {
             }
         }
 
-        // Env var fallback for built-in providers not explicitly saved in models-config.json
-        for preset in builtin_provider_presets() {
-            if seen_provider_ids.contains(preset.id) {
-                continue;
-            }
-            if env_key_for_provider(preset.id).is_some() {
-                connected_providers.push(json!({
-                    "id": preset.id,
-                    "name": preset.display_name,
-                    "disabled": disabled.contains(preset.id),
-                }));
-                if !disabled.contains(preset.id) {
-                    let entry = preset_provider_entry(preset, None);
-                    for m in entry.models.unwrap_or_default() {
-                        let reasoning = m.reasoning.unwrap_or(false);
-                        let mut thinking_levels = vec!["off".to_string()];
-                        if reasoning {
-                            thinking_levels.extend(["low".to_string(), "medium".to_string(), "high".to_string()]);
-                        }
-                        models.push(json!({
-                            "id": m.id,
-                            "name": m.name.unwrap_or_else(|| m.id.clone()),
-                            "provider": preset.id,
-                            "thinkingLevels": thinking_levels,
-                            "supportsFastMode": false,
-                            "supportsSlowMode": false,
-                            "contextWindow": m.context_window,
-                            "maxTokens": m.max_tokens,
-                        }));
-                    }
-                }
-            }
-        }
+        let default_model = settings
+            .get("modelRoles")
+            .and_then(|v| v.get("default"))
+            .and_then(|v| v.as_str())
+            .and_then(|raw| resolve_default_model_from_role(&models, raw))
+            .or_else(|| {
+                models.first().and_then(|m| {
+                    Some(ModelRef {
+                        role_effort: None,
+                        provider: m.get("provider")?.as_str()?.to_string(),
+                        model_id: m.get("id")?.as_str()?.to_string(),
+                    })
+                })
+            });
 
-        let default_model = models.first().and_then(|m| {
-            Some(ModelRef {
-                provider: m.get("provider")?.as_str()?.to_string(),
-                model_id: m.get("id")?.as_str()?.to_string(),
-            })
-        });
-
-        (models, default_model, connected_providers)
+        Ok((models, default_model, connected_providers))
     }
 
     pub fn resolve_model_target(
@@ -1073,12 +1101,12 @@ impl EmbeddedStorage {
         requested_provider: Option<&str>,
         requested_model_id: Option<&str>,
     ) -> Result<ResolvedModelTarget, String> {
-        let cfg = self.read_models_config();
+        let cfg = self.read_models_config()?;
         let mut target_provider = requested_provider.map(str::to_string);
         let mut target_model_id = requested_model_id.map(str::to_string);
 
         if target_provider.is_none() || target_model_id.is_none() {
-            let (models, default_model, _) = self.resolve_models_and_providers();
+            let (models, default_model, _) = self.resolve_models_and_providers()?;
             if let Some(req_p) = target_provider.as_deref() {
                 if let Some(m) = models
                     .iter()
@@ -1156,7 +1184,7 @@ impl EmbeddedStorage {
 
         if let Some(preset) = find_preset(&provider_id) {
             if let Some(api_key) = env_key_for_provider(&provider_id) {
-                let model_info = preset.models.iter().find(|(id, ..)| *id == model_id);
+                let model_info = preset.models.iter().find(|m| m.id == model_id);
                 return Ok(ResolvedModelTarget {
                     provider: provider_id,
                     model_id,
@@ -1165,8 +1193,8 @@ impl EmbeddedStorage {
                     api_key: Some(api_key),
                     auth_none: false,
                     headers: BTreeMap::new(),
-                    max_tokens: model_info.map_or(8192, |m| m.4),
-                    reasoning: model_info.is_some_and(|m| m.2),
+                    max_tokens: model_info.and_then(|m| m.max_tokens).unwrap_or(8192),
+                    reasoning: model_info.and_then(|m| m.reasoning).unwrap_or(false),
                 });
             }
         }
@@ -1176,63 +1204,100 @@ impl EmbeddedStorage {
         ))
     }
 
-    pub fn read_omp_settings(&self) -> Value {
-        let Ok(raw) = fs::read_to_string(self.omp_settings_path()) else {
-            return json!({});
-        };
-        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}))
+    pub fn read_omp_settings(&self) -> Result<Value, String> {
+        self.read_config(self.omp_settings_path()).map(Value::Object)
     }
 
-    pub fn write_omp_settings(&self, settings: &Value) -> Result<Value, String> {
-        let bytes = serde_json::to_vec_pretty(settings).map_err(|e| format!("serialize settings: {e}"))?;
+    pub fn write_omp_settings(&self, patch: &Value) -> Result<Value, String> {
+        let patch = patch.as_object().ok_or("settings must be an object")?;
         let _guard = self.io_lock.lock().unwrap();
-        self.write_private_file(&self.omp_settings_path(), &bytes, false)?;
-        Ok(settings.clone())
+        let mut settings = self.read_omp_settings()?;
+        for (key, value) in patch {
+            settings[key] = value.clone();
+        }
+        let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| format!("serialize settings: {e}"))?;
+        self.write_private_file(&self.omp_settings_path(), &bytes)?;
+        Ok(settings)
     }
 
-    pub fn read_web_settings(&self) -> Value {
-        let defaults = json!({
+    pub fn read_web_settings(&self) -> Result<Value, String> {
+        let mut defaults = json!({
             "autoResumeSessions": false,
-            "agentToolsEnabled": true,
+            "agentToolsEnabled": false,
             "githubWritesUnasked": false,
             "browserTransport": "sse",
             "uploadRetentionDays": null,
+            "composerVisibleModels": null,
             "agentEnv": {},
         });
-        let Ok(raw) = fs::read_to_string(self.web_settings_path()) else {
-            return defaults;
-        };
-        let mut parsed = serde_json::from_str::<Value>(&raw).unwrap_or(defaults);
-        if let Some(obj) = parsed.as_object_mut() {
-            obj.insert("browserTransport".to_string(), json!("sse"));
-        }
-        parsed
+        let settings: serde_json::Map<String, Value> = self.read_config(self.web_settings_path())?;
+        defaults.as_object_mut().unwrap().extend(settings);
+        defaults["browserTransport"] = json!("sse");
+        Ok(defaults)
     }
 
     pub fn write_web_settings(&self, patch: &Value) -> Result<Value, String> {
-        let mut current = self.read_web_settings();
-        if let (Some(curr_obj), Some(patch_obj)) = (current.as_object_mut(), patch.as_object()) {
-            for (k, v) in patch_obj {
-                if k == "browserTransport" {
-                    curr_obj.insert(k.clone(), json!("sse"));
-                } else {
-                    curr_obj.insert(k.clone(), v.clone());
+        let patch = patch.as_object().ok_or("settings must be an object")?;
+        let _guard = self.io_lock.lock().unwrap();
+        let mut current = self.read_web_settings()?;
+        for (key, value) in patch {
+            if key == "composerVisibleModels" && !value.is_null() {
+                let error = "composerVisibleModels must be an array of model keys or null";
+                let mut unique = HashSet::new();
+                let mut keys = Vec::new();
+                for item in value.as_array().ok_or(error)? {
+                    let name = item.as_str().filter(|s| !s.trim().is_empty()).ok_or(error)?;
+                    if unique.insert(name) {
+                        keys.push(name);
+                    }
                 }
+                current[key] = json!(keys);
+            } else if key != "browserTransport" {
+                current[key] = value.clone();
             }
         }
         let bytes = serde_json::to_vec_pretty(&current).map_err(|e| format!("serialize web settings: {e}"))?;
-        let _guard = self.io_lock.lock().unwrap();
-        self.write_private_file(&self.web_settings_path(), &bytes, false)?;
+        self.write_private_file(&self.web_settings_path(), &bytes)?;
         Ok(current)
     }
 
-    pub fn read_fox_state(&self) -> Value {
-        let Ok(raw) = fs::read_to_string(self.fox_state_path()) else {
-            return json!({
+    pub fn fox_memory(&self, content: Option<&str>) -> Result<Value, String> {
+        let _guard = self.io_lock.lock().unwrap();
+        let path = self.fox_cwd.join("MEMORY.md");
+        if self.authorize_workspace_path(&path)? != path || path.is_symlink() {
+            return Err("FOX memory must be a regular file in the FOX workspace".into());
+        }
+        if let Some(text) = content {
+            if text.len() > FOX_MEMORY_LIMIT {
+                return Err("FOX memory exceeds 64 KiB".into());
+            }
+            self.write_private_file(&path, text.as_bytes())?;
+        }
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(json!({ "path": path, "content": "", "updatedAt": null }));
+            }
+            Err(e) => return Err(format!("read FOX memory: {e}")),
+        };
+        let modified = file.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        file.take(FOX_MEMORY_LIMIT as u64 + 1).read_to_string(&mut text)
+            .map_err(|e| format!("read FOX memory: {e}"))?;
+        if text.len() > FOX_MEMORY_LIMIT {
+            return Err("FOX memory exceeds 64 KiB".into());
+        }
+        Ok(json!({ "path": path, "content": text, "updatedAt": chrono::DateTime::<Utc>::from(modified).timestamp_millis() }))
+    }
+
+    pub fn read_fox_state(&self) -> Result<Value, String> {
+        let mut state = match fs::read(self.fox_state_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("parse FOX state: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({
                 "primary": {
                     "sessionId": null,
                     "hostId": "local",
-                    "cwd": self.default_cwd.to_string_lossy(),
+                    "cwd": self.fox_cwd,
                     "epoch": 1,
                     "updatedAt": 0
                 },
@@ -1240,15 +1305,21 @@ impl EmbeddedStorage {
                 "rules": [],
                 "pendingApprovals": [],
                 "recentApprovals": [],
-                "agentToolsEnabled": true,
+                "agentToolsEnabled": false,
                 "nonSandboxNotice": true
-            });
+            }),
+            Err(e) => return Err(format!("read FOX state: {e}")),
         };
-        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}))
+        if !state["primary"].is_object() {
+            return Err("Invalid FOX primary session".into());
+        }
+        state["workspaceDir"] = json!(self.fox_cwd);
+        Ok(state)
     }
 
     pub fn patch_fox_primary(&self, patch: &Value) -> Result<Value, String> {
-        let mut state = self.read_fox_state();
+        let _guard = self.io_lock.lock().unwrap();
+        let mut state = self.read_fox_state()?;
         if let Some(primary) = state.get_mut("primary").and_then(|v| v.as_object_mut()) {
             if let Some(sid) = patch.get("sessionId") {
                 primary.insert("sessionId".to_string(), sid.clone());
@@ -1263,41 +1334,36 @@ impl EmbeddedStorage {
             primary.insert("updatedAt".to_string(), json!(now_epoch_ms()));
         }
         let bytes = serde_json::to_vec_pretty(&state).map_err(|e| format!("serialize fox state: {e}"))?;
-        let _guard = self.io_lock.lock().unwrap();
-        self.write_private_file(&self.fox_state_path(), &bytes, false)?;
+        self.write_private_file(&self.fox_state_path(), &bytes)?;
         Ok(state.get("primary").cloned().unwrap_or(json!(null)))
+    }
+
+    fn session_dirs(&self) -> impl Iterator<Item = PathBuf> {
+        fs::read_dir(&self.sessions_dir).into_iter().flatten().flatten()
+            .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|d| d.path())
+    }
+
+    fn session_files(&self) -> impl Iterator<Item = PathBuf> {
+        self.session_dirs()
+            .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+            .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+            .map(|file| file.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "jsonl"))
     }
 
     fn find_session_file(&self, session_id: &str) -> Option<PathBuf> {
         if !is_valid_session_id(session_id) {
             return None;
         }
-        let Ok(entries) = fs::read_dir(&self.sessions_dir) else {
-            return None;
-        };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let exact = dir.join(format!("{session_id}.jsonl"));
-            if exact.is_file() {
-                return Some(exact);
-            }
-            if let Ok(files) = fs::read_dir(&dir) {
-                for f in files.flatten() {
-                    let p = f.path();
-                    if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                        if let Some(header) = read_jsonl_header(&p) {
-                            if header.get("id").and_then(|v| v.as_str()) == Some(session_id) {
-                                return Some(p);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        None
+        // Native files are named by ID. Check every workspace before opening
+        // headers to find an imported OMP session with a timestamped filename.
+        let name = format!("{session_id}.jsonl");
+        self.session_dirs().map(|d| d.join(&name))
+            .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+            .or_else(|| self.session_files().find(|p| {
+                read_jsonl_header(p).is_some_and(|header| header["id"] == session_id)
+            }))
     }
 
     pub fn create_session(
@@ -1307,6 +1373,7 @@ impl EmbeddedStorage {
         model_id: Option<&str>,
         thinking_level: Option<&str>,
         name: Option<&str>,
+        history: &[Value],
     ) -> Result<String, String> {
         let authorized_cwd = self.authorize_workspace_path(cwd)?;
         if !authorized_cwd.exists() {
@@ -1332,57 +1399,43 @@ impl EmbeddedStorage {
             header["titleSource"] = json!("user");
         }
 
-        let mut lines = Vec::new();
-        lines.push(serde_json::to_string(&header).unwrap());
-
+        let mut body = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
+        body.push(b'\n');
         let mut parent_id: Option<String> = None;
+        let mut push = |mut entry: Value| -> Result<(), String> {
+            let id = short_entry_id();
+            entry["id"] = json!(id);
+            entry["parentId"] = json!(parent_id);
+            entry["timestamp"] = json!(now_iso8601());
+            serde_json::to_writer(&mut body, &entry).map_err(|e| e.to_string())?;
+            body.push(b'\n');
+            parent_id = Some(id);
+            Ok(())
+        };
         if let (Some(p), Some(m)) = (provider, model_id) {
-            let eid = short_entry_id();
-            lines.push(
-                serde_json::to_string(&json!({
-                    "type": "model_change",
-                    "id": eid,
-                    "parentId": parent_id,
-                    "timestamp": now_iso8601(),
-                    "model": format!("{p}/{m}"),
-                    "provider": p,
-                    "modelId": m,
-                }))
-                .unwrap(),
-            );
-            parent_id = Some(eid);
+            push(json!({
+                "type": "model_change", "model": format!("{p}/{m}"),
+                "provider": p, "modelId": m,
+            }))?;
         }
         if let Some(level) = thinking_level.map(str::trim).filter(|l| !l.is_empty()) {
-            let eid = short_entry_id();
-            lines.push(
-                serde_json::to_string(&json!({
-                    "type": "thinking_level_change",
-                    "id": eid,
-                    "parentId": parent_id,
-                    "timestamp": now_iso8601(),
-                    "thinkingLevel": level,
-                }))
-                .unwrap(),
-            );
-            parent_id = Some(eid);
+            push(json!({
+                "type": "thinking_level_change", "thinkingLevel": level, "configured": level,
+            }))?;
         }
         if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            let eid = short_entry_id();
-            lines.push(
-                serde_json::to_string(&json!({
-                    "type": "session_info",
-                    "id": eid,
-                    "parentId": parent_id,
-                    "timestamp": now_iso8601(),
-                    "name": n,
-                }))
-                .unwrap(),
-            );
+            push(json!({ "type": "session_info", "name": n }))?;
         }
-
+        // A fork copies the selected transcript, never the source outbox or delivery ids.
+        for message in history {
+            let mut entry = json!({ "type": "message", "message": message, "copied": true });
+            if let Some(msg) = entry["message"].as_object_mut() {
+                msg.remove("clientMessageId");
+            }
+            push(entry)?;
+        }
         let _guard = self.io_lock.lock().unwrap();
-        let body = format!("{}\n", lines.join("\n"));
-        self.write_private_file(&file_path, body.as_bytes(), false)?;
+        self.write_private_file(&file_path, &body)?;
         Ok(session_id)
     }
 
@@ -1391,7 +1444,7 @@ impl EmbeddedStorage {
         let path = self
             .find_session_file(session_id)
             .ok_or_else(|| format!("Session not found: {session_id}"))?;
-        let leaf_id = last_entry_id_in_file(&path);
+        let leaf_id = last_entry_id_in_file(&path).map_err(|e| format!("read session tail: {e}"))?;
         let id = entry
             .get("id")
             .and_then(|v| v.as_str())
@@ -1433,80 +1486,94 @@ impl EmbeddedStorage {
         Ok(true)
     }
 
-    pub fn delete_session(&self, session_id: &str) -> Result<bool, String> {
+    pub fn remove_session(&self, id: &str, archive: bool) -> Result<Option<PathBuf>, String> {
         let _guard = self.io_lock.lock().unwrap();
-        let Some(path) = self.find_session_file(session_id) else {
-            return Ok(false);
-        };
-        fs::remove_file(&path).map_err(|e| format!("delete session: {e}"))?;
-        Ok(true)
+        let Some(path) = self.find_session_file(id) else { return Ok(None) };
+        if archive {
+            let key = format!("{}-{}", now_epoch_ms(), Uuid::new_v4());
+            let dest = self.archive_dir.join(format!("{key}.jsonl"));
+            fs::rename(path, &dest).map_err(|e| format!("archive session: {e}"))?;
+            Ok(Some(dest))
+        } else {
+            fs::remove_file(&path).map_err(|e| format!("delete session: {e}"))?;
+            Ok(Some(path))
+        }
+    }
+
+    pub fn list_archives(&self) -> Result<Vec<Value>, String> {
+        let mut archives = Vec::new();
+        let files = fs::read_dir(&self.archive_dir).map_err(|e| format!("list archives: {e}"))?;
+        for file in files {
+            let file = file.map_err(|e| e.to_string())?;
+            let path = file.path();
+            if !file.file_type().map_err(|e| e.to_string())?.is_file() || path.extension().is_none_or(|ext| ext != "jsonl") {
+                continue;
+            }
+            let key = path.file_stem().and_then(|k| k.to_str()).ok_or("Invalid archive key")?;
+            let time = key.split_once('-').and_then(|(ms, _)| ms.parse().ok())
+                .and_then(chrono::DateTime::<Utc>::from_timestamp_millis).ok_or("Invalid archive timestamp")?;
+            let mut info = serde_json::to_value(parse_session_file(&path, None).ok_or("Invalid archived session")?.info)
+                .map_err(|e| e.to_string())?;
+            info["key"] = json!(key);
+            info["archivedAt"] = json!(time.to_rfc3339_opts(SecondsFormat::Millis, true));
+            info["size"] = json!(file.metadata().map_err(|e| e.to_string())?.len());
+            archives.push(info);
+        }
+        archives.sort_by(|a, b| b["archivedAt"].as_str().cmp(&a["archivedAt"].as_str()));
+        Ok(archives)
+    }
+
+    pub fn restore_archive(&self, key: &str) -> Result<Option<String>, String> {
+        if !is_valid_session_id(key) { return Err("Invalid archive key".into()); }
+        let _guard = self.io_lock.lock().unwrap();
+        let path = self.archive_dir.join(format!("{key}.jsonl"));
+        if !path.try_exists().map_err(|e| e.to_string())? { return Ok(None); }
+        if path.is_symlink() { return Err("Invalid archive file".into()); }
+        let header = read_jsonl_header(&path).ok_or("Cannot read archived session")?;
+        let id = header["id"].as_str().filter(|id| is_valid_session_id(id)).ok_or("Invalid archived ID")?;
+        if self.find_session_file(id).is_some() { return Err("Session is already active".into()); }
+        let cwd = header["cwd"].as_str().ok_or("Missing archive workspace")?;
+        let bucket = self.sessions_dir.join(encode_cwd_dirname(cwd));
+        fs::create_dir_all(&bucket).map_err(|e| e.to_string())?;
+        fs::rename(path, bucket.join(format!("{id}.jsonl"))).map_err(|e| format!("restore session: {e}"))?;
+        Ok(Some(id.to_string()))
+    }
+
+    pub fn sessions(&self) -> impl Iterator<Item = LoadedSession> {
+        self.session_files().filter_map(|p| parse_session_file(&p, None))
     }
 
     pub fn list_sessions(&self) -> Vec<SessionInfo> {
-        let mut out = Vec::new();
-        let Ok(dirs) = fs::read_dir(&self.sessions_dir) else {
-            return out;
-        };
-        for dir_entry in dirs.flatten() {
-            let dir = dir_entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let Ok(files) = fs::read_dir(&dir) else {
-                continue;
+        // The project and session lists share this scan. Keep only summaries
+        // of current files, never their messages or attachment payloads.
+        let mut summaries = self.summaries.lock().unwrap();
+        let mut previous = std::mem::take(&mut *summaries);
+        summaries.reserve(previous.len());
+        for path in self.session_files() {
+            let Ok(metadata) = fs::metadata(&path) else { continue };
+            let Ok(modified) = metadata.modified() else { continue };
+            let size = metadata.len();
+            let summary = match previous.remove(&path) {
+                Some(cached) if cached.modified == modified && cached.size == size => cached,
+                _ => {
+                    let Some(session) = parse_session_file(&path, None) else { continue };
+                    SessionSummary { modified, size, info: session.info }
+                }
             };
-            for file in files.flatten() {
-                let p = file.path();
-                if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                if let Some(loaded) = parse_session_file(&p) {
-                    out.push(loaded.info);
-                }
-            }
+            summaries.insert(path, summary);
         }
-        out.sort_by(|a, b| b.modified.cmp(&a.modified));
-        out
+        let mut sessions: Vec<_> = summaries.values().map(|s| s.info.clone()).collect();
+        drop(summaries);
+        sessions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+        sessions
     }
 
     pub fn load_session(&self, session_id: &str) -> Option<LoadedSession> {
-        let path = self.find_session_file(session_id)?;
-        parse_session_file(&path)
+        self.load_session_at(session_id, None)
     }
 
-    pub fn search_sessions(&self, query: &str) -> Vec<Value> {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return Vec::new();
-        }
-        let mut matches = Vec::new();
-        for info in self.list_sessions() {
-            if let Some(loaded) = self.load_session(&info.id) {
-                let title_hit = info
-                    .name
-                    .as_deref()
-                    .is_some_and(|n| n.to_lowercase().contains(&q));
-                let mut snippet: Option<String> = None;
-                for msg in &loaded.context.messages {
-                    let text = extract_message_plain_text(msg);
-                    if text.to_lowercase().contains(&q) {
-                        snippet = Some(text.chars().take(160).collect());
-                        break;
-                    }
-                }
-                if title_hit || snippet.is_some() {
-                    matches.push(json!({
-                        "sessionId": info.id,
-                        "name": info.name,
-                        "firstMessage": info.first_message,
-                        "snippet": snippet.unwrap_or_else(|| info.first_message.clone()),
-                        "cwd": info.cwd,
-                        "modified": info.modified,
-                    }));
-                }
-            }
-        }
-        matches
+    pub fn load_session_at(&self, session_id: &str, leaf: Option<&str>) -> Option<LoadedSession> {
+        parse_session_file(&self.find_session_file(session_id)?, leaf)
     }
 }
 
@@ -1537,20 +1604,38 @@ fn read_jsonl_header(path: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(&line).ok()
 }
 
-fn last_entry_id_in_file(path: &Path) -> Option<String> {
-    let f = fs::File::open(path).ok()?;
-    let reader = BufReader::new(f);
-    let mut last: Option<String> = None;
-    for line in reader.lines().map_while(Result::ok) {
-        if let Ok(val) = serde_json::from_str::<Value>(&line) {
-            if val.get("type").and_then(|v| v.as_str()) != Some("session") {
-                if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
-                    last = Some(id.to_string());
-                }
+// An ordinary append needs only the last record, not a JSON parse of the
+// entire transcript for every token usage or queued message.
+fn last_entry_id_in_file(path: &Path) -> std::io::Result<Option<String>> {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut window = 8192;
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail)?;
+        let mut lines = tail.split(|&b| b == b'\n');
+        if start != 0 {
+            lines.next(); // The first line may start before the window.
+        }
+        for line in lines.rev().filter(|l| !l.is_empty()) {
+            let Ok(entry) = serde_json::from_slice::<Value>(line) else { continue };
+            if entry["type"] == "session" {
+                return Ok(None);
+            }
+            if entry.get("activeLeafId").is_some() {
+                return Ok(parse_session_file(path, None).and_then(|s| s.leaf_id));
+            }
+            if let Some(id) = entry["id"].as_str() {
+                return Ok(Some(id.to_string()));
             }
         }
+        if start == 0 {
+            return Ok(None);
+        }
+        window *= 2;
     }
-    last
 }
 
 pub fn extract_message_plain_text(msg: &Value) -> String {
@@ -1575,45 +1660,57 @@ pub fn extract_message_plain_text(msg: &Value) -> String {
     String::new()
 }
 
-fn build_tree(entries: &[Value]) -> Vec<SessionTreeNode> {
-    let mut children_map: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut roots: Vec<usize> = Vec::new();
-    for (idx, entry) in entries.iter().enumerate() {
-        let parent = entry
-            .get("parentId")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        match parent {
-            Some(pid) if !pid.is_empty() => children_map.entry(pid).or_default().push(idx),
-            _ => roots.push(idx),
+// Build navigation only on a detail request. The Web client understands
+// compressedEntryIds, so a linear 10,000-message chat needs two nodes.
+pub fn build_tree(entries: &[Value]) -> Vec<SessionTreeNode> {
+    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut roots = Vec::new();
+    let mut ids = HashSet::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(id) = entry["id"].as_str() else { continue };
+        if !ids.insert(id) { continue; }
+        match entry["parentId"].as_str() {
+            Some(p) if p != id && ids.contains(p) => children.entry(p).or_default().push(i),
+            _ => roots.push(i),
         }
     }
 
-    fn build_node(
-        idx: usize,
-        entries: &[Value],
-        children_map: &HashMap<String, Vec<usize>>,
-    ) -> SessionTreeNode {
-        let entry = entries[idx].clone();
-        let eid = entry.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let children = children_map
-            .get(eid)
-            .map(|idxs| {
-                idxs.iter()
-                    .map(|&child_idx| build_node(child_idx, entries, children_map))
-                    .collect()
-            })
-            .unwrap_or_default();
-        SessionTreeNode { entry, children }
+    fn node(entries: &[Value], children: &HashMap<&str, Vec<usize>>, mut i: usize, root: bool) -> SessionTreeNode {
+        let mut compressed_entry_ids = Vec::new();
+        let mut descendants = children.get(entries[i]["id"].as_str().unwrap());
+        if !root {
+            while let Some([next]) = descendants.map(Vec::as_slice) {
+                compressed_entry_ids.push(entries[i]["id"].as_str().unwrap().to_string());
+                i = *next;
+                descendants = children.get(entries[i]["id"].as_str().unwrap());
+            }
+        }
+        let mut entry = entries[i].clone();
+        if entry["customType"] == "foxnio-queue" {
+            entry.as_object_mut().unwrap().remove("data");
+        }
+        if let Some(parts) = entry.pointer_mut("/message/content").and_then(Value::as_array_mut) {
+            parts.retain(|part| part["type"] == "text");
+        }
+        let children = descendants.into_iter().flatten()
+            .map(|&child| node(entries, children, child, false)).collect();
+        SessionTreeNode { entry, children, compressed_entry_ids }
     }
-
-    roots
-        .into_iter()
-        .map(|idx| build_node(idx, entries, &children_map))
-        .collect()
+    roots.into_iter().map(|i| node(entries, &children, i, true)).collect()
 }
 
-fn parse_session_file(path: &Path) -> Option<LoadedSession> {
+fn active_leaf(entries: &[Value]) -> Option<&str> {
+    let last = entries.last()?;
+    match last.get("activeLeafId") {
+        None => last["id"].as_str(),
+        Some(Value::Null) => None,
+        Some(id) if entries.iter().any(|e| e["id"] == *id) => id.as_str(),
+        Some(_) => entries.iter().rev()
+            .find(|e| e.get("activeLeafId").is_none_or(|id| *id == e["id"]))?["id"].as_str(),
+    }
+}
+
+fn parse_session_file(path: &Path, requested_leaf: Option<&str>) -> Option<LoadedSession> {
     let f = fs::File::open(path).ok()?;
     let modified = f
         .metadata()
@@ -1663,14 +1760,29 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
     let mut entry_ids = Vec::new();
     let mut model: Option<ModelRef> = None;
     let mut thinking_level = "off".to_string();
-    let mut first_message = "(no messages)".to_string();
+    let mut configured_thinking_level = "off".to_string();
+    let mut first_message = String::new();
+    let mut first_command = None;
     let mut last_message_at: Option<String> = None;
-    let mut leaf_id: Option<String> = None;
-
-    for entry in &entries {
-        if let Some(eid) = entry.get("id").and_then(|v| v.as_str()) {
-            leaf_id = Some(eid.to_string());
+    let leaf_id = requested_leaf.or_else(|| active_leaf(&entries)).map(str::to_owned);
+    // OMP appends parents before children. Follow the selected branch backwards
+    // so a late background usage record cannot pull in another conversation.
+    let mut lineage = Vec::new();
+    let mut parent = leaf_id.as_deref();
+    for (i, entry) in entries.iter().enumerate().rev() {
+        if parent.is_none() { break; }
+        if entry["id"].as_str() == parent {
+            lineage.push(entry);
+            parent = match entry.get("parentId") {
+                Some(p) => p.as_str(),
+                None => i.checked_sub(1).and_then(|j| entries[j]["id"].as_str()),
+            };
         }
+    }
+    if requested_leaf.is_some() && lineage.is_empty() {
+        return None;
+    }
+    for entry in lineage.into_iter().rev() {
         match entry.get("type").and_then(|v| v.as_str()) {
             Some("session_info") => {
                 if let Some(n) = entry.get("name").and_then(|v| v.as_str()) {
@@ -1683,12 +1795,14 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
                     entry.get("modelId").and_then(|v| v.as_str()),
                 ) {
                     model = Some(ModelRef {
+                        role_effort: None,
                         provider: p.to_string(),
                         model_id: m.to_string(),
                     });
                 } else if let Some(combined) = entry.get("model").and_then(|v| v.as_str()) {
                     if let Some((p, m)) = combined.split_once('/') {
                         model = Some(ModelRef {
+                            role_effort: None,
                             provider: p.to_string(),
                             model_id: m.to_string(),
                         });
@@ -1698,6 +1812,7 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
             Some("thinking_level_change") => {
                 if let Some(lvl) = entry.get("thinkingLevel").and_then(|v| v.as_str()) {
                     thinking_level = lvl.to_string();
+                    configured_thinking_level = entry["configured"].as_str().unwrap_or(lvl).to_string();
                 }
             }
             Some("message") => {
@@ -1708,7 +1823,10 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
                     if let Some(ts) = entry.get("timestamp").and_then(|v| v.as_str()) {
                         last_message_at = Some(ts.to_string());
                     }
-                    if first_message == "(no messages)"
+                    if first_command.is_none() && msg["role"] == "bashExecution" && msg["excludeFromContext"] != true {
+                        first_command = msg["command"].as_str().map(|cmd| format!("!{cmd}").chars().take(120).collect());
+                    }
+                    if first_message.is_empty()
                         && msg.get("role").and_then(|r| r.as_str()) == Some("user")
                     {
                         let txt = extract_message_plain_text(msg).trim().to_string();
@@ -1724,8 +1842,10 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
         }
     }
 
+    if first_message.is_empty() {
+        first_message = first_command.unwrap_or_default();
+    }
     let message_count = messages.len();
-    let tree = build_tree(&entries);
     let info = SessionInfo {
         path: path.to_string_lossy().to_string(),
         id,
@@ -1739,11 +1859,13 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
         host_id: "local".to_string(),
         model: model.clone(),
         thinking_level: Some(thinking_level.clone()),
+        configured_thinking_level: configured_thinking_level.clone(),
     };
     let context = SessionContext {
         messages,
         entry_ids,
         thinking_level,
+        configured_thinking_level,
         model,
         compaction_count: 0,
         todo_phases: Vec::new(),
@@ -1752,11 +1874,40 @@ fn parse_session_file(path: &Path) -> Option<LoadedSession> {
 
     Some(LoadedSession {
         info,
-        tree,
         leaf_id,
         context,
         raw_entries: entries,
     })
+}
+
+fn resolve_default_model_from_role(models: &[Value], selector: &str) -> Option<ModelRef> {
+    for candidate in selector.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (model, effort) = match candidate.rsplit_once(':') {
+            Some((id, suffix)) if matches!(suffix.trim().to_ascii_lowercase().as_str(),
+                "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+            ) => (id.trim(), Some(suffix.trim().to_ascii_lowercase())),
+            _ => (candidate, None),
+        };
+        let matched = models.iter().filter_map(|m| {
+            let provider = m["provider"].as_str()?;
+            let id = m["id"].as_str()?;
+            let full = format!("{provider}/{id}");
+            let priority = if full == model { 0 }
+                else if full.eq_ignore_ascii_case(model) { 1 }
+                else if id == model { 2 }
+                else if id.eq_ignore_ascii_case(model) { 3 }
+                else { return None };
+            Some((priority, provider, id, &m["thinkingLevels"]))
+        }).min_by_key(|item| item.0);
+        if let Some((_, provider, id, levels)) = matched {
+            return Some(ModelRef {
+                provider: provider.to_string(),
+                model_id: id.to_string(),
+                role_effort: effort.filter(|e| e == "auto" || levels.as_array().is_some_and(|l| l.iter().any(|v| v == e))),
+            });
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1774,7 +1925,7 @@ mod tests {
         let (dir, storage) = temp_storage();
         let cwd = storage.default_cwd.clone();
         let sid = storage
-            .create_session(&cwd, Some("openai"), Some("gpt-5"), Some("medium"), Some("Mobile Test"))
+            .create_session(&cwd, Some("openai"), Some("gpt-5"), Some("medium"), Some("Mobile Test"), &[])
             .unwrap();
 
         let e1 = storage
@@ -1833,7 +1984,7 @@ mod tests {
             storage.load_session(&sid).unwrap().info.name.as_deref(),
             Some("Renamed Session")
         );
-        assert!(storage.delete_session(&sid).unwrap());
+        assert!(storage.remove_session(&sid, false).unwrap().is_some());
         assert!(storage.load_session(&sid).is_none());
 
         let _ = fs::remove_dir_all(&dir);
@@ -1846,7 +1997,7 @@ mod tests {
             .set_provider_api_key("openai", "sk-real-secret-value-9999")
             .unwrap();
 
-        let stored = storage.read_models_config();
+        let stored = storage.read_models_config().unwrap();
         let masked = mask_models_config(&stored);
         let masked_json = serde_json::to_string(&masked).unwrap();
         assert!(!masked_json.contains("sk-real-secret-value-9999"));
@@ -1856,10 +2007,10 @@ mod tests {
         let mut edited = masked;
         edited.providers.get_mut("openai").unwrap().base_url =
             Some("https://custom.openai.proxy/v1".to_string());
-        let restored = restore_masked_api_keys(edited, &storage.read_models_config());
+        let restored = restore_masked_api_keys(edited, &storage.read_models_config().unwrap());
         storage.write_models_config(&restored).unwrap();
 
-        let reloaded = storage.read_models_config();
+        let reloaded = storage.read_models_config().unwrap();
         let openai = reloaded.providers.get("openai").unwrap();
         assert_eq!(openai.api_key.as_deref(), Some("sk-real-secret-value-9999"));
         assert_eq!(

@@ -1,3 +1,4 @@
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { translate } from "@/lib/i18n";
@@ -48,6 +49,7 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
 
   // Presence: visible and recently used. Reported on every change, plus a keep-alive.
   useEffect(() => {
+    if (isEmbeddedCore()) return;
     let lastInput = Date.now();
     let reported: boolean | null = null;
     const present = () => document.visibilityState === "visible" && Date.now() - lastInput < IDLE_AFTER_MS;

@@ -147,6 +147,39 @@ fn truncate_text(mut s: String) -> String {
     s
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Permission {
+    Allow,
+    Ask,
+    Deny,
+}
+
+pub(super) fn permission(settings: &Value, name: &str, input: &Value) -> Permission {
+    let tools = &settings["tools"];
+    match tools["approval"][name].as_str() {
+        Some("deny") => return Permission::Deny,
+        Some("prompt") => return Permission::Ask,
+        Some("allow") => return Permission::Allow,
+        _ => {}
+    }
+    let mode = tools["approvalMode"].as_str().unwrap_or("yolo");
+    if mode == "yolo" || matches!(name, "read" | "glob" | "grep") {
+        return Permission::Allow;
+    }
+    if name == "git" {
+        match input["args"][0].as_str() {
+            Some("status" | "log" | "diff") => return Permission::Allow,
+            Some("clone") => return Permission::Ask,
+            _ => {}
+        }
+    }
+    if mode == "write" && matches!(name, "write" | "edit" | "git") {
+        Permission::Allow
+    } else {
+        Permission::Ask
+    }
+}
+
 pub async fn execute_tool(
     storage: &EmbeddedStorage,
     cwd: &Path,

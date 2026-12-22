@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, FolderPlus, PanelLeftOpen, Search, Settings2, SquarePen } from "lucide-react";
+import { FolderPlus, PanelLeftOpen, Settings2, SquarePen } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { FoxDotVisualState } from "@/lib/fox/types";
 import { LivingFoxDot } from "./LivingFoxDot";
@@ -23,7 +23,7 @@ export interface SessionSidebarRailProps {
   railIn?: boolean;
   onExpandSidebar: () => void;
   onNewSession?: () => void;
-  onExpandAndSearch: () => void;
+  onExpandAndSearch?: () => void;
   onAddWorkspace: () => void;
   onOpenArchive?: () => void;
   onOpenSettings?: () => void;
@@ -44,9 +44,7 @@ export function SessionSidebarRail({
   railIn = false,
   onExpandSidebar,
   onNewSession,
-  onExpandAndSearch,
   onAddWorkspace,
-  onOpenArchive,
   onOpenSettings,
   settingsOpen = false,
   updateAvailable = false,
@@ -138,16 +136,6 @@ export function SessionSidebarRail({
         <button
           type="button"
           className="sidebar-rail-btn sidebar-rail-item ui-focus-ring"
-          onClick={onExpandAndSearch}
-          aria-label={t("sessionSidebar.quickSearch")}
-          title={t("sessionSidebar.quickSearch")}
-        >
-          <Search size={18} strokeWidth={1.85} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          className="sidebar-rail-btn sidebar-rail-item ui-focus-ring"
           onClick={onAddWorkspace}
           aria-label={t("projects.add")}
           title={t("projects.add")}
@@ -157,18 +145,6 @@ export function SessionSidebarRail({
       </div>
 
       <div className="sidebar-rail-foot">
-        {onOpenArchive && (
-          <button
-            type="button"
-            className="sidebar-rail-btn ui-focus-ring"
-            onClick={onOpenArchive}
-            aria-label={t("sessionSidebar.archiveBrowser")}
-            title={t("sessionSidebar.archiveBrowser")}
-          >
-            <Archive size={17} strokeWidth={1.85} aria-hidden="true" />
-          </button>
-        )}
-
         {onOpenSettings && (
           <button
             type="button"

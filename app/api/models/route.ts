@@ -1,9 +1,10 @@
 import { statSync } from "fs";
+import { resolveDefaultModelFromRole } from "@/lib/model-roles-helpers";
 import { invalidateModelsCache, loadModelsWithCache, withModelRuntimeError, withSafeModelLoadFailure, type ModelsData } from "@/lib/models-cache";
 import { listAuthGatewayJudgeModels } from "@/lib/omp/auth-gateway";
 import { disposeUtilityRpc, runUtilityCommand, type OmpModel } from "@/lib/omp/rpc-utility";
-import { getModelsConfigPath } from "@/lib/omp/paths";
-import { readDisabledProviders } from "@/lib/omp/model-roles";
+import { getModelsConfigPath, getSettingsPath } from "@/lib/omp/paths";
+import { readDefaultModelRole, readDisabledProviders } from "@/lib/omp/model-roles";
 import { readAnthropicSlowMode } from "@/lib/omp/settings-config";
 
 // The omp model registry (auth + models.yml) is global, not per-cwd, so one
@@ -15,22 +16,23 @@ declare global {
   var __ompModelsConfigFingerprint: string | undefined;
 }
 
-function refreshModelsIfConfigChanged(): void {
-  const path = getModelsConfigPath();
-  let fingerprint = `${path}:missing`;
+function fileFingerprint(path: string): string {
   try {
     const stat = statSync(path);
-    fingerprint = `${path}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+    return `${path}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
   } catch {
-    // A missing models file is a valid state; the fingerprint still detects
-    // its later creation.
+    return `${path}:missing`;
   }
+}
+
+function refreshModelsIfConfigChanged(): void {
+  const fingerprint = `${fileFingerprint(getModelsConfigPath())}|${fileFingerprint(getSettingsPath())}`;
 
   const previous = globalThis.__ompModelsConfigFingerprint;
   globalThis.__ompModelsConfigFingerprint = fingerprint;
   if (previous !== undefined && previous !== fingerprint) {
-    // The utility process reads models.yml once at startup. External edits
-    // therefore need the same invalidation as the web editor's PUT route.
+    // The utility process reads models.yml and config.yml once at startup.
+    // External edits therefore need the same invalidation as the web PUT routes.
     invalidateModelsCache();
     disposeUtilityRpc();
   }
@@ -128,21 +130,24 @@ async function loadModels(): Promise<ModelsData> {
     thinkingLevels[key] = thinkingLevelsFor(m);
   }
 
-  // omp resolves the default model at session start; a --no-session utility
-  // process reports it via get_state.
-  let defaultModel: { provider: string; modelId: string } | null = null;
-  try {
-    const state = await runUtilityCommand<{ model?: { provider?: string; id?: string } }>(
-      { type: "get_state" },
-      30_000,
-    );
-    const provider = state.model?.provider;
-    const modelId = state.model?.id;
-    if (provider && modelId && available.some((m) => m.provider === provider && m.id === modelId)) {
-      defaultModel = { provider, modelId };
+  // Prefer configured `modelRoles.default` from config.yml; if unset or unmatched,
+  // fall back to what omp resolves via get_state.
+  let defaultModel: { provider: string; modelId: string } | null =
+    resolveDefaultModelFromRole(modelList, readDefaultModelRole());
+  if (!defaultModel) {
+    try {
+      const state = await runUtilityCommand<{ model?: { provider?: string; id?: string } }>(
+        { type: "get_state" },
+        30_000,
+      );
+      const provider = state.model?.provider;
+      const modelId = state.model?.id;
+      if (provider && modelId && available.some((m) => m.provider === provider && m.id === modelId)) {
+        defaultModel = { provider, modelId };
+      }
+    } catch {
+      // Default model is cosmetic — the models list is still useful without it.
     }
-  } catch {
-    // Default model is cosmetic — the models list is still useful without it.
   }
 
   return withModelRuntimeError(
@@ -160,10 +165,16 @@ const EMPTY_MODELS: ModelsData = {
 
 export async function GET() {
   refreshModelsIfConfigChanged();
-  // Outside the cache: `/slow` on a Claude model rewrites config.yml.
+  // Outside the cache: `/slow` on a Claude model and `modelRoles.default` live in config.yml.
   const anthropicSlowMode = readAnthropicSlowMode();
   try {
-    return Response.json({ ...await loadModelsWithCache(MODELS_CACHE_KEY, () => loadModels()), anthropicSlowMode });
+    const cached = await loadModelsWithCache(MODELS_CACHE_KEY, () => loadModels());
+    const configuredDefault = resolveDefaultModelFromRole(cached.modelList, readDefaultModelRole());
+    return Response.json({
+      ...cached,
+      defaultModel: configuredDefault ?? cached.defaultModel,
+      anthropicSlowMode,
+    });
   } catch {
     return Response.json({ ...withSafeModelLoadFailure(EMPTY_MODELS), anthropicSlowMode });
   }

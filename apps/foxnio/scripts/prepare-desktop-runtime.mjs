@@ -1,6 +1,5 @@
 import { execFileSync, execSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -15,7 +14,6 @@ const { values } = parseArgs({
   options: {
     target: { type: "string" },
     "no-runner": { type: "boolean" },
-    "no-reuse-runner": { type: "boolean" },
   },
 });
 
@@ -37,25 +35,23 @@ function resolveTargetSpec(triple) {
     case "x86_64-apple-darwin":
       return { bunTarget: "bun-darwin-x64-baseline", releaseDir: "ompweb-darwin-x64", windows: false };
     case "x86_64-pc-windows-msvc":
+    case "x86_64-pc-windows-gnu":
       return { bunTarget: "bun-windows-x64-baseline", releaseDir: "ompweb-windows-x64", windows: true };
     default:
       throw new Error(`Unsupported desktop target triple: ${triple}`);
   }
 }
 
-function resolveBunExecutable() {
-  const localBun = path.join(repoRoot, "node_modules", ".bin", process.platform === "win32" ? "bun.exe" : "bun");
-  if (existsSync(localBun)) return localBun;
-  return "bun";
-}
+// npm's Windows shims are .cmd files. Use the same pinned executable on every host.
+const bunExecutable = path.join(repoRoot, "node_modules", "bun", "bin", "bun.exe");
 
-const triple = values.target ?? detectHostTriple();
+const host = detectHostTriple();
+const triple = values.target ?? host;
 const spec = resolveTargetSpec(triple);
 const exeExt = spec.windows ? ".exe" : "";
 const releaseOutDir = path.join(repoRoot, "release", spec.releaseDir);
 const ompwebName = `ompweb${exeExt}`;
 const runnerName = `ompweb-omp${exeExt}`;
-const existingRunnerPath = path.join(releaseOutDir, runnerName);
 
 if (!existsSync(path.join(repoRoot, "dist", "index.html"))) {
   console.log("[foxnio] Building presentation SPA into dist/ ...");
@@ -63,35 +59,15 @@ if (!existsSync(path.join(repoRoot, "dist", "index.html"))) {
 }
 
 const skipRunner = Boolean(values["no-runner"]);
-const reuseExistingRunner = !skipRunner && !values["no-reuse-runner"] && existsSync(existingRunnerPath);
-
-let preservedRunnerTmpDir = null;
-let preservedRunnerPath = null;
-if (reuseExistingRunner) {
-  preservedRunnerTmpDir = mkdtempSync(path.join(tmpdir(), "foxnio-runner-keep-"));
-  preservedRunnerPath = path.join(preservedRunnerTmpDir, runnerName);
-  console.log(`[foxnio] Reusing existing OMP core runner ${path.relative(repoRoot, existingRunnerPath)}`);
-  copyFileSync(existingRunnerPath, preservedRunnerPath);
-}
-
-try {
-  const bun = resolveBunExecutable();
-  const buildArgs = ["scripts/build-binary.ts", "--target", spec.bunTarget];
-  if (skipRunner || reuseExistingRunner) {
-    buildArgs.push("--no-runner");
-  }
-  console.log(`[foxnio] Compiling foxnio-server presentation binary (${spec.bunTarget}) ...`);
-  execFileSync(bun, buildArgs, { cwd: repoRoot, stdio: "inherit" });
-
-  if (preservedRunnerPath && existsSync(preservedRunnerPath)) {
-    copyFileSync(preservedRunnerPath, existingRunnerPath);
-    if (!spec.windows) chmodSync(existingRunnerPath, 0o755);
-  }
-} finally {
-  if (preservedRunnerTmpDir) {
-    rmSync(preservedRunnerTmpDir, { recursive: true, force: true });
-  }
-}
+// build-binary resolves the verified runner cache by tag and target. A previous
+// release directory may contain a runner from a different pin.
+const buildArgs = ["scripts/build-binary.ts", "--target", spec.bunTarget];
+if (skipRunner) buildArgs.push("--no-runner");
+console.log(`[foxnio] Compiling foxnio-server presentation binary (${spec.bunTarget}) ...`);
+// The app-v* tag identifies the installer, not an ompweb recovery release.
+const env = { ...process.env };
+if (env.GITHUB_REF_NAME?.startsWith("app-v")) delete env.GITHUB_REF_TYPE;
+execFileSync(bunExecutable, buildArgs, { cwd: repoRoot, stdio: "inherit", env });
 
 const compiledServer = path.join(releaseOutDir, ompwebName);
 if (!existsSync(compiledServer)) {
@@ -99,6 +75,7 @@ if (!existsSync(compiledServer)) {
 }
 
 const syncSiblingCopy = (sourcePath, fileName) => {
+  if (triple !== host) return;
   for (const profile of ["debug", "release"]) {
     const destPath = path.join(tauriDir, "target", profile, fileName);
     if (!existsSync(destPath)) continue;

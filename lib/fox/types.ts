@@ -249,6 +249,11 @@ export interface FoxProjectWorkerBinding {
   status: FoxProjectWorkerStatus;
   lastOutputPreview: string;
   changedFiles: string[];
+  employeeId?: string;
+  employeeName?: string;
+  employeeSlug?: string;
+  lastHeadSha?: string | null;
+  handoffFrom?: string;
   createdAt: number;
   updatedAt: number;
   archivedAt?: number;
@@ -277,6 +282,9 @@ export interface FoxInboxEvent {
   projectRoot?: string;
   projectName?: string;
   branch?: string | null;
+  employeeId?: string;
+  employeeName?: string;
+  employeeSlug?: string;
   title: string;
   summary: string;
   changedFiles?: string[];
@@ -294,6 +302,8 @@ export interface FoxStateSnapshot {
   projectWorkers?: FoxProjectWorkerLiveSummary[];
   inbox?: FoxInboxEvent[];
   unreadInboxCount?: number;
+  multiPersonaEnabled?: boolean;
+  employees?: FoxEmployeeLiveSummary[];
 }
 
 export function isFoxActionKind(value: unknown): value is FoxActionKind {
@@ -508,6 +518,9 @@ export interface FoxWorkerLiveSummary {
   readOnly?: boolean;
   unreadCount?: number;
   status?: FoxProjectWorkerStatus;
+  employeeId?: string;
+  employeeName?: string;
+  employeeSlug?: string;
 }
 
 export interface FoxRepoGitState {
@@ -546,6 +559,9 @@ export interface FoxWorkerLiveSnapshot {
   readOnly?: boolean;
   unreadCount?: number;
   status?: FoxProjectWorkerStatus;
+  employeeId?: string;
+  employeeName?: string;
+  employeeSlug?: string;
 }
 
 function isEvidenceItem(value: unknown): value is FoxEvidenceItem {
@@ -650,6 +666,7 @@ export interface FoxRoutineRecord {
   /** Unattended Routines are unconditionally locked to Tier 1 read-only inspection. */
   tier: "tier1_readonly";
   trigger: FoxRoutineTrigger;
+  employeeId?: string;
   lastRunAt?: number;
   lastRunSummary?: string;
   lastRunStatus?: FoxRoutineRunStatus;
@@ -673,6 +690,14 @@ export interface FoxAttentionSettings {
   quietHoursNeverBlockMissions: true;
 }
 
+export type FoxEmployeeCategory =
+  | "engineering"
+  | "review"
+  | "testing"
+  | "ops"
+  | "research"
+  | "custom";
+
 export interface FoxRosterProfile {
   id: string;
   name: string;
@@ -680,6 +705,46 @@ export interface FoxRosterProfile {
   persona: FoxPersona;
   defaultReadOnly: boolean;
   enabled: boolean;
+  builtIn?: boolean;
+  category?: FoxEmployeeCategory;
+  instructions?: string;
+  defaultModel?: string;
+  ompAgentName?: string;
+  boundSkills?: string[];
+  allowedProjects?: string[];
+  memoryBank?: string;
+  hiredBy?: "auto" | "manual";
+  hiredAt?: number;
+  updatedAt?: number;
+}
+
+export interface FoxEmployeeTemplate {
+  templateId: string;
+  name: string;
+  slug: string;
+  role: string;
+  category: FoxEmployeeCategory;
+  accentToken: string;
+  avatarVariant: string;
+  defaultReadOnly: boolean;
+  instructions: string;
+  boundSkills: string[];
+}
+
+export interface FoxEmployeeLiveSummary extends FoxRosterProfile {
+  activeWorkersCount: number;
+  runningWorkersCount: number;
+  unreadInboxCount: number;
+  activeWorkers: Array<{
+    workerId: string;
+    sessionId: string;
+    projectName: string;
+    projectRoot: string;
+    status: FoxProjectWorkerStatus;
+    branch: string | null;
+    updatedAt: number;
+  }>;
+  memoryPreview?: string;
 }
 
 export interface FoxRosterConfig {

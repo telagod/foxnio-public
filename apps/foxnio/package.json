@@ -7,11 +7,11 @@
     "sync-web": "node scripts/sync-web-dist.mjs",
     "prepare:desktop": "node scripts/prepare-desktop-runtime.mjs",
     "dev": "node scripts/sync-web-dist.mjs && cargo tauri dev",
-    "build:desktop": "node scripts/sync-web-dist.mjs --rebuild && node scripts/prepare-desktop-runtime.mjs && cargo tauri build --config src-tauri/tauri.desktop.conf.json",
+    "build:desktop": "node scripts/sync-web-dist.mjs --rebuild && node scripts/prepare-desktop-runtime.mjs && node scripts/build-desktop.mjs",
     "init:android": "node scripts/sync-web-dist.mjs && cargo tauri android init --ci && node scripts/configure-mobile.mjs --android",
     "build:android": "node scripts/sync-web-dist.mjs --rebuild && node scripts/configure-mobile.mjs --android && cargo tauri android build --apk",
-    "init:ios": "node scripts/sync-web-dist.mjs && cargo tauri ios init --ci && node scripts/configure-mobile.mjs --ios",
-    "build:ios": "node scripts/sync-web-dist.mjs --rebuild && node scripts/configure-mobile.mjs --ios && cargo tauri ios build",
+    "init:ios": "node scripts/sync-web-dist.mjs && cargo tauri ios init --ci",
+    "build:ios": "node scripts/sync-web-dist.mjs --rebuild && cargo tauri ios build",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "typecheck:shell": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
   }

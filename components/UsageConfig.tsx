@@ -5,6 +5,9 @@ import { AlertCircle, RefreshCw, Search, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { ThemedSelect } from "@/components/ui/primitives";
 import { formatCurrency, formatTokens } from "@/lib/usage-chart-helpers";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
+import { computeTimeRangeBounds } from "@/lib/usage-aggregate";
+import { deviceUsageReport } from "@/lib/usage-device";
 import type {
   HostUsageSummary,
   UsageBreakdownView,
@@ -25,11 +28,11 @@ const HOST_SYNC_POLL_MS = 2000;
 const VISIBLE_ROWS_LIMIT = 25;
 
 export function UsageConfig() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const [timeRange, setTimeRange] = useState<UsageTimeRange>("30d");
   const [granularity, setGranularity] = useState<UsageGranularity>("daily");
-  const [metricView, setMetricView] = useState<UsageMetricView>("cost");
+  const [metricView, setMetricView] = useState<UsageMetricView>(() => isEmbeddedCore() ? "tokens" : "cost");
   const [chartMode, setChartMode] = useState<UsageChartMode>("bars");
   const [breakdownView, setBreakdownView] = useState<UsageBreakdownView>("model");
   const [highlightedProvider, setHighlightedProvider] = useState<string | null>(null);
@@ -74,13 +77,19 @@ export function UsageConfig() {
           granularity: apiGranularity,
         });
         if (mode === "refresh") params.set("refresh", "true");
+        const bounds = isEmbeddedCore() ? computeTimeRangeBounds(timeRange) : null;
+        if (bounds) {
+          params.set("from", String(bounds.startMs));
+          params.set("to", String(bounds.endMs));
+        }
 
         const res = await fetch(`/api/usage?${params.toString()}`, { signal });
         if (!res.ok) {
           throw new Error(`Failed to fetch usage: ${res.statusText}`);
         }
-        const data: UsageReport = await res.json();
+        const body = await res.json();
         if (signal.aborted) return;
+        const data: UsageReport = bounds ? deviceUsageReport(body, timeRange, apiGranularity, bounds) : body;
         reportCacheRef.current.set(cacheKey, data);
         setReport(data);
         setError(null);
@@ -125,17 +134,24 @@ export function UsageConfig() {
     };
   }, [hostsSyncing, loading, refreshing, fetchUsage]);
 
-  const dateRangeSubtitle = useMemo(() => {
-    if (!report || !report.timeSeries || report.timeSeries.length === 0) {
-      return "";
-    }
-    const first = report.timeSeries[0];
-    const last = report.timeSeries[report.timeSeries.length - 1];
-    if (!first || !last) return "";
-    return first.label === last.label ? first.label : `${first.label} to ${last.label}`;
-  }, [report]);
+  const points = useMemo(() => {
+    if (!report) return [];
+    const label = new Intl.DateTimeFormat(locale, report.granularity === "monthly"
+      ? { month: "short", year: "numeric" }
+      : { month: "short", day: "numeric" });
+    return report.timeSeries.map((point) => ({ ...point, label: label.format(point.timestamp) }));
+  }, [report, locale]);
+  const dateRangeSubtitle = points.length > 1
+    ? `${points[0].label} – ${points[points.length - 1].label}`
+    : points[0]?.label;
 
-  const providers = useMemo(() => report?.providers ?? [], [report]);
+  const providers = useMemo(() => {
+    if (!report) return [];
+    const { totalTokens } = report.summary;
+    if (metricView === "cost" || !totalTokens) return report.providers;
+    return report.providers.map((p) => ({ ...p, share: p.tokens * 100 / totalTokens }))
+      .sort((a, b) => b.tokens - a.tokens);
+  }, [report, metricView]);
   const providerColorMap = useMemo(
     () => new Map(providers.map((p) => [p.provider, p.color])),
     [providers],
@@ -153,7 +169,10 @@ export function UsageConfig() {
   const scanInfo = report?.scanInfo;
 
   const modelBreakdown = useMemo(() => report?.modelBreakdown ?? [], [report]);
-  const dayBreakdown = useMemo(() => report?.dayBreakdown ?? [], [report]);
+  const dayBreakdown = useMemo(() => {
+    const label = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
+    return report?.dayBreakdown.map((d) => ({ ...d, label: label.format(new Date(`${d.date}T00:00:00`)) })) ?? [];
+  }, [report, locale]);
   const projectBreakdown = useMemo(() => report?.projectBreakdown ?? [], [report]);
 
   const normalizedQuery = breakdownQuery.trim().toLowerCase();
@@ -344,17 +363,19 @@ export function UsageConfig() {
       <section className="usage-hero-card">
         <div className="usage-hero-head">
           <div className="usage-hero-summary">
-            <div className="usage-card-eyebrow">{t("usageConfig.rawTokenCost")}</div>
+            <div className="usage-card-eyebrow">{t(metricView === "tokens" ? "usageConfig.processedTokens" : "usageConfig.rawTokenCost")}</div>
             <div className="usage-hero-figure-row">
-              <span className="usage-hero-cost">{formatCurrency(summary?.totalCost ?? 0)}</span>
-              <span className="usage-hero-asterisk">*</span>
-              {(summary?.cacheSavings ?? 0) > 0 && (
+              <span className="usage-hero-cost">{metricView === "tokens" ? formatTokens(summary?.totalTokens ?? 0) : formatCurrency(summary?.totalCost ?? 0)}</span>
+              {metricView === "cost" && <span className="usage-hero-asterisk">*</span>}
+              {metricView === "cost" && (summary?.cacheSavings ?? 0) > 0 && (
                 <span className="usage-savings-pill">
                   {t("usageConfig.savedBadge", { amount: formatCurrency(summary?.cacheSavings ?? 0) })}
                 </span>
               )}
             </div>
-            <div className="usage-card-sub">{t("usageConfig.billedAtFullRate")}</div>
+            <div className="usage-card-sub">{metricView === "tokens"
+              ? t("usageConfig.perActiveDay", { count: formatTokens(summary?.tokensPerActiveDay ?? 0) })
+              : t("usageConfig.billedAtFullRate")}</div>
           </div>
 
           <div className="usage-chart-controls">
@@ -392,7 +413,7 @@ export function UsageConfig() {
                 return (
                   <div
                     key={p.provider}
-                    title={`${p.name}: ${formatCurrency(p.cost)} (${p.share.toFixed(1)}%)`}
+                    title={`${p.name}: ${metricView === "tokens" ? formatTokens(p.tokens) : formatCurrency(p.cost)} (${p.share.toFixed(1)}%)`}
                     style={{
                       height: "100%",
                       width: `${Math.max(p.share, 1.5)}%`,
@@ -436,7 +457,7 @@ export function UsageConfig() {
 
         {/* Crisp 1:1 Responsive Chart */}
         <UsageChart
-          points={report?.timeSeries ?? []}
+          points={points}
           providers={providers}
           metricView={metricView}
           chartMode={chartMode}

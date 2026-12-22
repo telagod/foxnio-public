@@ -256,21 +256,10 @@ impl LocalServerManager {
             .join("runtime")
     }
 
-    fn find_triple_binary_in(dir: &Path, prefix: &str) -> Option<PathBuf> {
-        let entries = std::fs::read_dir(dir).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with(prefix) && (!cfg!(windows) || name.ends_with(".exe")) {
-                return Some(path);
-            }
-        }
-        None
+    fn staged_server(dir: &Path) -> Option<PathBuf> {
+        let triple = env!("TAURI_ENV_TARGET_TRIPLE");
+        let path = dir.join(format!("foxnio-server-{triple}{}", std::env::consts::EXE_SUFFIX));
+        path.is_file().then_some(path)
     }
 
     pub fn find_binary() -> Option<PathBuf> {
@@ -283,7 +272,7 @@ impl LocalServerManager {
                     return Some(sibling);
                 }
                 if let Some(found) =
-                    Self::find_triple_binary_in(&dir.join("binaries"), "foxnio-server-")
+                    Self::staged_server(&dir.join("binaries"))
                 {
                     return Some(found);
                 }
@@ -291,7 +280,7 @@ impl LocalServerManager {
         }
 
         if let Some(found) =
-            Self::find_triple_binary_in(&Self::dev_staged_binaries_dir(), "foxnio-server-")
+            Self::staged_server(&Self::dev_staged_binaries_dir())
         {
             return Some(found);
         }
@@ -334,22 +323,12 @@ impl LocalServerManager {
     }
 
     fn resolve_runner_override(server_bin: &Path) -> Option<PathBuf> {
-        let server_name = server_bin.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let parent = server_bin.parent()?;
-
-        if let Some(suffix) = server_name.strip_prefix("foxnio-server-") {
-            let candidate = parent.join(format!("omp-core-{suffix}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        for name in [Self::core_exe_name(), Self::legacy_core_exe_name()] {
-            let candidate = parent.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        None
+        // Only development binaries have a target suffix. The installed server
+        // discovers its sibling omp-core itself, so Update OMP can still select
+        // a verified newer runner without overwriting the application bundle.
+        let suffix = server_bin.file_name()?.to_str()?.strip_prefix("foxnio-server-")?;
+        let path = server_bin.with_file_name(format!("omp-core-{suffix}"));
+        path.is_file().then_some(path)
     }
 
     pub fn has_bundled_runner(&self) -> bool {
@@ -588,6 +567,26 @@ impl LocalServerManager {
 #[cfg(test)]
 mod tests {
     use super::LocalServerManager;
+
+    #[test]
+    fn staged_binaries_match_the_host_and_installed_cores_do_not_force_an_override() {
+        let dir = std::env::temp_dir().join(format!("foxnio-staged-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ext = std::env::consts::EXE_SUFFIX;
+        let triple = env!("TAURI_ENV_TARGET_TRIPLE");
+        std::fs::write(dir.join(format!("foxnio-server-other-arch{ext}")), b"").unwrap();
+        assert!(LocalServerManager::staged_server(&dir).is_none());
+        let server = dir.join(format!("foxnio-server-{triple}{ext}"));
+        let runner = dir.join(format!("omp-core-{triple}{ext}"));
+        std::fs::write(&server, b"").unwrap();
+        std::fs::write(&runner, b"").unwrap();
+        assert_eq!(LocalServerManager::staged_server(&dir), Some(server.clone()));
+        assert_eq!(LocalServerManager::resolve_runner_override(&server), Some(runner));
+        std::fs::write(dir.join(LocalServerManager::core_exe_name()), b"").unwrap();
+        let installed = dir.join(LocalServerManager::server_exe_name());
+        assert!(LocalServerManager::resolve_runner_override(&installed).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn pick_launch_port_allocates_alternate_port_when_preferred_is_busy() {

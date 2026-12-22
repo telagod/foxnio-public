@@ -124,6 +124,8 @@ interface Props {
   onCompanionTreeWidthChange?: (width: number) => void;
   liveSubagentSnapshot?: RightPanelSubagentSnapshot | null;
   customTabs?: RightPanelCustomTab[];
+  /** Specialized companion mode (Primary FOX): hide repository Explorer/Git/Worktrees tabs & landing. */
+  hideWorkspaceTabs?: boolean;
 }
 
 export const RightPanel = memo(function RightPanel({
@@ -187,10 +189,21 @@ export const RightPanel = memo(function RightPanel({
   onCompanionTreeWidthChange,
   liveSubagentSnapshot = null,
   customTabs = [],
+  hideWorkspaceTabs = false,
 }: Props) {
   const { t } = useI18n();
   const isFullscreen = rightPanelMode === "fullscreen";
   const panelEffectivelyVisible = rightPanelOpen && !rightPanelDerivedCollapsed;
+  const effectiveRightView: RightPanelView =
+    hideWorkspaceTabs && (
+      rightView === "empty"
+      || rightView === "explorer"
+      || rightView === "git"
+      || rightView === "worktrees"
+      || (rightView === "file" && fileTabs.length === 0)
+    )
+      ? (customTabs[0]?.id ?? rightView)
+      : rightView;
   const effectiveWidthStyle =
     !isMobile && !isFullscreen && !rightPanelDerivedCollapsed
       ? (rightPanelTrackWidth && rightPanelTrackWidth > 0
@@ -210,20 +223,20 @@ export const RightPanel = memo(function RightPanel({
   const gitBadge = explorerIsRepo ? explorerGitCount : 0;
   const unreadNotifications = useUnreadNotificationCount();
 
-  const [visitedViews, setVisitedViews] = useState<Set<RightPanelView>>(() => new Set([rightView]));
+  const [visitedViews, setVisitedViews] = useState<Set<RightPanelView>>(() => new Set([effectiveRightView]));
   useEffect(() => {
     setVisitedViews((previous) => {
-      if (previous.has(rightView)) return previous;
+      if (previous.has(effectiveRightView)) return previous;
       const next = new Set(previous);
-      next.add(rightView);
+      next.add(effectiveRightView);
       return next;
     });
-  }, [rightView]);
+  }, [effectiveRightView]);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const [revealFlashing, setRevealFlashing] = useState(false);
   useEffect(() => {
-    if (!revealFlash || !panelEffectivelyVisible || rightView !== "file" || activeFileTabId !== revealFlash.tabId) {
+    if (!revealFlash || !panelEffectivelyVisible || effectiveRightView !== "file" || activeFileTabId !== revealFlash.tabId) {
       return;
     }
     const stageEl = stageRef.current;
@@ -235,9 +248,9 @@ export const RightPanel = memo(function RightPanel({
     setRevealFlashing(true);
     const timer = setTimeout(() => setRevealFlashing(false), 600);
     return () => clearTimeout(timer);
-  }, [activeFileTabId, panelEffectivelyVisible, revealFlash, rightView]);
+  }, [activeFileTabId, panelEffectivelyVisible, revealFlash, effectiveRightView]);
 
-  const showEmptyLanding = rightView === "empty" || (rightView === "file" && fileTabs.length === 0);
+  const showEmptyLanding = !hideWorkspaceTabs && (effectiveRightView === "empty" || (effectiveRightView === "file" && fileTabs.length === 0));
 
   return (
     <>
@@ -303,30 +316,30 @@ export const RightPanel = memo(function RightPanel({
           <div style={{ flex: isMobile ? "1 0 100%" : "1 1 0%", overflow: "hidden", minWidth: 0 }}>
             <TabBar
               tabs={fileTabs}
-              activeTabId={rightView === "file" ? activeFileTabId ?? "" : ""}
+              activeTabId={effectiveRightView === "file" ? activeFileTabId ?? "" : ""}
               onSelectTab={onSelectFileTab}
               onCloseTab={onCloseFileTab}
-              explorerSelected={rightView === "explorer"}
-              onSelectExplorer={() => onSelectView("explorer")}
+              explorerSelected={effectiveRightView === "explorer"}
+              onSelectExplorer={hideWorkspaceTabs ? undefined : () => onSelectView("explorer")}
               explorerBadge={gitBadge}
-              gitSelected={rightView === "git"}
-              onSelectGit={() => onSelectView("git")}
+              gitSelected={effectiveRightView === "git"}
+              onSelectGit={hideWorkspaceTabs ? undefined : () => onSelectView("git")}
               gitBadge={gitBadge}
-              notificationsSelected={rightView === "notifications"}
+              notificationsSelected={effectiveRightView === "notifications"}
               onSelectNotifications={isMobile ? () => onSelectView("notifications") : undefined}
               notificationsBadge={unreadNotifications}
-              worktreesSelected={rightView === "worktrees"}
-              onSelectWorktrees={() => onSelectView("worktrees")}
-              connectionSelected={rightView === "connection"}
+              worktreesSelected={effectiveRightView === "worktrees"}
+              onSelectWorktrees={hideWorkspaceTabs ? undefined : () => onSelectView("worktrees")}
+              connectionSelected={effectiveRightView === "connection"}
               onSelectConnection={connectionDiagnosticsOn ? () => onSelectView("connection") : undefined}
               customTabs={customTabs.map((customTab) => ({
                 ...customTab,
-                selected: rightView === customTab.id,
+                selected: effectiveRightView === customTab.id,
                 onSelect: () => onSelectView(customTab.id),
               }))}
             />
           </div>
-          {rightView === "explorer" ? (
+          {!hideWorkspaceTabs && effectiveRightView === "explorer" ? (
             explorerCwd && (
               <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("sessionSidebar.explorer")}>
                 <button
@@ -374,7 +387,7 @@ export const RightPanel = memo(function RightPanel({
                 </button>
               </div>
             )
-          ) : rightView === "git" ? (
+          ) : !hideWorkspaceTabs && effectiveRightView === "git" ? (
             explorerCwd && (
               <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("tabBar.git")}>
                 <button
@@ -389,9 +402,9 @@ export const RightPanel = memo(function RightPanel({
                 </button>
               </div>
             )
-          ) : rightView === "notifications" ? (
+          ) : effectiveRightView === "notifications" ? (
             <NotificationActions />
-          ) : rightView === "file" && activeFileTab && (
+          ) : effectiveRightView === "file" && activeFileTab && (
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={activeFileTab.filePath}>
               {activeTabKind !== "subagent" && (
                 <>
@@ -555,7 +568,8 @@ export const RightPanel = memo(function RightPanel({
         )}
 
         {/* Explorer tab view — kept mounted so expansion survives tab switches. */}
-        <div id="workspace-file-panel-explorer" role="tabpanel" aria-label={t("sessionSidebar.explorer")} style={{ display: rightView === "explorer" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {!hideWorkspaceTabs && (
+        <div id="workspace-file-panel-explorer" role="tabpanel" aria-label={t("sessionSidebar.explorer")} style={{ display: effectiveRightView === "explorer" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
           {visitedViews.has("explorer") && (explorerCwd ? (
             <>
               <div
@@ -626,9 +640,11 @@ export const RightPanel = memo(function RightPanel({
             </div>
           ))}
         </div>
+        )}
 
         {/* Git changes tab view */}
-        <div id="workspace-file-panel-git" role="tabpanel" aria-label={t("tabBar.git")} style={{ display: rightView === "git" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {!hideWorkspaceTabs && (
+        <div id="workspace-file-panel-git" role="tabpanel" aria-label={t("tabBar.git")} style={{ display: effectiveRightView === "git" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
           {visitedViews.has("git") && (explorerCwd ? (
             <GitChangesPanel
               key={`${hostId}:${sourceSessionId ?? ""}:${explorerCwd}`}
@@ -659,18 +675,21 @@ export const RightPanel = memo(function RightPanel({
             </div>
           ))}
         </div>
+        )}
 
-        <div id="workspace-file-panel-notifications" role="tabpanel" tabIndex={-1} aria-label={t("appShell.notifications")} className="ui-focus-ring" style={{ display: rightView === "notifications" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden", outline: "none" }}>
+        <div id="workspace-file-panel-notifications" role="tabpanel" tabIndex={-1} aria-label={t("appShell.notifications")} className="ui-focus-ring" style={{ display: effectiveRightView === "notifications" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden", outline: "none" }}>
           {isMobile && visitedViews.has("notifications") && <NotificationList />}
         </div>
 
-        <div id="workspace-file-panel-worktrees" role="tabpanel" aria-label={t("tabBar.worktrees")} style={{ display: rightView === "worktrees" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {!hideWorkspaceTabs && (
+        <div id="workspace-file-panel-worktrees" role="tabpanel" aria-label={t("tabBar.worktrees")} style={{ display: effectiveRightView === "worktrees" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
           {visitedViews.has("worktrees") && <WorktreesPanel key={worktrees ? `${worktrees.hostId}:${worktrees.projectRoot}` : ""} ctx={worktrees} />}
         </div>
+        )}
 
         {connectionDiagnosticsOn && (
-          <div id="workspace-file-panel-connection" role="tabpanel" aria-label={t("tabBar.connection")} style={{ display: rightView === "connection" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
-            <ConnectionDiagnosticsPanel active={rightView === "connection" && rightPanelOpen} />
+          <div id="workspace-file-panel-connection" role="tabpanel" aria-label={t("tabBar.connection")} style={{ display: effectiveRightView === "connection" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
+            <ConnectionDiagnosticsPanel active={effectiveRightView === "connection" && rightPanelOpen} />
           </div>
         )}
 
@@ -681,7 +700,7 @@ export const RightPanel = memo(function RightPanel({
             id={customTab.panelId}
             role="tabpanel"
             aria-label={customTab.label}
-            style={{ display: rightView === customTab.id ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}
+            style={{ display: effectiveRightView === customTab.id ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}
           >
             {visitedViews.has(customTab.id) && customTab.render()}
           </div>
@@ -696,14 +715,14 @@ export const RightPanel = memo(function RightPanel({
           className={`right-panel-tab-stage${revealFlashing ? " is-reveal-flash" : ""}`}
           data-reveal-flash={revealFlashing ? "true" : undefined}
           style={{
-            display: rightView === "file" && fileTabs.length > 0 ? "block" : "none",
+            display: effectiveRightView === "file" && fileTabs.length > 0 ? "block" : "none",
             flex: 1,
             minHeight: 0,
             overflow: "hidden",
           }}
         >
           {fileTabs.map((tab) => {
-            const tabActive = tab.id === activeFileTabId && rightPanelOpen && rightView === "file";
+            const tabActive = tab.id === activeFileTabId && rightPanelOpen && effectiveRightView === "file";
             const tabSourceSession = tab.sourceSessionId ?? sourceSessionId ?? null;
             const liveMatchesSession =
               liveSubagentSnapshot !== null && tabSourceSession === liveSubagentSnapshot.sessionId;

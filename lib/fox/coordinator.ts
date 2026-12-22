@@ -1,3 +1,4 @@
+import { LOCAL_HOST_ID } from "../hosts/registry";
 import { isRecord } from "../type-guards";
 import {
   notifyRunningChange,
@@ -6,6 +7,7 @@ import {
   type AgentEvent,
   type AgentSessionWrapper,
 } from "../rpc-manager";
+import { probeGitHeadInfo } from "./employees";
 import {
   appendFoxInboxEvent,
   findFoxProjectWorkerBySession,
@@ -76,12 +78,19 @@ async function handleWorkerTurnCompleted(
       // Keep prior changedFiles if git status fails
     }
 
+    const headInfo =
+      binding.hostId === LOCAL_HOST_ID
+        ? await probeGitHeadInfo(wrapper.cwd).catch(() => ({ headSha: null, recentCommits: [], dirtyCount: 0 }))
+        : { headSha: null, recentCommits: [], dirtyCount: 0 };
+
     const updated = updateFoxProjectWorker(binding.workerId, {
       status: "idle",
       ...(preview ? { lastOutputPreview: preview } : {}),
       changedFiles,
+      ...(headInfo.headSha !== null ? { lastHeadSha: headInfo.headSha } : {}),
     });
 
+    const empPrefix = binding.employeeSlug ? `@${binding.employeeSlug} · ` : "";
     const summary = preview || updated?.lastOutputPreview || binding.taskSummary || "Worker finished its run.";
     appendFoxInboxEvent({
       kind: "completed",
@@ -92,7 +101,10 @@ async function handleWorkerTurnCompleted(
       projectRoot: binding.projectRoot,
       projectName: binding.projectName,
       branch: binding.branch,
-      title: `${binding.projectName}${binding.branch ? ` (${binding.branch})` : ""}`,
+      ...(binding.employeeId ? { employeeId: binding.employeeId } : {}),
+      ...(binding.employeeName ? { employeeName: binding.employeeName } : {}),
+      ...(binding.employeeSlug ? { employeeSlug: binding.employeeSlug } : {}),
+      title: `${empPrefix}${binding.projectName}${binding.branch ? ` (${binding.branch})` : ""}`,
       summary,
       changedFiles,
     });
@@ -140,6 +152,13 @@ export function startFoxCoordinatorObserver(): void {
     const binding = findFoxProjectWorkerBySession(sessionId);
     if (!binding || binding.status === "archived") return;
 
+    const empPrefix = binding.employeeSlug ? `@${binding.employeeSlug} · ` : "";
+    const empMeta = {
+      ...(binding.employeeId ? { employeeId: binding.employeeId } : {}),
+      ...(binding.employeeName ? { employeeName: binding.employeeName } : {}),
+      ...(binding.employeeSlug ? { employeeSlug: binding.employeeSlug } : {}),
+    };
+
     if (isTrackedUi) {
       const summary = extractUiPromptSummary(event);
       updateFoxProjectWorker(binding.workerId, { status: "needs_input" });
@@ -152,7 +171,8 @@ export function startFoxCoordinatorObserver(): void {
         projectRoot: binding.projectRoot,
         projectName: binding.projectName,
         branch: binding.branch,
-        title: `${binding.projectName} needs input`,
+        ...empMeta,
+        title: `${empPrefix}${binding.projectName} needs input`,
         summary,
       });
       notifyRunningChange({ refreshSessionList: true });
@@ -180,7 +200,8 @@ export function startFoxCoordinatorObserver(): void {
       projectRoot: binding.projectRoot,
       projectName: binding.projectName,
       branch: binding.branch,
-      title: `${binding.projectName} error`,
+      ...empMeta,
+      title: `${empPrefix}${binding.projectName} error`,
       summary: errMessage,
     });
     notifyRunningChange({ refreshSessionList: true });

@@ -320,7 +320,7 @@ let visibilityState = "hidden";
 const overrides = [
   [globalThis, "SharedWorker", { value: FakeSharedWorker }],
   [globalThis, "fetch", { value: fetchStub }],
-  [globalThis, "ResizeObserver", { value: class { observe() {} disconnect() {} } }],
+  [globalThis, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } }],
   [globalThis, "CSS", { value: globalThis.CSS ?? { escape: (value) => value } }], // Existing TabBar test shim; fixture IDs contain no CSS escapes.
   [window.HTMLElement.prototype, "scrollIntoView", { value() {} }],
   [document, "hidden", { get: () => visibilityState === "hidden" }],
@@ -396,7 +396,7 @@ const { toast: testToast, toastCalls: testToastCalls } = await import("./__fixtu
 mock.module("@/components/ui/toast", () => ({
   ...realToastExports, toast: testToast, default: testToast,
 }));
-const { useAgentSession } = await import("../hooks/useAgentSession.ts");
+const { useAgentSession, thinkingConfirmDeadline } = await import("../hooks/useAgentSession.ts");
 const { selectSessionHistory } = await import("@/lib/session-sync");
 const { publishSessionsChanged } = await import("@/lib/session-change-bus");
 const { AgentSessionWrapper } = await import("@/lib/rpc-manager");
@@ -419,6 +419,7 @@ const { translate } = await import("@/lib/i18n");
 const { resetLiveSessionsStore } = await import("@/lib/live-sessions-store");
 const { ChatWindow } = await import("@/components/ChatWindow");
 const { SessionSidebar } = await import("@/components/SessionSidebar");
+const { CommandPaletteMount } = await import("@/components/CommandPaletteMount");
 const { AppShell } = await import("@/components/AppShell");
 const { FileExplorer } = await import("@/components/FileExplorer");
 // Edit only opens a confirm dialog; the edit starts from its confirm button.
@@ -6215,6 +6216,491 @@ test("a failed pick cannot invalidate a newer cycle refresh", async () => {
   assert.equal(w.latest.displayModel.modelId, "cycled");
 });
 
+test("existing medium to auto sends exactly one native thinking command", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "medium", thinkingLevel: "medium" } });
+  world.live.set("s1", liveSnapshot("s1", 0, null));
+  const w = await mountSession("s1");
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body), [
+    { type: "set_thinking_level", level: "auto" },
+  ]);
+});
+
+test("auto low can be changed to fixed low exactly once", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const state = { configuredThinkingLevel: "auto", thinkingLevel: "low" };
+  world.agents.set("s1", { running: true, state });
+  world.live.set("s1", liveSnapshot("s1", 0, null));
+  const w = await mountSession("s1");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+  world.respond = (method, url, body) => {
+    if (method === "POST" && url === "/api/agent/s1" && body?.type === "set_thinking_level") {
+      state.configuredThinkingLevel = body.level;
+      return jsonResponse(200, { success: true });
+    }
+  };
+  await act(async () => { await w.latest.handleThinkingLevelChange("low"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+  await act(async () => { await w.latest.handleThinkingLevelChange("low"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["low"]);
+});
+
+test("a new draft sends no thinking override unless a fixed mode is selected", async () => {
+  for (const level of [undefined, "auto", "medium"]) {
+    resetWorld();
+    const w = await mountSession(null, undefined, { newSessionCwd: "/workspace" });
+    if (level) await act(async () => { await w.latest.handleThinkingLevelChange(level); });
+    world.holds.push({ match: (method, url) => method === "POST" && url === "/api/agent/new",
+      produce: async () => ({ value: { sessionId: "created" } }) });
+    await act(async () => { await w.latest.resolveUploadHost(); });
+    const [create] = callsTo("POST", "/api/agent/new");
+    assert.equal(create.body.thinkingLevel, level === "medium" ? "medium" : undefined);
+    assert.equal(world.calls.some(({ body }) => body?.type === "set_thinking_level"), false);
+    w.unmount();
+  }
+});
+
+test("a live get_state reporting off is an observed level, not a missing history entry", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  world.agents.set("s1", { running: true, state: { model: SLOW_MODEL, thinkingLevel: "off", observedThinkingLevel: "off" } });
+  world.live.set("s1", liveSnapshot("s1", 0, null));
+  const w = await mountSession("s1");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, "off"]);
+});
+
+test("an older live wrapper defaulting missing thinking to off provides no observation", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  world.agents.set("s1", { running: true, state: { model: SLOW_MODEL, thinkingLevel: "off" } });
+  world.live.set("s1", liveSnapshot("s1", 0, null));
+  const w = await mountSession("s1");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, undefined]);
+});
+
+test("thinking events update only their supplied fields", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+  world.live.set("s1", liveSnapshot("s1", 0, null));
+  const w = await mountSession("s1");
+  const publish = (event) => act(async () => { w.latest.handleAgentEventRef.current(event); });
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1"
+    ? jsonResponse(200, { info: { configuredThinkingLevel: "auto" } }) : undefined;
+  await publish({ type: "thinking_level_changed", thinkingLevel: "high" });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "high"]);
+  await publish({ type: "config_update", configured: "low", thinkingLevel: "off" });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "off"]);
+  await publish({ type: "thinking_level_changed", configured: "auto" });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", undefined]);
+});
+
+test("selected branch restores its thinking pair without inventing legacy off", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { configuredThinkingLevel: "auto", observedThinkingLevel: "low", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+  for (const [leaf, configured, recorded, compat, expected] of [
+    ["fixed", "low", "low", "low", "low"], ["old", undefined, undefined, "low", "low"],
+    ["empty", undefined, undefined, "off", undefined], ["explicit-off", "off", "off", "off", "off"],
+  ]) {
+    world.views.set(`s1:${leaf}:false`, { ...base, configuredThinkingLevel: configured, observedThinkingLevel: recorded, thinkingLevel: compat });
+    await act(async () => { await w.changeLeaf(leaf); });
+    assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [configured, expected], leaf);
+  }
+});
+
+test("returning from a historical branch restores the current mode even with a live wrapper", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { model: SLOW_MODEL, thinkingLevel: "low" } });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  world.views.set("s1:fixed:false", { ...base, configuredThinkingLevel: "low" });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("fixed"); });
+  assert.equal(w.latest.configuredThinkingLevel, "low");
+  await act(async () => { await w.changeLeaf(null); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("only the concrete current native tip returns the thinking controls to live", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { leafId: "old-tip", configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  const historical = { ...base, leafId: "side", configuredThinkingLevel: "high", thinkingLevel: "high" };
+  world.views.set("s1:side:false", historical);
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("side"); });
+  await act(async () => { await w.changeLeaf("side"); });
+  assert.equal(w.latest.thinkingLevelDisabled, true, "the last selected branch is not the native tip");
+  // Another tab appends a non-message entry while this tab is on the side branch.
+  base.leafId = "thinking-entry";
+  for (const id of ["old-tip", base.entryIds.at(-1)]) {
+    await act(async () => { await w.changeLeaf(id); });
+    assert.equal(w.latest.thinkingLevelDisabled, true, `stale tip or last visible message ${id} is not live`);
+  }
+  await act(async () => { await w.changeLeaf("thinking-entry"); });
+  assert.deepEqual([w.latest.thinkingLevelDisabled, w.latest.configuredThinkingLevel], [false, "auto"]);
+  await act(async () => { await w.latest.handleCycleThinkingLevel(); });
+  assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "cycle_thinking_level").length, 1);
+});
+
+test("a failed effective-only readback leaves the configured mode unknown unless superseded", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  const summaryRequest = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1";
+  world.respond = (method, url) => summaryRequest(method, url) ? jsonResponse(503, {}) : undefined;
+  const source = lastEs();
+  await act(async () => { source.emit({ type: "thinking_level_changed", thinkingLevel: "low" }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, "low"]);
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["auto"]);
+  const stale = holdNext(summaryRequest);
+  await act(async () => { source.emit({ type: "thinking_level_changed", thinkingLevel: "medium" }); });
+  await act(async () => { source.emit({ type: "thinking_level_changed", configured: "high", thinkingLevel: "high" }); });
+  await act(async () => { stale.release({}, 503); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+});
+
+test("a pre-compaction history toggle keeps live thinking readback on the same branch", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { model: SLOW_MODEL, thinkingLevel: "medium" } });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  const w = await mountSession("s1");
+  const summary = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", thinkingLevel: "low" }); });
+  await act(async () => { w.latest.togglePreCompactionHistory(); });
+  assert.equal(w.latest.showPreCompactionHistory, true);
+  await act(async () => { summary.release({ info: { configuredThinkingLevel: "low" } }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+});
+
+test("a reconnect observation survives a model-only update but not a newer observation", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "medium" } });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  const w = await mountSession("s1");
+  const source = lastEs();
+  world.agents.get("s1").state.thinkingLevel = "low";
+  for (const newer of [undefined, "high"]) {
+    const summary = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+    await act(async () => { source.dropRecoverably(); source.open(); });
+    await act(async () => { source.emit({ type: "config_update", model: SLOW_MODEL, thinkingLevel: newer }); });
+    await act(async () => { summary.release({ info: { configuredThinkingLevel: "auto", observedThinkingLevel: "low" } }); });
+    assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", newer ?? "low"]);
+  }
+});
+
+test("an effective-only thinking event from another tab restores its pinned mode", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "low" } });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  const w = await mountSession("s1");
+  assert.equal(w.latest.configuredThinkingLevel, "auto");
+  const info = { configuredThinkingLevel: "low", observedThinkingLevel: "low" };
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1"
+    ? jsonResponse(200, { info }) : undefined;
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", thinkingLevel: "low" }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["auto"]);
+
+  const oldSummary = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", thinkingLevel: "low" }); });
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", configured: "auto", thinkingLevel: "high" }); });
+  await act(async () => { oldSummary.release({ info }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "high"]);
+});
+
+test("a native thinking clear with no effective field replaces the old mode from its summary", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "medium" } });
+  const w = await mountSession("s1");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["medium", "medium"]);
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1"
+    ? jsonResponse(200, { info: { thinkingLevel: "off" } }) : undefined;
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed" }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, undefined]);
+});
+
+test("a draft locks its submitted thinking choice until creation completes", async () => {
+  resetWorld();
+  const w = await mountSession(null, undefined, { newSessionCwd: "/workspace" });
+  await act(async () => { await w.latest.handleThinkingLevelChange("medium"); });
+  const create = holdNext((method, url) => method === "POST" && url === "/api/agent/new");
+  let creating;
+  await act(async () => { creating = w.latest.resolveUploadHost(); });
+  assert.equal(callsTo("POST", "/api/agent/new")[0].body.thinkingLevel, "medium");
+  await act(async () => { await w.latest.handleThinkingLevelChange("high"); await w.latest.handleCycleThinkingLevel(); });
+  assert.deepEqual([w.latest.thinkingLevel, w.latest.thinkingLevelPending, w.latest.thinkingLevelDisabled], ["medium", true, true]);
+  await act(async () => { create.release({ sessionId: "created" }); await creating; });
+  assert.equal(w.latest.thinkingLevelDisabled, false);
+  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/created").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["high"]);
+});
+
+test("a historical leaf rejects both thinking controls while branch history loads", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  const branch = { ...base, configuredThinkingLevel: "low", thinkingLevel: "low" };
+  world.views.set("s1:old:false", branch);
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "medium" } });
+  const w = await mountSession("s1");
+  const read = holdNext((method, url) => method === "GET" && url.includes("leafId=old") && !url.includes("sync="));
+  let selecting;
+  await act(async () => { selecting = w.changeLeaf("old"); });
+  await act(async () => {
+    await w.latest.handleThinkingLevelChange("high"); await w.latest.handleCycleThinkingLevel();
+    lastEs().emit({ type: "thinking_level_changed", configured: "auto", thinkingLevel: "high" });
+  });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => ["set_thinking_level", "cycle_thinking_level"].includes(body?.type)), []);
+  await act(async () => { read.release({ context: branch }); await selecting; });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel, w.latest.thinkingLevelDisabled, w.latest.thinkingLevelPending], ["low", "low", true, false]);
+  await act(async () => { await w.changeLeaf(null); });
+  assert.equal(w.latest.thinkingLevelDisabled, false);
+});
+
+test("a hard reconnect retains its late thinking summary when the wrapper is adopted first", async (t) => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "medium" } });
+  world.live.set("s1", { ...liveSnapshot("s1", 0, null), isStreaming: false, isPromptRunning: false });
+  const w = await mountSession("s1");
+  const source = lastEs();
+  const summary = holdNext((method, url) => method === "GET" && url === "/api/sessions/s1?meta=1");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await act(async () => { source.failFatal(); t.mock.timers.tick(1000); });
+  assert.notEqual(lastEs(), source);
+  world.agents.get("s1").state = { thinkingLevel: "low", isStreaming: true };
+  await act(async () => { lastEs().open(); });
+  assert.equal(w.latest.agentRunning, true, "adopt the external run before its summary returns");
+  await act(async () => { summary.release({ info: { configuredThinkingLevel: "auto", observedThinkingLevel: "low" } }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("thinking events from the active wrapper do not replace a historical branch's selection", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  world.views.set("s1:fixed:false", { ...base, configuredThinkingLevel: "low", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("fixed"); });
+  await act(async () => { lastEs().emit({ type: "thinking_level_changed", configured: "auto", thinkingLevel: "high" }); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+});
+
+test("thinking command reads the newly confirmed mode from the session summary", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "medium" } });
+  const w = await mountSession("s1");
+  world.respond = (method, url, body) => {
+    if (body?.type === "set_thinking_level") world.agents.get("s1").state.thinkingLevel = "low";
+    if (method === "GET" && url === "/api/sessions/s1?meta=1") return jsonResponse(200, {
+      info: { configuredThinkingLevel: "auto", observedThinkingLevel: "low", thinkingLevel: "low" },
+    });
+  };
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("after a thinking change an unreadable mode stays unknown and does not prevent a fixed pick", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1"
+    ? jsonResponse(503, {}) : undefined;
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], [undefined, "low"]);
+  await act(async () => { await w.latest.handleThinkingLevelChange("low"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["auto", "low"]);
+});
+
+test("rejected thinking command retains the prior selection and explains why", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "low", thinkingLevel: "low" });
+  const w = await mountSession("s1");
+  world.respond = (_method, _url, body) => body?.type === "set_thinking_level"
+    ? jsonResponse(400, { error: "Unsupported level" }) : undefined;
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+  assert.equal(w.latest.notices.at(-1)?.message, "Unsupported level");
+});
+
+test("an unconfirmed thinking command warns and reads back without replay", async () => {
+  for (const failure of [
+    { status: 504, body: { code: "thinking_level_timeout" } },
+    { status: 503, body: { code: "host_offline", delivery: "unknown", hostOffline: true } },
+    { status: 503, body: { code: "transport_lost" } },
+    { status: 400, body: { code: "session_unresponsive" } },
+  ]) {
+    resetWorld();
+    primeSession("s1", [userMsg("u0", "q")]);
+    Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+    const w = await mountSession("s1");
+    world.respond = (method, url, body) => {
+      if (body?.type === "set_thinking_level") return jsonResponse(failure.status, failure.body);
+      if (method === "GET" && url === "/api/sessions/s1?meta=1") return jsonResponse(200, {
+        info: { configuredThinkingLevel: "auto", observedThinkingLevel: "low", thinkingLevel: "low" },
+      });
+    };
+    await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+    assert.equal(w.latest.notices.at(-1)?.message, translate("agentSession.thinkingChangeUnconfirmed"), failure.body.code);
+    assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+    assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").length, 1);
+    w.unmount();
+  }
+});
+
+test("leaving a chat before its thinking rejection cannot notify the next chat", async () => {
+  resetWorld();
+  for (const id of ["a", "b"]) primeSession(id, [userMsg("u0", id)]);
+  Object.assign(world.sessions.get("b"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  const a = await mountSession("a");
+  let finish;
+  world.holds.push({ match: (_method, _url, body) => body?.type === "set_thinking_level",
+    produce: () => new Promise((resolve) => { finish = resolve; }) });
+  let command;
+  await act(async () => { command = a.latest.handleThinkingLevelChange("high"); await sleep(10); });
+  a.unmount();
+  const b = await mountSession("b");
+  const reads = callsTo("GET", "/api/sessions/a").length;
+  await act(async () => { finish({ status: 504, value: { code: "thinking_level_timeout" } }); await command; });
+  assert.equal(callsTo("GET", "/api/sessions/a").length, reads, "departed command must not refresh or notify");
+  assert.deepEqual([b.latest.configuredThinkingLevel, b.latest.observedThinkingLevel], ["auto", "low"]);
+  assert.deepEqual(b.latest.notices, []);
+});
+
+test("a thinking confirmation arriving after a branch switch cannot overwrite its history", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.views.set("s1:other:false", { ...base, configuredThinkingLevel: "high", thinkingLevel: "high" });
+  const w = await mountSession("s1");
+  let finish;
+  world.holds.push({ match: (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1",
+    produce: () => new Promise((resolve) => { finish = resolve; }) });
+  let command;
+  await act(async () => { command = w.latest.handleThinkingLevelChange("auto"); await sleep(10); });
+  await act(async () => { await w.changeLeaf("other"); });
+  await act(async () => { finish({ value: { info: { configuredThinkingLevel: "auto", thinkingLevel: "low" } } }); await command; });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+  assert.equal(w.latest.thinkingLevelPending, false);
+});
+test("both thinking confirmation reads carry the deadline the picker waits under", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "medium", thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  const signals = [];
+  world.respond = (method, url, _body, init) => {
+    if (method === "GET" && (url === "/api/sessions/s1/state" || url === "/api/sessions/s1?meta=1")) signals.push(init?.signal);
+    return undefined;
+  };
+  await act(async () => { await w.latest.handleThinkingLevelChange("auto"); });
+  assert.equal(signals.length, 2, "the state and metadata reads both confirm the mode");
+  assert.ok(signals.every((signal) => signal instanceof AbortSignal), "a stalled read is aborted at the deadline, not awaited forever");
+  assert.equal(w.latest.thinkingLevelPending, false);
+});
+
+test("the thinking confirmation deadline aborts at its limit and can be cancelled", async () => {
+  const expiring = thinkingConfirmDeadline(5);
+  await sleep(40);
+  assert.equal(expiring.signal.aborted, true);
+  const kept = thinkingConfirmDeadline(5);
+  kept.cancel();
+  await sleep(40);
+  assert.equal(kept.signal.aborted, false, "a read that settled leaves no timer to abort it");
+});
+
+test("sending from a historical branch confirms the live thinking level first", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  const base = world.sessions.get("s1");
+  Object.assign(base, { configuredThinkingLevel: "auto", thinkingLevel: "auto" });
+  world.views.set("s1:other:false", { ...base, configuredThinkingLevel: "high", thinkingLevel: "high" });
+  world.agents.set("s1", { running: true, state: { configuredThinkingLevel: "auto", thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  await act(async () => { await w.changeLeaf("other"); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["high", "high"]);
+  await act(async () => { await w.latest.handleSend("next prompt"); await sleep(30); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
+  assert.deepEqual(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").map(({ body }) => body.level), ["high"],
+    "picking the branch's level is not mistaken for the live session's");
+});
+
+test("cycling thinking reads the mode instead of inferring it from effective low", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "low" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "low" } });
+  const w = await mountSession("s1");
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1"
+    ? jsonResponse(200, { info: { configuredThinkingLevel: "low", thinkingLevel: "low" } }) : undefined;
+  await act(async () => { await w.latest.handleCycleThinkingLevel(); });
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["low", "low"]);
+  assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "cycle_thinking_level").length, 1);
+});
+
+test("model changes refresh effective thinking without inferring a configured mode", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "auto", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { model: SLOW_MODEL, thinkingLevel: "medium" } });
+  const w = await mountSession("s1");
+  world.agents.set("s1", { running: true, state: { model: { provider: "test", id: "new" }, thinkingLevel: "low" } });
+  await act(async () => { lastEs().emit({ type: "model_changed" }); });
+  await settle();
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
+test("reconnect recovers a missed mode change from summary while the wrapper is live", async () => {
+  resetWorld();
+  primeSession("s1", [userMsg("u0", "q")]);
+  Object.assign(world.sessions.get("s1"), { configuredThinkingLevel: "medium", thinkingLevel: "medium" });
+  world.agents.set("s1", { running: true, state: { thinkingLevel: "medium" } });
+  world.live.set("s1", liveSnapshot("s1", 0, null));
+  const w = await mountSession("s1");
+  const es = lastEs();
+  await act(async () => { es.dropRecoverably(); });
+  world.agents.get("s1").state.thinkingLevel = "low";
+  world.respond = (method, url) => method === "GET" && url === "/api/sessions/s1?meta=1"
+    ? jsonResponse(200, { info: { configuredThinkingLevel: "auto", thinkingLevel: "low" } }) : undefined;
+  await act(async () => { es.open(); });
+  await settle();
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel], ["auto", "low"]);
+});
+
 test("idle catch-up cannot overwrite a pending thinking command", async () => {
   resetWorld();
   primeSession("s1", [userMsg("u0", "q")]);
@@ -6227,12 +6713,16 @@ test("idle catch-up cannot overwrite a pending thinking command", async () => {
   });
   let command;
   await act(async () => { command = w.latest.handleThinkingLevelChange("high"); await sleep(20); });
+  assert.equal(w.latest.thinkingLevelPending, true);
+  await act(async () => { await w.latest.handleThinkingLevelChange("high"); });
+  assert.equal(callsTo("POST", "/api/agent/s1").filter(({ body }) => body?.type === "set_thinking_level").length, 1);
   await act(async () => { publishSessionsChanged(["s1"]); });
   await settle();
-  assert.equal(w.latest.thinkingLevel, "high");
+  assert.deepEqual([w.latest.configuredThinkingLevel, w.latest.observedThinkingLevel, w.latest.thinkingLevel], [undefined, "low", "low"]);
   world.agents.set("s1", { running: true, state: { thinkingLevel: "high" } });
   await act(async () => { releaseCommand(); await command; });
   assert.equal(w.latest.thinkingLevel, "high");
+  assert.equal(w.latest.thinkingLevelPending, false);
 });
 
 test("failed cold-read reconnects never issue process-starting registrations", async (t) => {
@@ -6834,6 +7324,34 @@ test("resolving a pooled file owner preserves the live composer until its first 
   view.unmount();
 });
 
+test("a lazily initialized draft shows the live reasoning mode before its first prompt", async () => {
+  resetWorld();
+  const sid = "draft-with-runtime";
+  world.agents.set(sid, { running: true, state: { thinkingLevel: "medium" } });
+  world.respond = (method, url) => method === "GET" && url.startsWith(`/api/sessions/${sid}`) && !url.endsWith("/state")
+    ? jsonResponse(404, { error: "Session not found" }) : undefined;
+  world.holds.push({
+    match: (method, url) => method === "POST" && url === "/api/agent/new",
+    produce: async () => ({ value: { sessionId: sid } }),
+  });
+  let loadPrompt;
+  const view = ownRoot(render(React.createElement(ChatWindow, {
+    session: null, newSessionCwd: "/project", onSystemPromptLoaderChange: (loader) => { loadPrompt = loader; },
+  }), { wrapper: TestRoot }));
+  const picker = () => view.container.querySelector(".composer-thinking-control > button");
+  assert.equal(picker().textContent, "Use omp default");
+  fireEvent.click(picker());
+  fireEvent.click(view.getByRole("menuitemradio", { name: /^medium/ }));
+  await act(async () => { await loadPrompt(); });
+  await act(async () => { lastEs().open(); });
+  assert.ok(world.calls.some(({ url }) => url === `/api/sessions/${sid}?meta=1`), "initial attachment confirmed the runtime selection");
+  assert.equal(callsTo("POST", "/api/agent/new")[0].body.thinkingLevel, "medium");
+  assert.equal(picker().textContent, "Fixed: medium");
+  fireEvent.click(picker());
+  assert.equal(view.getByRole("menuitemradio", { checked: true }).textContent, "medium");
+  view.unmount();
+});
+
 test("nonprompt pooled placement failures are visible once while rejection and frozen retry intent are retained", async () => {
   resetWorld();
   toastCalls.length = 0;
@@ -6933,13 +7451,18 @@ test("the rendered sidebar keeps member-owned legacy sessions accessible beside 
   assert.ok(view.queryByText("Mac conversation"));
   assert.ok(view.queryByText("Worker legacy conversation"), "a member's unmatched physical workspace remains reachable");
   assert.equal(view.queryByRole("button", { name: translate("hosts.addWorkspaceOn", { host: "Worker 1" }) }), null, "existing-session presentation must not expose a member creation target");
-  await act(async () => { fireEvent.click(view.getByRole("button", { name: translate("sessionSidebar.search") })); });
-  await until(() => view.queryByRole("textbox", { name: translate("sessionSidebar.search") }), "the user-opened search field commits");
+  const palette = ownRoot(render(React.createElement(CommandPaletteMount, {
+    onSelectSession: (session) => selected.push(session),
+    onNewSession() {},
+  }), { wrapper: TestRoot }));
+  await act(async () => { window.dispatchEvent(new CustomEvent("omp:open-command-palette", { detail: { tab: "all" } })); });
+  await until(() => palette.queryByTestId("command-palette-input"), "unified session search opens");
   await act(async () => {
-    fireEvent.change(view.getByRole("textbox", { name: translate("sessionSidebar.search") }), { target: { value: "legacy" } });
-    await sleep(30);
+    fireEvent.change(palette.getByTestId("command-palette-input"), { target: { value: "legacy" } });
   });
-  await act(async () => { fireEvent.click(view.getByText("Worker legacy conversation")); });
+  await until(() => palette.queryByTestId("command-palette-session-legacy"), "unified search finds the member session");
+  await act(async () => { fireEvent.click(palette.getByTestId("command-palette-session-legacy")); });
+  palette.unmount();
   assert.deepEqual(selected.map(({ id, hostId, cwd, poolId }) => ({ id, hostId, cwd, poolId })), [
     { id: "legacy", hostId: "h1", cwd: "/legacy", poolId: undefined },
   ]);
@@ -8770,3 +9293,82 @@ test("an offline send follows its held bubble when the worker list arrives befor
   assert.ok(followed > 0, "a committed Send follows the held bubble without waiting for another server frame");
 });
 
+test("a new chat displays defaultModel (main) without sending provider/modelId to /api/agent/new unless manually changed", async () => {
+  resetWorld();
+  world.models = {
+    models: {
+      "commandcode:claude-sonnet-5": "Claude Sonnet 5",
+      "lmn:deepseek-v4.1-flash": "ds41",
+    },
+    modelList: [
+      { id: "claude-sonnet-5", name: "Claude Sonnet 5", provider: "commandcode", thinkingLevels: ["off", "high"] },
+      { id: "deepseek-v4.1-flash", name: "ds41", provider: "lmn", thinkingLevels: ["off", "max"] },
+    ],
+    defaultModel: { provider: "lmn", modelId: "deepseek-v4.1-flash" },
+    thinkingLevels: {
+      "commandcode:claude-sonnet-5": ["off", "high"],
+      "lmn:deepseek-v4.1-flash": ["off", "max"],
+    },
+  };
+  world.holds.push({
+    match: (method, url) => method === "POST" && url === "/api/agent/new",
+    produce: async () => ({ value: { sessionId: "created-main" } }),
+  });
+
+  const w = await mountSession(null, undefined, { newSessionCwd: "/workspace" });
+  await until(
+    () => w.latest.displayModel?.provider === "lmn" && w.latest.displayModel?.modelId === "deepseek-v4.1-flash",
+    "new chat displays the configured defaultModel (main)",
+  );
+
+  await act(async () => {
+    void w.latest.handleSend("hello main");
+    await sleep(50);
+  });
+
+  const created = world.calls.find((call) => call.url === "/api/agent/new");
+  assert.ok(created, "expected POST /api/agent/new");
+  assert.equal("provider" in created.body, false, "must omit provider when model was not manually overridden");
+  assert.equal("modelId" in created.body, false, "must omit modelId when model was not manually overridden");
+  w.unmount();
+});
+
+test("a new chat sends explicit provider/modelId to /api/agent/new after manual handleModelChange", async () => {
+  resetWorld();
+  world.models = {
+    models: {
+      "commandcode:claude-sonnet-5": "Claude Sonnet 5",
+      "lmn:deepseek-v4.1-flash": "ds41",
+    },
+    modelList: [
+      { id: "claude-sonnet-5", name: "Claude Sonnet 5", provider: "commandcode", thinkingLevels: ["off", "high"] },
+      { id: "deepseek-v4.1-flash", name: "ds41", provider: "lmn", thinkingLevels: ["off", "max"] },
+    ],
+    defaultModel: { provider: "lmn", modelId: "deepseek-v4.1-flash" },
+    thinkingLevels: {},
+  };
+  world.holds.push({
+    match: (method, url) => method === "POST" && url === "/api/agent/new",
+    produce: async () => ({ value: { sessionId: "created-override" } }),
+  });
+
+  const w = await mountSession(null, undefined, { newSessionCwd: "/workspace" });
+  await until(
+    () => w.latest.displayModel?.provider === "lmn" && w.latest.displayModel?.modelId === "deepseek-v4.1-flash",
+  );
+
+  await act(async () => {
+    await w.latest.handleModelChange("commandcode", "claude-sonnet-5");
+  });
+  assert.deepEqual(w.latest.displayModel, { provider: "commandcode", modelId: "claude-sonnet-5" });
+
+  await act(async () => {
+    void w.latest.handleSend("hello override");
+    await sleep(50);
+  });
+
+  const created = world.calls.find((call) => call.url === "/api/agent/new");
+  assert.equal(created?.body?.provider, "commandcode");
+  assert.equal(created?.body?.modelId, "claude-sonnet-5");
+  w.unmount();
+});

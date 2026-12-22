@@ -32,6 +32,13 @@ import {
   localDateKey,
 } from "./routines";
 import {
+  ensureEmployeeMemoryFile,
+  getFoxEmployeeTemplate,
+  readEmployeeMemory,
+  resolveFoxEmployee,
+  sanitizeEmployeeSlug,
+} from "./employees";
+import {
   FOX_ACTION_KINDS,
   FoxStoreError,
   type FoxActionKind,
@@ -41,6 +48,8 @@ import {
   type FoxBriefingSnapshot,
   type FoxCriterionStatus,
   type FoxCustomRule,
+  type FoxEmployeeCategory,
+  type FoxEmployeeLiveSummary,
   type FoxEntityKind,
   type FoxEvidenceItem,
   type FoxEvidenceKind,
@@ -60,6 +69,7 @@ import {
   type FoxQuietHoursConfig,
   type FoxRepoGitState,
   type FoxRosterConfig,
+  type FoxRosterProfile,
   type FoxRoutineRecord,
   type FoxRoutineRunResult,
   type FoxRoutineTemplateId,
@@ -197,12 +207,26 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
     quietHoursNeverBlockMissions: true,
   };
 
+  const baseProfilesById = new Map(base.roster.profiles.map((p) => [p.id, p]));
   const rawRoster = isRecord(raw.roster) ? raw.roster : null;
+  const rawProfiles =
+    Array.isArray(rawRoster?.profiles) && rawRoster.profiles.length > 0
+      ? (rawRoster.profiles as FoxRosterProfile[]).map((item) => {
+          const fallback = baseProfilesById.get(item.id);
+          return {
+            ...item,
+            ...(item.builtIn !== undefined ? { builtIn: item.builtIn } : fallback?.builtIn !== undefined ? { builtIn: fallback.builtIn } : {}),
+            ...(item.category !== undefined ? { category: item.category } : fallback?.category !== undefined ? { category: fallback.category } : {}),
+            ...(item.instructions !== undefined ? { instructions: item.instructions } : fallback?.instructions !== undefined ? { instructions: fallback.instructions } : {}),
+            ...(item.boundSkills !== undefined ? { boundSkills: item.boundSkills } : fallback?.boundSkills !== undefined ? { boundSkills: fallback.boundSkills } : {}),
+            ...(item.memoryBank !== undefined ? { memoryBank: item.memoryBank } : fallback?.memoryBank !== undefined ? { memoryBank: fallback.memoryBank } : {}),
+            ...(item.hiredBy === "auto" || item.hiredBy === "manual" ? { hiredBy: item.hiredBy } : {}),
+          };
+        })
+      : base.roster.profiles;
   const roster: FoxRosterConfig = {
     multiPersonaEnabled: rawRoster?.multiPersonaEnabled === true,
-    profiles: Array.isArray(rawRoster?.profiles) && rawRoster.profiles.length > 0
-      ? (rawRoster.profiles as FoxRosterConfig["profiles"])
-      : base.roster.profiles,
+    profiles: rawProfiles,
   };
 
   const rawUsage = isRecord(raw.proactiveUsage) ? raw.proactiveUsage : null;
@@ -252,6 +276,11 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
         status,
         lastOutputPreview: typeof item.lastOutputPreview === "string" ? item.lastOutputPreview : "",
         changedFiles: Array.isArray(item.changedFiles) ? item.changedFiles.filter((f): f is string => typeof f === "string") : [],
+        ...(typeof item.employeeId === "string" ? { employeeId: item.employeeId } : {}),
+        ...(typeof item.employeeName === "string" ? { employeeName: item.employeeName } : {}),
+        ...(typeof item.employeeSlug === "string" ? { employeeSlug: item.employeeSlug } : {}),
+        ...(item.lastHeadSha === null || typeof item.lastHeadSha === "string" ? { lastHeadSha: item.lastHeadSha } : {}),
+        ...(typeof item.handoffFrom === "string" ? { handoffFrom: item.handoffFrom } : {}),
         createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : 0,
         updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
         ...(typeof item.archivedAt === "number" && Number.isFinite(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
@@ -282,6 +311,9 @@ function normalizePersistedState(raw: unknown): PersistedFoxState {
         ...(typeof item.projectRoot === "string" ? { projectRoot: item.projectRoot } : {}),
         ...(typeof item.projectName === "string" ? { projectName: item.projectName } : {}),
         ...(item.branch === null || typeof item.branch === "string" ? { branch: item.branch } : {}),
+        ...(typeof item.employeeId === "string" ? { employeeId: item.employeeId } : {}),
+        ...(typeof item.employeeName === "string" ? { employeeName: item.employeeName } : {}),
+        ...(typeof item.employeeSlug === "string" ? { employeeSlug: item.employeeSlug } : {}),
         title: item.title,
         summary: item.summary,
         ...(Array.isArray(item.changedFiles) ? { changedFiles: item.changedFiles.filter((f): f is string => typeof f === "string") } : {}),
@@ -941,6 +973,11 @@ export function upsertFoxProjectWorker(input: {
   status?: FoxProjectWorkerStatus;
   lastOutputPreview?: string;
   changedFiles?: string[];
+  employeeId?: string;
+  employeeName?: string;
+  employeeSlug?: string;
+  lastHeadSha?: string | null;
+  handoffFrom?: string;
 }): FoxProjectWorkerBinding {
   const canonicalRoot = canonicalizePhysicalPath(input.projectRoot);
   const hostId = input.hostId?.trim() || LOCAL_HOST_ID;
@@ -978,6 +1015,11 @@ export function upsertFoxProjectWorker(input: {
       status: input.status ?? existing?.status ?? "running",
       lastOutputPreview: (input.lastOutputPreview ?? existing?.lastOutputPreview ?? "").slice(0, 1000),
       changedFiles: input.changedFiles ?? existing?.changedFiles ?? [],
+      ...(input.employeeId !== undefined ? { employeeId: input.employeeId } : existing?.employeeId ? { employeeId: existing.employeeId } : {}),
+      ...(input.employeeName !== undefined ? { employeeName: input.employeeName } : existing?.employeeName ? { employeeName: existing.employeeName } : {}),
+      ...(input.employeeSlug !== undefined ? { employeeSlug: input.employeeSlug } : existing?.employeeSlug ? { employeeSlug: existing.employeeSlug } : {}),
+      ...(input.lastHeadSha !== undefined ? { lastHeadSha: input.lastHeadSha } : existing?.lastHeadSha !== undefined ? { lastHeadSha: existing.lastHeadSha } : {}),
+      ...(input.handoffFrom !== undefined ? { handoffFrom: input.handoffFrom } : existing?.handoffFrom ? { handoffFrom: existing.handoffFrom } : {}),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
@@ -992,7 +1034,7 @@ export function upsertFoxProjectWorker(input: {
 
 export function updateFoxProjectWorker(
   workerIdOrSessionId: string,
-  patch: Partial<Pick<FoxProjectWorkerBinding, "taskSummary" | "status" | "lastOutputPreview" | "changedFiles" | "cwd" | "branch" | "isWorktree" | "readOnly" | "archivedAt" | "missionId" | "parentSessionId">>,
+  patch: Partial<Pick<FoxProjectWorkerBinding, "taskSummary" | "status" | "lastOutputPreview" | "changedFiles" | "cwd" | "branch" | "isWorktree" | "readOnly" | "archivedAt" | "missionId" | "parentSessionId" | "employeeId" | "employeeName" | "employeeSlug" | "lastHeadSha" | "handoffFrom">>,
 ): FoxProjectWorkerBinding | null {
   return withLockedFoxState((state) => {
     const idx = state.projectWorkers.findIndex(
@@ -1013,6 +1055,11 @@ export function updateFoxProjectWorker(
       ...(patch.archivedAt !== undefined ? { archivedAt: patch.archivedAt } : {}),
       ...(patch.missionId !== undefined ? { missionId: patch.missionId } : {}),
       ...(patch.parentSessionId !== undefined ? { parentSessionId: patch.parentSessionId } : {}),
+      ...(patch.employeeId !== undefined ? { employeeId: patch.employeeId } : {}),
+      ...(patch.employeeName !== undefined ? { employeeName: patch.employeeName } : {}),
+      ...(patch.employeeSlug !== undefined ? { employeeSlug: patch.employeeSlug } : {}),
+      ...(patch.lastHeadSha !== undefined ? { lastHeadSha: patch.lastHeadSha } : {}),
+      ...(patch.handoffFrom !== undefined ? { handoffFrom: patch.handoffFrom } : {}),
       updatedAt: Date.now(),
     };
     state.projectWorkers[idx] = updated;
@@ -1110,6 +1157,9 @@ export function appendFoxInboxEvent(
       ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
       ...(input.projectName ? { projectName: input.projectName } : {}),
       ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      ...(input.employeeId ? { employeeId: input.employeeId } : {}),
+      ...(input.employeeName ? { employeeName: input.employeeName } : {}),
+      ...(input.employeeSlug ? { employeeSlug: input.employeeSlug } : {}),
       title: input.title.slice(0, 160),
       summary: input.summary.slice(0, 800),
       ...(input.changedFiles ? { changedFiles: input.changedFiles.slice(0, 20) } : {}),
@@ -1197,6 +1247,39 @@ function summarizeMissionsWithLiveLineage(
   });
 }
 
+export function summarizeEmployeesLive(
+  state: PersistedFoxState,
+  projectWorkers: FoxProjectWorkerLiveSummary[],
+): FoxEmployeeLiveSummary[] {
+  return state.roster.profiles.map((profile) => {
+    const active = projectWorkers.filter(
+      (w) =>
+        w.employeeId === profile.id ||
+        (!w.employeeId && w.employeeSlug === profile.persona.slug),
+    );
+    const unreadInboxCount = state.inbox.filter(
+      (ev) => !ev.read && (ev.employeeId === profile.id || ev.employeeSlug === profile.persona.slug),
+    ).length;
+    const mem = readEmployeeMemory(profile.persona.slug);
+    return {
+      ...profile,
+      activeWorkersCount: active.length,
+      runningWorkersCount: active.filter((w) => w.running).length,
+      unreadInboxCount,
+      activeWorkers: active.slice(0, 12).map((w) => ({
+        workerId: w.workerId,
+        sessionId: w.sessionId,
+        projectName: w.projectName,
+        projectRoot: w.projectRoot,
+        status: w.status,
+        branch: w.branch,
+        updatedAt: w.updatedAt,
+      })),
+      ...(mem.preview ? { memoryPreview: mem.preview } : {}),
+    };
+  });
+}
+
 export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
   const state = readStateFromDisk();
   let sessions: SessionInfo[] = [];
@@ -1256,6 +1339,8 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
       };
     });
 
+  const employees = summarizeEmployeesLive(state, projectWorkers);
+
   return {
     primary: state.primary,
     workspaceDir: getFoxWorkspaceDir(),
@@ -1268,6 +1353,8 @@ export async function buildFoxStateSnapshot(): Promise<FoxStateSnapshot> {
     projectWorkers,
     inbox: state.inbox.slice(0, MAX_SNAPSHOT_INBOX_EVENTS),
     unreadInboxCount,
+    multiPersonaEnabled: state.roster.multiPersonaEnabled,
+    employees,
   };
 }
 
@@ -1721,6 +1808,9 @@ export async function buildWorkerLiveSnapshot(sessionId: string): Promise<FoxWor
       branch: binding.branch,
       isWorktree: binding.isWorktree,
       ...(binding.readOnly !== undefined ? { readOnly: binding.readOnly } : {}),
+      ...(binding.employeeId ? { employeeId: binding.employeeId } : {}),
+      ...(binding.employeeName ? { employeeName: binding.employeeName } : {}),
+      ...(binding.employeeSlug ? { employeeSlug: binding.employeeSlug } : {}),
       status: binding.status,
       unreadCount,
     } : {}),
@@ -1812,6 +1902,268 @@ export function updateFoxRosterConfig(patch: {
     }
     state.roster = nextRoster;
     return { next: state, result: toSettingsSnapshot(state) };
+  });
+}
+
+export function listFoxEmployees(): FoxRosterProfile[] {
+  return readStateFromDisk().roster.profiles;
+}
+
+export function getFoxEmployee(idOrSlug: string): FoxRosterProfile | null {
+  return resolveFoxEmployee(idOrSlug, readStateFromDisk().roster.profiles);
+}
+
+function normalizeStringArray(values: unknown, max = 32): string[] | undefined {
+  if (!Array.isArray(values)) return undefined;
+  const cleaned = [...new Set(
+    values
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => v.trim())
+      .filter(Boolean),
+  )].slice(0, max);
+  return cleaned;
+}
+
+export function hireFoxEmployee(input: {
+  templateId?: string;
+  name?: string;
+  slug?: string;
+  role?: string;
+  category?: FoxEmployeeCategory;
+  instructions?: string;
+  defaultReadOnly?: boolean;
+  defaultModel?: string;
+  ompAgentName?: string;
+  boundSkills?: string[];
+  allowedProjects?: string[];
+  accentToken?: string;
+  avatarVariant?: string;
+  hiredBy?: "auto" | "manual";
+}): { employee: FoxRosterProfile; settings: FoxSettingsSnapshot } {
+  const tpl = input.templateId ? getFoxEmployeeTemplate(input.templateId) : null;
+  if (input.templateId && !tpl) {
+    throw new FoxStoreError(404, "employee_template_not_found", `Unknown employee template: ${input.templateId}`);
+  }
+
+  const name = (input.name?.trim() || tpl?.name || "").slice(0, 80);
+  const rawSlug = input.slug?.trim() || tpl?.slug || name;
+  const slug = sanitizeEmployeeSlug(rawSlug);
+  const role = (input.role?.trim() || tpl?.role || "").slice(0, 240);
+  if (!name || !role) {
+    throw new FoxStoreError(400, "invalid_employee", "Employee name and role are required.");
+  }
+  if (slug === "fox") {
+    throw new FoxStoreError(400, "reserved_employee_slug", "The slug 'fox' is reserved for Primary FOX.");
+  }
+
+  const now = Date.now();
+  return withLockedFoxState((state) => {
+    const existingBySlug = state.roster.profiles.find(
+      (p) => p.persona.slug.toLowerCase() === slug,
+    );
+    if (existingBySlug) {
+      // If a built-in template profile was disabled (e.g. fox-reviewer or fox-ops), hiring re-enables & updates it cleanly.
+      if (existingBySlug.builtIn && !existingBySlug.enabled) {
+        const reactivated: FoxRosterProfile = {
+          ...existingBySlug,
+          enabled: true,
+          name,
+          role,
+          defaultReadOnly: input.defaultReadOnly ?? tpl?.defaultReadOnly ?? existingBySlug.defaultReadOnly,
+          ...(input.category ?? tpl?.category ? { category: input.category ?? tpl?.category } : {}),
+          ...(input.instructions !== undefined || tpl?.instructions ? { instructions: (input.instructions ?? tpl?.instructions ?? "").slice(0, 4000) } : {}),
+          ...(input.defaultModel !== undefined ? { defaultModel: input.defaultModel.trim() || undefined } : {}),
+          ...(input.ompAgentName !== undefined ? { ompAgentName: input.ompAgentName.trim() || undefined } : {}),
+          ...(input.boundSkills !== undefined || tpl?.boundSkills ? { boundSkills: normalizeStringArray(input.boundSkills) ?? tpl?.boundSkills } : {}),
+          ...(input.allowedProjects !== undefined ? { allowedProjects: normalizeStringArray(input.allowedProjects) } : {}),
+          memoryBank: existingBySlug.memoryBank ?? `employee:${slug}`,
+          hiredBy: input.hiredBy ?? "manual",
+          hiredAt: existingBySlug.hiredAt ?? now,
+          updatedAt: now,
+        };
+        state.roster = {
+          multiPersonaEnabled: true,
+          profiles: state.roster.profiles.map((p) => (p.id === existingBySlug.id ? reactivated : p)),
+        };
+        ensureEmployeeMemoryFile(reactivated);
+        return { next: state, result: { employee: reactivated, settings: toSettingsSnapshot(state) } };
+      }
+      throw new FoxStoreError(409, "employee_slug_exists", `An AI employee with @${slug} is already hired.`);
+    }
+
+    const baseId = `emp-${slug}`;
+    const uniqueId = state.roster.profiles.some((p) => p.id === baseId)
+      ? `${baseId}-${randomUUID().slice(0, 4)}`
+      : baseId;
+
+    const employee: FoxRosterProfile = {
+      id: uniqueId,
+      name,
+      role,
+      persona: {
+        slug,
+        accentToken: input.accentToken?.trim() || tpl?.accentToken || "--accent",
+        avatarVariant: input.avatarVariant?.trim() || tpl?.avatarVariant || "user",
+      },
+      defaultReadOnly: input.defaultReadOnly ?? tpl?.defaultReadOnly ?? false,
+      enabled: true,
+      builtIn: false,
+      category: input.category ?? tpl?.category ?? "custom",
+      ...(input.instructions !== undefined || tpl?.instructions
+        ? { instructions: (input.instructions ?? tpl?.instructions ?? "").trim().slice(0, 4000) }
+        : {}),
+      ...(input.defaultModel?.trim() ? { defaultModel: input.defaultModel.trim() } : {}),
+      ...(input.ompAgentName?.trim() ? { ompAgentName: input.ompAgentName.trim() } : {}),
+      boundSkills: normalizeStringArray(input.boundSkills) ?? tpl?.boundSkills ?? [],
+      ...(input.allowedProjects ? { allowedProjects: normalizeStringArray(input.allowedProjects) } : {}),
+      memoryBank: `employee:${slug}`,
+      hiredBy: input.hiredBy ?? "manual",
+      hiredAt: now,
+      updatedAt: now,
+    };
+
+    ensureEmployeeMemoryFile(employee);
+    state.roster = {
+      multiPersonaEnabled: true,
+      profiles: [...state.roster.profiles, employee],
+    };
+    return { next: state, result: { employee, settings: toSettingsSnapshot(state) } };
+  });
+}
+
+export function updateFoxEmployee(
+  id: string,
+  patch: {
+    name?: string;
+    role?: string;
+    category?: FoxEmployeeCategory;
+    instructions?: string;
+    defaultReadOnly?: boolean;
+    defaultModel?: string | null;
+    ompAgentName?: string | null;
+    boundSkills?: string[];
+    allowedProjects?: string[];
+    enabled?: boolean;
+    accentToken?: string;
+    avatarVariant?: string;
+  },
+): { employee: FoxRosterProfile; settings: FoxSettingsSnapshot } {
+  return withLockedFoxState((state) => {
+    const idx = state.roster.profiles.findIndex(
+      (p) => p.id === id || p.persona.slug.toLowerCase() === id.replace(/^@+/, "").toLowerCase(),
+    );
+    if (idx < 0) {
+      throw new FoxStoreError(404, "employee_not_found", `Employee not found: ${id}`);
+    }
+    const current = state.roster.profiles[idx];
+    const nextEnabled =
+      current.id === "fox-coordinator"
+        ? true
+        : typeof patch.enabled === "boolean"
+          ? patch.enabled
+          : current.enabled;
+    const updated: FoxRosterProfile = {
+      ...current,
+      name: typeof patch.name === "string" && patch.name.trim() ? patch.name.trim().slice(0, 80) : current.name,
+      role: typeof patch.role === "string" && patch.role.trim() ? patch.role.trim().slice(0, 240) : current.role,
+      enabled: nextEnabled,
+      defaultReadOnly: typeof patch.defaultReadOnly === "boolean" ? patch.defaultReadOnly : current.defaultReadOnly,
+      ...(patch.category ? { category: patch.category } : {}),
+      ...(typeof patch.instructions === "string" ? { instructions: patch.instructions.trim().slice(0, 4000) } : {}),
+      ...(patch.defaultModel === null
+        ? { defaultModel: undefined }
+        : typeof patch.defaultModel === "string"
+          ? { defaultModel: patch.defaultModel.trim() || undefined }
+          : {}),
+      ...(patch.ompAgentName === null
+        ? { ompAgentName: undefined }
+        : typeof patch.ompAgentName === "string"
+          ? { ompAgentName: patch.ompAgentName.trim() || undefined }
+          : {}),
+      ...(patch.boundSkills !== undefined ? { boundSkills: normalizeStringArray(patch.boundSkills) } : {}),
+      ...(patch.allowedProjects !== undefined ? { allowedProjects: normalizeStringArray(patch.allowedProjects) } : {}),
+      persona: {
+        ...current.persona,
+        ...(patch.accentToken?.trim() ? { accentToken: patch.accentToken.trim() } : {}),
+        ...(patch.avatarVariant?.trim() ? { avatarVariant: patch.avatarVariant.trim() } : {}),
+      },
+      updatedAt: Date.now(),
+    };
+    state.roster = {
+      ...state.roster,
+      profiles: state.roster.profiles.map((p, i) => (i === idx ? updated : p)),
+    };
+    ensureEmployeeMemoryFile(updated);
+    return { next: state, result: { employee: updated, settings: toSettingsSnapshot(state) } };
+  });
+}
+
+export function fireFoxEmployee(id: string): {
+  removed: boolean;
+  disabledOnly?: boolean;
+  archivedWorkers: number;
+  settings: FoxSettingsSnapshot;
+} {
+  return withLockedFoxState<{
+    removed: boolean;
+    disabledOnly?: boolean;
+    archivedWorkers: number;
+    settings: FoxSettingsSnapshot;
+  }>((state) => {
+    const idx = state.roster.profiles.findIndex(
+      (p) => p.id === id || p.persona.slug.toLowerCase() === id.replace(/^@+/, "").toLowerCase(),
+    );
+    if (idx < 0) {
+      throw new FoxStoreError(404, "employee_not_found", `Employee not found: ${id}`);
+    }
+    const target = state.roster.profiles[idx];
+    if (target.id === "fox-coordinator") {
+      throw new FoxStoreError(400, "coordinator_protected", "Primary FOX cannot be fired.");
+    }
+
+    const now = Date.now();
+    let archivedWorkers = 0;
+    state.projectWorkers = state.projectWorkers.map((w) => {
+      if (
+        w.status !== "archived" &&
+        (w.employeeId === target.id || w.employeeSlug === target.persona.slug)
+      ) {
+        archivedWorkers += 1;
+        return { ...w, status: "archived", archivedAt: now, updatedAt: now };
+      }
+      return w;
+    });
+
+    if (target.builtIn) {
+      state.roster = {
+        ...state.roster,
+        profiles: state.roster.profiles.map((p, i) =>
+          i === idx ? { ...p, enabled: false, updatedAt: now } : p,
+        ),
+      };
+      return {
+        next: state,
+        result: {
+          removed: false,
+          disabledOnly: true,
+          archivedWorkers,
+          settings: toSettingsSnapshot(state),
+        },
+      };
+    }
+
+    state.roster = {
+      ...state.roster,
+      profiles: state.roster.profiles.filter((_, i) => i !== idx),
+    };
+    return {
+      next: state,
+      result: {
+        removed: true,
+        archivedWorkers,
+        settings: toSettingsSnapshot(state),
+      },
+    };
   });
 }
 

@@ -1,11 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const appRoot = path.resolve(import.meta.dirname, "..");
 const genRoot = path.join(appRoot, "src-tauri", "gen");
 const args = new Set(process.argv.slice(2));
-const runAndroid = args.has("--android") || (!args.has("--android") && !args.has("--ios"));
-const runIos = args.has("--ios") || (!args.has("--android") && !args.has("--ios"));
+const runAndroid = args.size === 0 || args.has("--android");
 
 function configureAndroid() {
   const androidRoot = path.join(genRoot, "android");
@@ -33,6 +32,14 @@ function configureAndroid() {
     throw new Error(`AndroidManifest.xml not found at ${manifestPath}`);
   }
   let manifest = readFileSync(manifestPath, "utf8");
+
+  copyFileSync(
+    path.join(appRoot, "android", "MainActivity.kt"),
+    path.join(androidRoot, "app", "src", "main", "java", "dev", "foxnio", "client", "MainActivity.kt"),
+  );
+  if (!manifest.includes("android:windowSoftInputMode")) {
+    manifest = manifest.replace("<activity", '<activity android:windowSoftInputMode="adjustResize"');
+  }
 
   for (const perm of [
     "android.permission.INTERNET",
@@ -65,71 +72,7 @@ function configureAndroid() {
   }
 
   writeFileSync(manifestPath, manifest, "utf8");
-  console.log("[configure-mobile] Configured Android network_security_config & manifest.");
-}
-
-function findInfoPlists(dir, found = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "build" || entry.name === "Pods" || entry.name === ".git") continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) findInfoPlists(full, found);
-    else if (entry.name === "Info.plist") found.push(full);
-  }
-  return found;
-}
-
-function patchInfoPlist(plistPath) {
-  let plist = readFileSync(plistPath, "utf8");
-  if (!plist.includes("</dict>")) return;
-
-  if (!plist.includes("NSAppTransportSecurity")) {
-    const atsBlock = `\t<key>NSAppTransportSecurity</key>
-\t<dict>
-\t\t<key>NSAllowsLocalNetworking</key>
-\t\t<true/>
-\t</dict>\n`;
-    plist = plist.replace(/<\/dict>\s*<\/plist>\s*$/, `${atsBlock}</dict>\n</plist>\n`);
-  } else if (!plist.includes("NSAllowsLocalNetworking")) {
-    plist = plist.replace(
-      /<key>NSAppTransportSecurity<\/key>\s*<dict>/,
-      `<key>NSAppTransportSecurity</key>\n\t<dict>\n\t\t<key>NSAllowsLocalNetworking</key>\n\t\t<true/>`,
-    );
-  }
-
-  if (!plist.includes("<string>foxnio</string>")) {
-    const urlTypesBlock = `\t<key>CFBundleURLTypes</key>
-\t<array>
-\t\t<dict>
-\t\t\t<key>CFBundleURLName</key>
-\t\t\t<string>dev.foxnio.client</string>
-\t\t\t<key>CFBundleURLSchemes</key>
-\t\t\t<array>
-\t\t\t\t<string>foxnio</string>
-\t\t\t</array>
-\t\t</dict>
-\t</array>\n`;
-    plist = plist.replace(/<\/dict>\s*<\/plist>\s*$/, `${urlTypesBlock}</dict>\n</plist>\n`);
-  }
-
-  writeFileSync(plistPath, plist, "utf8");
-  console.log(`[configure-mobile] Patched iOS plist: ${path.relative(appRoot, plistPath)}`);
-}
-
-function configureIos() {
-  const appleRoot = path.join(genRoot, "apple");
-  if (!existsSync(appleRoot)) {
-    console.log("[configure-mobile] src-tauri/gen/apple not found yet; skipping iOS patching.");
-    return;
-  }
-  const plists = findInfoPlists(appleRoot);
-  if (plists.length === 0) {
-    console.log("[configure-mobile] No Info.plist found under src-tauri/gen/apple.");
-    return;
-  }
-  for (const plist of plists) {
-    patchInfoPlist(plist);
-  }
+  console.log("[configure-mobile] Configured Android activity, network security and manifest.");
 }
 
 if (runAndroid) configureAndroid();
-if (runIos) configureIos();

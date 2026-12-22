@@ -17,6 +17,7 @@ const SHELL_TIMEOUT_SECS: u64 = 30;
 #[derive(Debug, Clone)]
 pub struct ShellResult {
     pub exit_code: i32,
+    pub truncated: bool,
     pub output: String,
     pub cwd: PathBuf,
 }
@@ -91,7 +92,8 @@ pub async fn exec_shell(
     let fut = run_script(&mut ctx, command);
     match tokio::time::timeout(Duration::from_secs(SHELL_TIMEOUT_SECS), fut).await {
         Ok((code, mut output)) => {
-            if output.len() > MAX_SHELL_OUTPUT_BYTES {
+            let truncated = output.len() > MAX_SHELL_OUTPUT_BYTES;
+            if truncated {
                 let mut cut = MAX_SHELL_OUTPUT_BYTES;
                 while !output.is_char_boundary(cut) && cut > 0 {
                     cut -= 1;
@@ -101,12 +103,14 @@ pub async fn exec_shell(
             }
             ShellResult {
                 exit_code: code,
+                truncated,
                 output,
                 cwd: ctx.cwd,
             }
         }
         Err(_) => ShellResult {
             exit_code: 124,
+            truncated: false,
             output: "Command timed out after 30s".to_string(),
             cwd: ctx.cwd,
         },

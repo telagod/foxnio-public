@@ -619,7 +619,13 @@ function close(client: Client, streamId: number): void {
 
 function dropClient(client: Client): void {
   clients.delete(client);
-  for (const streamId of [...client.streams.keys()]) close(client, streamId);
+  // Closing the SSE connection drops all of its subscriptions. Avoid starting
+  // unsubscribe requests from a WebView that is already leaving the page.
+  const disconnect = mode === "sse" && client.streams.size === subscriptions.size;
+  for (const stream of client.streams.values()) {
+    if (disconnect) release(stream);
+    else close(client, stream.streamId);
+  }
   // A closed tab's uploads cannot be sent with any prompt.
   for (const upload of [...uploads.values()]) if (upload.client === client) abortUpload(upload.id);
 }

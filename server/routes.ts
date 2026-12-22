@@ -28,6 +28,9 @@ import * as filesPath from "@/app/api/files/[...path]/route";
 import * as foxApprovalsIdDecide from "@/app/api/fox/approvals/[id]/decide/route";
 import * as foxApprovals from "@/app/api/fox/approvals/route";
 import * as foxBriefing from "@/app/api/fox/briefing/route";
+import * as foxEmployeesIdDispatch from "@/app/api/fox/employees/[id]/dispatch/route";
+import * as foxEmployeesId from "@/app/api/fox/employees/[id]/route";
+import * as foxEmployees from "@/app/api/fox/employees/route";
 import * as foxInbox from "@/app/api/fox/inbox/route";
 import * as foxMemory from "@/app/api/fox/memory/route";
 import * as foxMissionsIdEvidence from "@/app/api/fox/missions/[id]/evidence/route";
@@ -165,6 +168,9 @@ export const ROUTE_MODULES: Record<string, RouteModule> = {
   "fox/approvals/[id]/decide": foxApprovalsIdDecide,
   "fox/approvals": foxApprovals,
   "fox/briefing": foxBriefing,
+  "fox/employees/[id]/dispatch": foxEmployeesIdDispatch,
+  "fox/employees/[id]": foxEmployeesId,
+  "fox/employees": foxEmployees,
   "fox/inbox": foxInbox,
   "fox/memory": foxMemory,
   "fox/missions/[id]/evidence": foxMissionsIdEvidence,

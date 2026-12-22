@@ -31,7 +31,7 @@ interface RuntimeInfo {
   embeddedCore?: EmbeddedCoreStatus;
 }
 
-const isZh = typeof navigator !== "undefined" && /^zh/i.test(navigator.language || "");
+const isZh = document.documentElement.lang === "zh-CN";
 
 const TEXT = {
   backToWorkspace: isZh ? "返回工作台" : "Back to Workspace",
@@ -153,9 +153,6 @@ const loginSubmitBtn = document.getElementById("login-submit") as HTMLButtonElem
 
 let localAlreadyActiveAndRunning = false;
 let embeddedAlreadyActive = false;
-let addDrawerOpen = false;
-let lastRuntime: RuntimeInfo | null = null;
-let lastServers: PublicServerProfile[] = [];
 
 function showBanner(message: string, kind: "ok" | "error" | "info" = "info"): void {
   statusBanner.textContent = message;
@@ -227,12 +224,8 @@ function setTab(mode: "pair" | "login"): void {
 }
 
 function setAddDrawerOpen(open: boolean): void {
-  addDrawerOpen = open;
   addRemotePanel.classList.toggle("hidden", !open);
   toggleAddBtn.setAttribute("aria-expanded", String(open));
-  if (lastRuntime) {
-    renderServers(lastServers, lastRuntime);
-  }
 }
 
 function renderServers(servers: PublicServerProfile[], runtime: RuntimeInfo): void {
@@ -249,18 +242,6 @@ function renderServers(servers: PublicServerProfile[], runtime: RuntimeInfo): vo
     msg.className = "remote-empty-text";
     msg.textContent = runtime.isDesktop ? TEXT.emptyServers : TEXT.emptyMobileServers;
     empty.append(msg);
-
-    if (!addDrawerOpen) {
-      const quickAdd = document.createElement("button");
-      quickAdd.type = "button";
-      quickAdd.className = "btn btn-subtle btn-sm";
-      quickAdd.textContent = `+ ${TEXT.addRemoteBtn}`;
-      quickAdd.addEventListener("click", () => {
-        setAddDrawerOpen(true);
-        pairUriInput.focus();
-      });
-      empty.append(quickAdd);
-    }
 
     serversList.append(empty);
     return;
@@ -371,6 +352,7 @@ function renderRuntime(runtime: RuntimeInfo): void {
   const active = runtime.activeServer;
   const localActive = Boolean(active?.isLocal && !active.isEmbedded);
   const embeddedActive = Boolean(active?.isEmbedded);
+  document.querySelector(".shell-footnote")?.classList.toggle("hidden", embeddedActive);
   const remoteActive = Boolean(active && !active.isLocal && !active.isEmbedded);
 
   runtimeKicker.textContent = runtime.isDesktop ? TEXT.localKicker : TEXT.embeddedKicker;
@@ -445,9 +427,6 @@ async function loadState(): Promise<void> {
       apiJson<{ servers: PublicServerProfile[] }>("/_foxnio/api/servers"),
     ]);
 
-    lastRuntime = runtime;
-    lastServers = serversData.servers;
-
     platformPill.textContent = `${formatPlatformLabel(runtime.platform)} · v${runtime.appVersion}`;
     openWorkspaceBtn.classList.toggle("hidden", !runtime.activeServer);
 
@@ -500,14 +479,16 @@ pairUriInput.addEventListener("input", () => {
 });
 
 toggleAddBtn.addEventListener("click", () => {
-  setAddDrawerOpen(!addDrawerOpen);
-  if (addDrawerOpen) {
-    pairUriInput.focus();
+  const opening = addRemotePanel.classList.contains("hidden");
+  setAddDrawerOpen(opening);
+  if (opening) {
+    (pairForm.classList.contains("hidden") ? loginUrlInput : pairUriInput).focus();
   }
 });
 
 closeAddBtn.addEventListener("click", () => {
   setAddDrawerOpen(false);
+  toggleAddBtn.focus();
 });
 
 tabPair.addEventListener("click", () => setTab("pair"));
@@ -586,8 +567,8 @@ pairForm.addEventListener("submit", async (event) => {
 
 probeBtn.addEventListener("click", async () => {
   clearBanner();
+  if (!loginUrlInput.reportValidity()) return;
   const url = loginUrlInput.value.trim();
-  if (!url) return;
   probeBtn.disabled = true;
   try {
     const res = await apiJson<{ reachable: boolean; version?: string; authRequired?: boolean; error?: string }>(

@@ -420,3 +420,149 @@ test("ModelRolesPanel renders Judge role row prioritizing System-1 judgeModels a
     globalThis.fetch = originalFetch;
   }
 });
+
+test("resolveDefaultModelFromRole handles provider/id:effort, nested slashes, Ollama tags, comma fallbacks, and bare IDs", () => {
+  const models = [
+    { provider: "commandcode", id: "claude-sonnet-5" },
+    { provider: "lmn", id: "deepseek-v4.1-flash" },
+    { provider: "lmn", id: "windsurf/swe-2-1" },
+    { provider: "local", id: "qwen2.5:14b" },
+    { provider: "openrouter", id: "deepseek/r1:free" },
+  ];
+
+  assert.deepEqual(
+    helpers.resolveDefaultModelFromRole(models, "lmn/deepseek-v4.1-flash:max"),
+    { provider: "lmn", modelId: "deepseek-v4.1-flash" },
+  );
+  assert.deepEqual(
+    helpers.resolveDefaultModelFromRole(models, "LMN/windsurf/swe-2-1:xhigh"),
+    { provider: "lmn", modelId: "windsurf/swe-2-1" },
+  );
+  assert.deepEqual(
+    helpers.resolveDefaultModelFromRole(models, "local/qwen2.5:14b:high"),
+    { provider: "local", modelId: "qwen2.5:14b" },
+  );
+  assert.deepEqual(
+    helpers.resolveDefaultModelFromRole(models, "openrouter/deepseek/r1:free"),
+    { provider: "openrouter", modelId: "deepseek/r1:free" },
+  );
+  assert.deepEqual(
+    helpers.resolveDefaultModelFromRole(models, "missing/model:high, lmn/windsurf/swe-2-1:medium"),
+    { provider: "lmn", modelId: "windsurf/swe-2-1" },
+  );
+  assert.deepEqual(
+    helpers.resolveDefaultModelFromRole(models, "deepseek-v4.1-flash:high"),
+    { provider: "lmn", modelId: "deepseek-v4.1-flash" },
+  );
+  assert.equal(helpers.resolveDefaultModelFromRole(models, "missing/unknown:high"), null);
+  assert.equal(helpers.resolveDefaultModelFromRole(models, undefined), null);
+});
+
+test("ModelRolesPanel fires onRolesSaved on save and not on initial load", async () => {
+  const originalFetch = globalThis.fetch;
+  const savedCallbacks = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url) === "/api/model-roles" && (!init.method || init.method === "GET")) {
+      return Response.json({
+        path: "/tmp/config.yml",
+        roles: { default: "anthropic/claude-sonnet-4-5" },
+      });
+    }
+    if (String(url) === "/api/model-roles" && init.method === "PUT") {
+      const parsed = JSON.parse(String(init.body ?? "{}"));
+      return Response.json({ success: true, roles: parsed.roles });
+    }
+    throw new Error(`Unexpected fetch: ${String(url)}`);
+  };
+
+  try {
+    const models = makeLargeModelsFixture().slice(0, 4);
+    const user = userEvent.setup();
+    const view = render(
+      createElement(ModelRolesPanel, {
+        models,
+        visibleModelKeys: null,
+        onRolesSaved: (roles) => savedCallbacks.push(roles),
+      }),
+    );
+
+    await waitFor(() => {
+      assert.ok(within(view.container).getByRole("combobox", { name: "Model override for default" }));
+    });
+    assert.equal(savedCallbacks.length, 0);
+
+    await user.click(within(view.container).getByRole("combobox", { name: "Model override for default" }));
+    await user.click(await screen.findByRole("option", { name: /GPT-4o mini/ }));
+    await user.click(within(view.container).getByRole("button", { name: "Save OMP roles" }));
+
+    await waitFor(() => assert.equal(savedCallbacks.length, 1));
+    assert.equal(savedCallbacks[0].default, "openai/gpt-4o-mini");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("ChatInput-model-options hydrates from server, ignores stub responses, serializes mutations, and blocks stale GETs", async () => {
+  const originalFetch = globalThis.fetch;
+  const optsMod = await import("../ChatInput-model-options.ts");
+  optsMod.resetVisibleModelKeysSyncForTests();
+  localStorage.clear();
+
+  try {
+    // 1. Hydrates into empty localStorage from /api/web-settings
+    let getPayload = { composerVisibleModels: ["lmn:deepseek-v4.1-flash", "openai:gpt-4o"] };
+    let deferredGet = null;
+    const putPayloads = [];
+
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url) === "/api/web-settings" && (!init.method || init.method === "GET")) {
+        if (deferredGet) return deferredGet();
+        return Response.json(getPayload);
+      }
+      if (String(url) === "/api/web-settings" && init.method === "PUT") {
+        const body = JSON.parse(String(init.body ?? "{}"));
+        putPayloads.push(body.composerVisibleModels);
+        return Response.json({ composerVisibleModels: body.composerVisibleModels });
+      }
+      return Response.json({});
+    };
+
+    const hydrated = await optsMod.loadVisibleModelKeysFromServer();
+    assert.deepEqual([...(hydrated ?? [])], ["lmn:deepseek-v4.1-flash", "openai:gpt-4o"]);
+    assert.deepEqual([...(optsMod.readVisibleModelKeys() ?? [])], ["lmn:deepseek-v4.1-flash", "openai:gpt-4o"]);
+
+    // 2. Ignores unrelated stub objects without composerVisibleModels property
+    getPayload = { jobs: [] };
+    const afterStub = await optsMod.loadVisibleModelKeysFromServer();
+    assert.deepEqual([...(afterStub ?? [])], ["lmn:deepseek-v4.1-flash", "openai:gpt-4o"]);
+
+    // 3. Stale in-flight GET does not overwrite newer local mutation
+    let releaseStaleGet;
+    deferredGet = () => new Promise((resolve) => {
+      releaseStaleGet = () => resolve(Response.json({ composerVisibleModels: ["stale:model"] }));
+    });
+    const staleLoad = optsMod.loadVisibleModelKeysFromServer();
+    const savePromise = optsMod.saveVisibleModelKeys(new Set(["anthropic:claude-sonnet-4-5"]));
+    releaseStaleGet();
+    await Promise.all([staleLoad, savePromise]);
+    assert.deepEqual([...(optsMod.readVisibleModelKeys() ?? [])], ["anthropic:claude-sonnet-4-5"]);
+
+    // 4. Rapid mutations serialize cleanly and settle on the latest snapshot (including null -> all)
+    deferredGet = null;
+    const [r1, r2, r3] = await Promise.all([
+      optsMod.saveVisibleModelKeys(new Set(["a:1"])),
+      optsMod.saveVisibleModelKeys(new Set(["b:2", "c:3"])),
+      optsMod.saveVisibleModelKeys(null),
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(r3.ok, true);
+    assert.equal(optsMod.readVisibleModelKeys(), null);
+    assert.equal(putPayloads.at(-1), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    optsMod.resetVisibleModelKeysSyncForTests();
+    localStorage.clear();
+  }
+});

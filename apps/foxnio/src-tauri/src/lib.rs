@@ -9,7 +9,9 @@ use crate::gateway::{auto_boot_local_if_needed, start_gateway, TauriAssetSource}
 #[cfg(desktop)]
 use crate::sidecar::LocalServerManager;
 use std::sync::Arc;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+#[cfg(desktop)]
+use tauri::RunEvent;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 

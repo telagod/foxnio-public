@@ -5,10 +5,9 @@ import tailwind from "./tailwind-plugin";
 
 const entry = path.join(import.meta.dir, "..", "app", "globals.css");
 
-// One level of nested parentheses covers every color-mix(… var(--x) …) in globals.css; the count check below
-// fails if a deeper one ever appears.
+// Include fallback variables such as var(--emp-accent, var(--accent)).
 function colorMixes(css: string): string[] {
-  return (css.match(/color-mix\((?:[^()]|\([^()]*\))*\)/g) ?? []).map((value) => value.replace(/\s+/g, "").toLowerCase());
+  return (css.match(/color-mix\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g) ?? []).map((value) => value.replace(/\s+/g, "").toLowerCase());
 }
 
 function counts(values: string[]): Map<string, number> {

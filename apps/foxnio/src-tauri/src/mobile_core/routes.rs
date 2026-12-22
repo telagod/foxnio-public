@@ -3,13 +3,13 @@ use crate::mobile_core::events::{
 };
 use crate::mobile_core::git;
 use crate::mobile_core::storage::{
-    builtin_provider_presets, mask_models_config, now_epoch_ms, now_iso8601,
+    build_tree, builtin_provider_presets, mask_models_config, now_epoch_ms, now_iso8601,
     restore_masked_api_keys, select_history_range, validate_models_config, ModelsFileConfig,
     SessionHistoryCursor, MAX_SYNC_MESSAGES,
 };
 use crate::mobile_core::EmbeddedOmpCore;
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -30,6 +30,7 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
     Router::new()
         .route("/api/app-info", get(get_app_info))
         .route("/api/omp-version", get(get_omp_version))
+        .route("/api/omp-agent-dirs", get(get_agent_dirs))
         .route("/api/hosts", get(get_hosts).patch(noop_ok).post(noop_ok).put(noop_ok).delete(noop_ok))
         .route("/api/events", get(get_events).post(post_events))
         .route("/api/models", get(get_models))
@@ -56,6 +57,8 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
         .route("/api/projects/clone", post(post_clone_project).delete(noop_ok))
         .route("/api/sessions", get(get_sessions))
         .route("/api/sessions/search", get(search_sessions))
+        .route("/api/sessions/archive", get(list_archives).post(restore_archive))
+        .route("/api/sessions/{id}/archive", post(archive_session))
         .route(
             "/api/sessions/{id}",
             get(get_session_detail)
@@ -63,9 +66,11 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
                 .delete(delete_session),
         )
         .route("/api/sessions/{id}/context", get(get_session_context))
+        .route("/api/sessions/{id}/matches", get(session_matches))
         .route("/api/sessions/{id}/state", get(get_session_state))
-        .route("/api/agent/new", post(post_agent_new))
-        .route("/api/agent/{id}", get(get_agent_state).post(post_agent_command))
+        // Inline images can be up to 5 MiB before base64 encoding.
+        .route("/api/agent/new", post(post_agent_new).layer(DefaultBodyLimit::max(8 << 20)))
+        .route("/api/agent/{id}", get(get_agent_state).post(post_agent_command).layer(DefaultBodyLimit::max(8 << 20)))
         .route("/api/files/{*path}", get(get_file_op))
         .route("/api/file-index", get(get_file_index))
         .route("/api/git/status", get(get_git_status))
@@ -73,6 +78,8 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
         .route("/api/omp-settings", get(get_omp_settings).put(put_omp_settings))
         .route("/api/web-settings", get(get_web_settings).put(put_web_settings))
         .route("/api/fox/state", get(get_fox_state).patch(patch_fox_state))
+        .route("/api/fox/workspace", get(fox_workspace).post(fox_workspace))
+        .route("/api/fox/memory", get(get_fox_memory).put(put_fox_memory))
         .route("/api/fox/briefing", get(get_fox_briefing))
         .route("/api/fox/settings", any(fox_settings_default))
         .route("/api/fox/routines", any(empty_list_wrapper))
@@ -86,8 +93,8 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
         .route("/api/plugins", get(empty_plugins))
         .route("/api/mcp", get(empty_mcp))
         .route("/api/agents", get(empty_agents))
-        .route("/api/model-roles", get(empty_model_roles).put(noop_ok))
-        .route("/api/usage", get(empty_usage))
+        .route("/api/model-roles", get(get_model_roles).put(put_model_roles))
+        .route("/api/usage", get(get_usage))
         .route("/api/provider-usage", get(empty_usage))
         .route("/api/app-update", get(no_update_available))
         .route("/api/omp-update", get(no_update_available))
@@ -224,6 +231,10 @@ async fn post_events(
                     "Unknown event stream connection",
                 );
             }
+            // Keep the session locked through subscribe. A queue change or approval
+            // must appear in the snapshot or the live stream, with no gap in between.
+            let live;
+            let state;
             let initial_payloads = match &subscribe.channel {
                 EventStreamChannel::Running => {
                     let (ids, items) = core.agent.running_sessions_payload();
@@ -238,25 +249,26 @@ async fn post_events(
                     vec![json!({ "hosts": [local_host_row()], "pools": [] })]
                 }
                 EventStreamChannel::Session { session_id } => {
-                    let Some(live) = core.agent.get_live(session_id) else {
-                        return err_resp(
-                            StatusCode::CONFLICT,
-                            "session_not_managed",
-                            "Session is not managed by FOXNIO",
-                        );
+                    live = match core.agent.ensure_live(session_id) {
+                        Ok(live) => live,
+                        Err(e) => return err_resp(StatusCode::CONFLICT, "session_not_managed", e),
                     };
-                    vec![
+                    state = live.state.lock().unwrap();
+                    let mut frames = vec![
                         json!({
                             "type": "connected",
                             "sessionId": session_id,
-                            "web": live.cursor(),
+                            "web": { "streamId": live.stream_id, "sequence": state.sequence },
                         }),
                         json!({
                             "type": "outbox_update",
                             "entries": [],
                             "settledIds": [],
                         }),
-                    ]
+                        state.queue_frame(),
+                    ];
+                    frames.extend(state.pending_approval().cloned());
+                    frames
                 }
                 EventStreamChannel::File { path, .. } => {
                     vec![json!({ "type": "connected", "filePath": path })]
@@ -279,9 +291,22 @@ async fn post_events(
     }
 }
 
-async fn get_models(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
-    let (model_list, default_model, connected_providers) =
-        core.storage.resolve_models_and_providers();
+async fn get_agent_dirs(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
+    Json(json!({
+        "activeDir": core.storage.agent_dir,
+        "activeSessionsDir": core.storage.sessions_dir,
+        "defaultDir": core.storage.agent_dir,
+        "candidates": [],
+        "recommendedAlternate": null,
+        "desktopManaged": false,
+    }))
+}
+
+async fn get_models(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    let (model_list, default_model, connected_providers) = match core.storage.resolve_models_and_providers() {
+        Ok(models) => models,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "invalid_settings", e),
+    };
     let mut models_map: BTreeMap<String, String> = BTreeMap::new();
     let mut thinking_levels: BTreeMap<String, Value> = BTreeMap::new();
     for m in &model_list {
@@ -300,76 +325,64 @@ async fn get_models(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
     Json(json!({
         "models": models_map,
         "modelList": model_list,
+        "judgeModels": [],
         "defaultModel": default_model,
         "thinkingLevels": thinking_levels,
         "connectedProviders": connected_providers,
         "anthropicSlowMode": false,
-    }))
+    })).into_response()
 }
 
-async fn get_models_config(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<ModelsFileConfig> {
-    let stored = core.storage.read_models_config();
-    Json(mask_models_config(&stored))
+fn config_error(error: String) -> Response {
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, "models_config_error", error)
+}
+
+async fn get_models_config(State(core): State<Arc<EmbeddedOmpCore>>) -> Result<Json<ModelsFileConfig>, Response> {
+    let stored = core.storage.read_models_config().map_err(config_error)?;
+    Ok(Json(mask_models_config(&stored)))
 }
 
 async fn put_models_config(
     State(core): State<Arc<EmbeddedOmpCore>>,
     Json(incoming): Json<ModelsFileConfig>,
-) -> Response {
-    let stored = core.storage.read_models_config();
+) -> Result<Json<Value>, Response> {
+    let stored = core.storage.read_models_config().map_err(config_error)?;
     let restored = restore_masked_api_keys(incoming, &stored);
-    if let Err(err) = validate_models_config(&restored) {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
-    }
-    match core.storage.write_models_config(&restored) {
-        Ok(()) => Json(json!({ "success": true })).into_response(),
-        Err(err) => err_resp(StatusCode::BAD_REQUEST, "models_config_error", err),
-    }
+    core.storage.write_models_config(&restored)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, "models_config_error", e))?;
+    Ok(Json(json!({ "success": true })))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CatalogQuery {
     q: Option<String>,
     provider: Option<String>,
+    base_url: Option<String>,
     limit: Option<usize>,
 }
 
 async fn get_models_catalog(Query(q): Query<CatalogQuery>) -> Json<Value> {
-    let query = q.q.unwrap_or_default().to_lowercase();
-    let prov_filter = q.provider.unwrap_or_default().to_lowercase();
-    let limit = q.limit.unwrap_or(50).min(200);
-    let mut models = Vec::new();
-    for preset in builtin_provider_presets() {
-        if !prov_filter.is_empty() && !preset.id.contains(&prov_filter) {
-            continue;
-        }
-        for (id, name, reasoning, ctx, max_tok) in preset.models {
-            if !query.is_empty()
-                && !id.to_lowercase().contains(&query)
-                && !name.to_lowercase().contains(&query)
-                && !preset.id.contains(&query)
-            {
-                continue;
-            }
-            models.push(json!({
-                "id": id,
-                "name": name,
-                "provider": preset.id,
-                "api": preset.api,
-                "reasoning": reasoning,
-                "contextWindow": ctx,
-                "maxTokens": max_tok,
-            }));
-            if models.len() >= limit {
-                break;
-            }
-        }
-    }
-    Json(json!({
-        "models": models,
-        "recommendation": Value::Null,
-        "source": "embedded-presets",
-    }))
+    let query = q.q.unwrap_or_default().trim().to_lowercase();
+    let provider = q.provider.unwrap_or_default().to_lowercase();
+    let base_url = q.base_url.as_deref().unwrap_or_default().trim_end_matches('/');
+    let mut presets: Vec<_> = builtin_provider_presets().iter().collect();
+    // Custom proxy names are common. A provider is a ranking hint, never a filter.
+    presets.sort_by_key(|p| (p.id != provider, p.base_url != base_url));
+    let models: Vec<_> = presets.into_iter()
+        .flat_map(|p| p.models.iter().map(move |m| (p, m)))
+        .filter(|(p, m)| m.id.to_lowercase().contains(&query)
+            || m.name.as_deref().is_some_and(|n| n.to_lowercase().contains(&query))
+            || p.id.contains(&query))
+        .take(q.limit.unwrap_or(50).min(200))
+        .map(|(p, m)| json!({
+            "key": format!("{}:{}", p.id, m.id),
+            "providerId": p.id, "providerName": p.display_name, "providerBaseUrl": p.base_url,
+            "id": m.id, "name": m.name, "api": p.api, "reasoning": m.reasoning,
+            "input": m.input, "contextWindow": m.context_window, "maxTokens": m.max_tokens,
+            "cost": {},
+        })).collect();
+    Json(json!({ "models": models, "recommendation": null, "source": "embedded-presets" }))
 }
 
 #[derive(Deserialize)]
@@ -384,6 +397,7 @@ async fn post_models_test(
     State(core): State<Arc<EmbeddedOmpCore>>,
     Json(body): Json<TestModelBody>,
 ) -> Json<Value> {
+    let started = std::time::Instant::now();
     let Some(pname) = body.provider_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Json(json!({ "ok": false, "error": "providerName is required", "code": "provider_name_required" }));
     };
@@ -398,11 +412,15 @@ async fn post_models_test(
     let model_id = model.id.clone();
     p.models = Some(vec![model]);
     cfg.providers.insert(pname.to_string(), p);
-    let restored = restore_masked_api_keys(cfg, &core.storage.read_models_config());
+    let stored = match core.storage.read_models_config() {
+        Ok(stored) => stored,
+        Err(error) => return Json(json!({ "ok": false, "error": error, "code": "models_config_error" })),
+    };
+    let restored = restore_masked_api_keys(cfg, &stored);
     match validate_models_config(&restored) {
         Ok(()) => Json(json!({
             "ok": true,
-            "latencyMs": 1,
+            "latencyMs": started.elapsed().as_millis(),
             "responseText": format!("{pname}/{model_id} validated in-process"),
         })),
         Err(err) => Json(json!({ "ok": false, "error": err })),
@@ -413,8 +431,8 @@ async fn get_auth_providers() -> Json<Value> {
     Json(json!({ "providers": [] }))
 }
 
-async fn get_all_auth_providers(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
-    let cfg = core.storage.read_models_config();
+async fn get_all_auth_providers(State(core): State<Arc<EmbeddedOmpCore>>) -> Result<Json<Value>, Response> {
+    let cfg = core.storage.read_models_config().map_err(config_error)?;
     let list: Vec<Value> = builtin_provider_presets()
         .iter()
         .map(|preset| {
@@ -430,14 +448,14 @@ async fn get_all_auth_providers(State(core): State<Arc<EmbeddedOmpCore>>) -> Jso
             })
         })
         .collect();
-    Json(json!({ "providers": list }))
+    Ok(Json(json!({ "providers": list })))
 }
 
 async fn get_api_key_status(
     State(core): State<Arc<EmbeddedOmpCore>>,
     AxumPath(provider): AxumPath<String>,
-) -> Json<Value> {
-    let cfg = core.storage.read_models_config();
+) -> Result<Json<Value>, Response> {
+    let cfg = core.storage.read_models_config().map_err(config_error)?;
     let configured = cfg
         .providers
         .get(&provider)
@@ -447,12 +465,12 @@ async fn get_api_key_status(
         .get(&provider)
         .and_then(|p| p.models.as_ref())
         .map_or(0, Vec::len);
-    Json(json!({
+    Ok(Json(json!({
         "provider": provider,
         "displayName": provider,
         "configured": configured,
         "models": model_count,
-    }))
+    })))
 }
 
 #[derive(Deserialize)]
@@ -726,10 +744,10 @@ async fn get_sessions(
     headers: HeaderMap,
     Query(q): Query<SessionsQuery>,
 ) -> Response {
-    let mut sessions = core.storage.list_sessions();
-    if let Some(filter_id) = q.id.as_deref() {
-        sessions.retain(|s| s.id == filter_id);
-    }
+    let sessions = match q.id {
+        Some(id) => core.storage.load_session(&id).map(|s| s.info).into_iter().collect(),
+        None => core.storage.list_sessions(),
+    };
     let (running_ids, running_sessions) = core.agent.running_sessions_payload();
     let payload = json!({
         "sessions": sessions,
@@ -741,16 +759,69 @@ async fn get_sessions(
 
 #[derive(Deserialize)]
 struct SearchQuery {
-    q: Option<String>,
+    #[serde(default)]
+    q: String,
+    limit: Option<String>,
+}
+
+fn page_limit(raw: Option<&str>, default: usize, max: usize) -> Option<usize> {
+    let Some(raw) = raw else { return Some(default) };
+    if raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok().filter(|n| *n <= max)
 }
 
 async fn search_sessions(
     State(core): State<Arc<EmbeddedOmpCore>>,
     Query(q): Query<SearchQuery>,
-) -> Json<Value> {
-    let query = q.q.unwrap_or_default();
-    let results = core.storage.search_sessions(&query);
-    Json(json!({ "results": results }))
+) -> Response {
+    let Some(query) = super::search::Query::new(&q.q) else {
+        return err_resp(StatusCode::BAD_REQUEST, "query_too_long", "Query too long");
+    };
+    // Bounded batches let the palette display hits as they arrive. Navigation
+    // or a new keystroke drops the receiver and stops the disk scan.
+    let (tx, rx) = mpsc::channel::<Bytes>(1);
+    tokio::task::spawn_blocking(move || {
+        let mut sessions = core.storage.sessions().peekable();
+        while !tx.is_closed() && sessions.peek().is_some() {
+            let mut scores = BTreeMap::new();
+            for session in sessions.by_ref().take(16) {
+                if let Some(score) = query.score(&session) {
+                    scores.insert(session.info.id, score);
+                }
+            }
+            let line = format!("{}\n", json!({ "scores": scores }));
+            if tx.blocking_send(Bytes::from(line)).is_err() {
+                break;
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|line| (Ok::<_, Infallible>(line), rx))
+    });
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn session_matches(
+    State(core): State<Arc<EmbeddedOmpCore>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<SearchQuery>,
+) -> Response {
+    let Some(query) = super::search::Query::new(&q.q) else {
+        return err_resp(StatusCode::BAD_REQUEST, "query_too_long", "Query too long");
+    };
+    let Some(limit) = page_limit(q.limit.as_deref(), 10, 1000) else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid_limit", "Invalid limit");
+    };
+    let Some(session) = core.storage.load_session(&id) else {
+        return err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found");
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(query.matches(&session, limit))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -775,7 +846,7 @@ async fn get_session_detail(
     let mut payload = json!({
         "sessionId": id,
         "info": loaded.info,
-        "tree": loaded.tree,
+        "tree": build_tree(&loaded.raw_entries),
         "leafId": loaded.leaf_id,
     });
     if !meta {
@@ -810,11 +881,13 @@ async fn patch_session(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<RenameSessionBody>,
 ) -> Response {
-    if let Some(live) = core.agent.get_live(&id) {
-        *live.name.lock().unwrap() = Some(body.name.trim().to_string());
-    }
     match core.storage.rename_session(&id, &body.name) {
-        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(true) => {
+            if let Some(live) = core.agent.get_live(&id) {
+                *live.name.lock().unwrap() = Some(body.name.trim().to_string());
+            }
+            Json(json!({ "ok": true })).into_response()
+        }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
         Err(err) => err_resp(StatusCode::BAD_REQUEST, "session_name_required", err),
     }
@@ -824,24 +897,80 @@ async fn delete_session(
     State(core): State<Arc<EmbeddedOmpCore>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if let Some(live) = core.agent.get_live(&id) {
-        if let Some(ref tx) = live.state.lock().unwrap().abort_tx {
-            let _ = tx.send(true);
-        }
-    }
-    match core.storage.delete_session(&id) {
-        Ok(true) => Json(json!({ "ok": true, "deleted": true })).into_response(),
-        Ok(false) => err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
+    match core.agent.remove_session(&id, false).await {
+        Ok(Some(_)) => Json(json!({ "ok": true, "deleted": true })).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
         Err(err) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "delete_failed", err),
     }
 }
 
+async fn archive_session(
+    State(core): State<Arc<EmbeddedOmpCore>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match core.agent.remove_session(&id, true).await {
+        Ok(Some(path)) => Json(json!({ "ok": true, "archived": true, "archivedPath": path })).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "session_archive_failed", e),
+    }
+}
+
+async fn list_archives(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    match core.storage.list_archives() {
+        Ok(archives) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({
+            "archives": archives, "unavailableHosts": [],
+        }))).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "archive_list_failed", e),
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreArchive {
+    key: String,
+    host_id: Option<String>,
+}
+
+async fn restore_archive(
+    State(core): State<Arc<EmbeddedOmpCore>>,
+    Json(body): Json<RestoreArchive>,
+) -> Response {
+    if body.host_id.as_deref().is_some_and(|host| host != "local") {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid_host_id", "Expected the local archive");
+    }
+    match core.storage.restore_archive(&body.key) {
+        Ok(Some(id)) => {
+            core.events.emit_running_event(&json!({
+                "type": "sessions-changed", "sessionIds": [id], "refreshSessionList": true,
+            }));
+            Json(json!({ "ok": true, "sessionId": id })).into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "archive_not_found", "Archive not found"),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, "archive_restore_failed", e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ContextQuery {
     sync: Option<String>,
     boundary: Option<String>,
     cursor: Option<String>,
-    limit: Option<usize>,
+    limit: Option<String>,
+    leaf_id: Option<String>,
+    include_pre_compaction: Option<String>,
+}
+
+fn parse_cursor(raw: &str) -> Option<SessionHistoryCursor> {
+    if raw.encode_utf16().count() > 2048 { return None; }
+    let value = serde_json::from_str::<Value>(raw).ok()?;
+    let first = value.get("firstEntryId")?;
+    let last = value.get("lastEntryId")?;
+    let valid_id = |v: &Value| v.as_str().is_some_and(|s| (1..=256).contains(&s.encode_utf16().count()));
+    if !(first.is_null() && last.is_null() || valid_id(first) && valid_id(last)) {
+        return None;
+    }
+    serde_json::from_value(value).ok()
 }
 
 async fn get_session_context(
@@ -850,19 +979,35 @@ async fn get_session_context(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<ContextQuery>,
 ) -> Response {
-    let Some(loaded) = core.storage.load_session(&id) else {
-        return err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session not found");
-    };
-    if q.boundary.as_deref() == Some("1") {
-        let payload = json!({ "entryIds": loaded.context.entry_ids });
-        return json_etag_response(&headers, &payload, true);
+    if let Some(boundary) = q.boundary.as_deref() {
+        if boundary != "1" {
+            return err_resp(StatusCode::BAD_REQUEST, "invalid_boundary", "Invalid boundary mode");
+        }
+        if q.sync.is_some() || q.leaf_id.is_some() || q.include_pre_compaction.is_some()
+            || q.cursor.is_some() || q.limit.is_some() {
+            return err_resp(StatusCode::BAD_REQUEST, "invalid_boundary_options", "Boundary requires the active context");
+        }
     }
-    if q.sync.as_deref() == Some("1") {
-        let cursor: Option<SessionHistoryCursor> = q
-            .cursor
-            .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok());
-        let limit = q.limit.unwrap_or(MAX_SYNC_MESSAGES).clamp(1, MAX_SYNC_MESSAGES);
+    if q.sync.as_deref().is_some_and(|mode| mode != "1") {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid_sync", "Invalid sync mode");
+    }
+    let Some(loaded) = core.storage.load_session_at(&id, q.leaf_id.as_deref()) else {
+        return err_resp(StatusCode::NOT_FOUND, "session_not_found", "Session or branch not found");
+    };
+    if q.boundary.is_some() {
+        return json_etag_response(&headers, &json!({ "entryIds": loaded.context.entry_ids }), true);
+    }
+    if q.sync.is_some() {
+        let cursor = match q.cursor.as_deref() {
+            Some(raw) => match parse_cursor(raw) {
+                Some(cursor) => Some(cursor),
+                None => return err_resp(StatusCode::BAD_REQUEST, "invalid_sync_cursor", "Invalid history cursor"),
+            },
+            None => None,
+        };
+        let Some(limit) = page_limit(q.limit.as_deref(), MAX_SYNC_MESSAGES, MAX_SYNC_MESSAGES) else {
+            return err_resp(StatusCode::BAD_REQUEST, "invalid_sync_limit", "Invalid history page limit");
+        };
         let (mode, base_entry_id, start, end, next_cursor, has_more) =
             select_history_range(&loaded.context.entry_ids, cursor.as_ref(), limit);
 
@@ -870,6 +1015,7 @@ async fn get_session_context(
             "messages": &loaded.context.messages[start..end],
             "entryIds": &loaded.context.entry_ids[start..end],
             "thinkingLevel": loaded.context.thinking_level,
+            "configuredThinkingLevel": loaded.context.configured_thinking_level,
             "model": loaded.context.model,
             "compactionCount": loaded.context.compaction_count,
             "todoPhases": loaded.context.todo_phases,
@@ -878,6 +1024,7 @@ async fn get_session_context(
         let live = core
             .agent
             .get_live(&id)
+            .filter(|_| q.leaf_id.is_none())
             .map(|l| l.stream_snapshot())
             .unwrap_or(Value::Null);
         let payload = json!({
@@ -901,14 +1048,14 @@ async fn get_session_state(
     State(core): State<Arc<EmbeddedOmpCore>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if let Some(live) = core.agent.get_live(&id) {
-        return Json(json!({
-            "running": true,
-            "state": live.agent_state(&core.storage, true),
-        }))
-        .into_response();
-    }
-    Json(json!({ "running": false })).into_response()
+    let live = match core.agent.ensure_live(&id) {
+        Ok(live) => live,
+        Err(e) => return err_resp(StatusCode::NOT_FOUND, "session_not_found", e),
+    };
+    Json(json!({
+        "running": true, "state": live.agent_state(&core.storage, true),
+        "outbox": [], "outboxSettledIds": [], "outboxScope": core.storage.outbox_scope,
+    })).into_response()
 }
 
 async fn post_agent_new(
@@ -947,7 +1094,26 @@ async fn post_agent_command(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    match core.agent.handle_command(&id, &body) {
+    if body.get("origin").is_some() {
+        return err_resp(StatusCode::BAD_REQUEST, "origin_not_allowed", "Message origin is server-owned");
+    }
+    if body["type"] == "outbox_add" && body["scope"] != core.storage.outbox_scope {
+        return err_resp(StatusCode::CONFLICT, "outbox_scope_changed", "Message belongs to another installation");
+    }
+    if body["type"] == "outbox_remove" {
+        let Some(message_id) = body["id"].as_str() else {
+            return err_resp(StatusCode::BAD_REQUEST, "invalid_outbox", "id is required");
+        };
+        let live = match core.agent.ensure_live(&id) {
+            Ok(live) => live,
+            Err(e) => return err_resp(StatusCode::NOT_FOUND, "session_not_found", e),
+        };
+        if live.dispatched(message_id) {
+            return err_resp(StatusCode::CONFLICT, "outbox_dispatched", "Message has already been dispatched");
+        }
+        return Json(json!({ "success": true, "data": { "removed": false } })).into_response();
+    }
+    match core.agent.handle_command(&id, &body).await {
         Ok(res) => Json(res).into_response(),
         Err(err) => err_resp(StatusCode::BAD_REQUEST, "rpc_command_failed", err),
     }
@@ -1250,25 +1416,35 @@ async fn get_git_diff(
     }
 }
 
-async fn get_omp_settings(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
-    Json(json!({ "settings": core.storage.read_omp_settings() }))
+async fn get_omp_settings(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    match core.storage.read_omp_settings() {
+        Ok(mut settings) => {
+            settings.as_object_mut().unwrap().remove("modelRoles");
+            Json(json!({ "settings": settings, "path": core.storage.omp_settings_path() })).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, "invalid_settings", e),
+    }
 }
 
 async fn put_omp_settings(
     State(core): State<Arc<EmbeddedOmpCore>>,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(settings) = body.get("settings") else {
+    let Some(settings) = body.get("settings").filter(|s| s.is_object() && s.get("modelRoles").is_none()) else {
         return err_resp(StatusCode::BAD_REQUEST, "invalid_settings", "settings must be an object");
     };
     match core.storage.write_omp_settings(settings) {
-        Ok(saved) => Json(json!({ "success": true, "settings": saved })).into_response(),
+        Ok(mut saved) => {
+            saved.as_object_mut().unwrap().remove("modelRoles");
+            Json(json!({ "success": true, "settings": saved })).into_response()
+        }
         Err(err) => err_resp(StatusCode::BAD_REQUEST, "invalid_settings", err),
     }
 }
 
-async fn get_web_settings(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
-    Json(core.storage.read_web_settings())
+async fn get_web_settings(State(core): State<Arc<EmbeddedOmpCore>>) -> Result<Json<Value>, Response> {
+    core.storage.read_web_settings().map(Json)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "invalid_settings", e))
 }
 
 async fn put_web_settings(
@@ -1281,8 +1457,44 @@ async fn put_web_settings(
     }
 }
 
-async fn get_fox_state(State(core): State<Arc<EmbeddedOmpCore>>) -> Json<Value> {
-    Json(core.storage.read_fox_state())
+async fn fox_workspace(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    let memory = match core.storage.fox_memory(None) {
+        Ok(memory) => memory,
+        Err(err) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "fox_memory_error", err),
+    };
+    Json(json!({
+        "cwd": core.storage.fox_cwd,
+        "hostId": "local",
+        "workspaceCount": core.storage.list_projects().len(),
+        "onlineHostCount": 1,
+        "agentToolsEnabled": false,
+        "memoryPath": memory["path"],
+        "memoryUpdatedAt": memory["updatedAt"],
+    })).into_response()
+}
+
+async fn get_fox_memory(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    match core.storage.fox_memory(None) {
+        Ok(memory) => Json(memory).into_response(),
+        Err(err) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "fox_memory_error", err),
+    }
+}
+
+async fn put_fox_memory(State(core): State<Arc<EmbeddedOmpCore>>, Json(body): Json<Value>) -> Response {
+    let Some(text) = body["content"].as_str() else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid_memory_content", "content must be a string");
+    };
+    match core.storage.fox_memory(Some(text)) {
+        Ok(memory) => Json(memory).into_response(),
+        Err(err) => err_resp(StatusCode::BAD_REQUEST, "fox_memory_error", err),
+    }
+}
+
+async fn get_fox_state(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    match core.storage.read_fox_state() {
+        Ok(state) => Json(state).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "fox_state_error", e),
+    }
 }
 
 async fn patch_fox_state(
@@ -1362,8 +1574,73 @@ async fn empty_agents() -> Json<Value> {
     Json(json!({ "agents": [] }))
 }
 
-async fn empty_model_roles() -> Json<Value> {
-    Json(json!({ "roles": {} }))
+async fn get_model_roles(State(core): State<Arc<EmbeddedOmpCore>>) -> Response {
+    match core.storage.read_omp_settings() {
+        Ok(settings) => {
+            let roles = settings["modelRoles"].as_object().cloned().unwrap_or_default();
+            Json(json!({ "path": core.storage.omp_settings_path(), "roles": roles })).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, "invalid_settings", e),
+    }
+}
+
+async fn put_model_roles(State(core): State<Arc<EmbeddedOmpCore>>, Json(body): Json<Value>) -> Response {
+    let Some(mut roles) = body["roles"].as_object().cloned() else {
+        return err_resp(StatusCode::BAD_REQUEST, "invalid_model_roles", "roles must be an object");
+    };
+    roles.retain(|name, selector| !name.trim().is_empty() && selector.as_str().is_some_and(|s| !s.trim().is_empty()));
+    match core.storage.write_omp_settings(&json!({ "modelRoles": roles })) {
+        Ok(_) => Json(json!({ "success": true, "roles": roles })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, "invalid_settings", e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UsageWindow {
+    from: Option<i64>,
+    to: Option<i64>,
+}
+
+async fn get_usage(
+    State(core): State<Arc<EmbeddedOmpCore>>,
+    Query(window): Query<UsageWindow>,
+) -> Result<Json<Value>, Response> {
+    tokio::task::spawn_blocking(move || {
+        let mut scanned = 0;
+        let mut sessions = Vec::new();
+        for session in core.storage.sessions() {
+            scanned += 1;
+            let mut records = Vec::new();
+            // Edits retain previously generated turns. A copied prefix in a
+            // fork carries the same messages without another provider call.
+            for entry in &session.raw_entries {
+                let message = &entry["message"];
+                if entry["copied"] == true || entry["type"] != "message" || message["role"] != "assistant" {
+                    continue;
+                }
+                let Some(time) = message["timestamp"].as_i64() else { continue };
+                if window.from.is_some_and(|from| time < from) || window.to.is_some_and(|to| time > to) {
+                    continue;
+                }
+                let usage = &message["usage"];
+                let Some(total) = usage["totalTokens"].as_u64().filter(|n| *n > 0) else { continue };
+                let (Some(provider), Some(model)) = (message["provider"].as_str(), message["model"].as_str()) else { continue };
+                records.push(json!({
+                    "timestamp": time, "provider": provider, "model": model, "totalTokens": total,
+                    "input": usage["input"].as_u64().unwrap_or_default(),
+                    "output": usage["output"].as_u64().unwrap_or_default(),
+                    "reasoning": usage["reasoning"].as_u64().unwrap_or_default(),
+                    "cacheRead": usage["cacheRead"].as_u64().unwrap_or_default(),
+                    "cacheWrite": usage["cacheWrite"].as_u64().unwrap_or_default(),
+                    "cost": usage["cost"]["total"].as_f64().unwrap_or_default(),
+                }));
+            }
+            if !records.is_empty() {
+                sessions.push(json!({ "id": session.info.id, "cwd": session.info.cwd, "records": records }));
+            }
+        }
+        Json(json!({ "transcriptsScanned": scanned, "sessions": sessions }))
+    }).await.map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "usage_error", e.to_string()))
 }
 
 async fn empty_usage() -> Json<Value> {

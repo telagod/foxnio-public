@@ -10,12 +10,14 @@ import type { ManagedProject, SessionInfo } from "../types";
 import { readWebServerSettingsFromDisk } from "../web-settings";
 import { summarizeMemoryDistillationStatus, type OmpMemoryDistillHealthSummary } from "../omp/memory-distill";
 import { buildServerFoxBriefing } from "./briefing";
+import { listFoxEmployeeTemplates } from "./employees";
 import { loadFoxPersistedState } from "./store";
 import {
   FoxStoreError,
   type FoxBriefingSnapshot,
   type FoxMemorySnapshot,
   type FoxProjectWorkerBinding,
+  type FoxRosterProfile,
   type FoxWorkspaceInfo,
 } from "./types";
 import {
@@ -209,6 +211,7 @@ export function renderFoxAgentsMarkdown(input: {
   updatedAtIso: string;
   activeWorkers?: FoxProjectWorkerBinding[];
   unreadInboxCount?: number;
+  employees?: FoxRosterProfile[];
 }): string {
   const workspaceLines = input.workspaces.length > 0
     ? input.workspaces.map((ws) => {
@@ -223,25 +226,42 @@ export function renderFoxAgentsMarkdown(input: {
 
   const toolsSection = input.agentToolsEnabled
     ? [
-        "- **Status**: **ENABLED** (`fox_project_status`, `fox_dispatch`, `fox_inbox`, `fox_worktree_action`, plus `list_sessions`, `new_session`, `send_to_session`, and GitHub watcher tools are available).",
-        "- **Multi-project Chief-of-Staff workflow**: When maintaining multiple projects in a continuous conversation, **prefer `fox_dispatch` over editing repository files directly from FOX**. `fox_dispatch` routes each project to a persistent isolated worker (creating an isolated Git worktree automatically on Git repos and reusing that project's active worker for follow-ups so project contexts and memories never cross-contaminate), while enforcing `read_only_lock` and single-writer exclusion.",
+        "- **Status**: **ENABLED** (`fox_project_status`, `fox_dispatch`, `fox_inbox`, `fox_worktree_action`, `fox_roster`, `fox_hire_employee`, plus `list_sessions`, `new_session`, `send_to_session`, and GitHub watcher tools are available).",
+        "- **Multi-project & Autonomous AI Employee Chief-of-Staff workflow**: When maintaining multiple projects or routing work to specialists (`@builder`, `@reviewer`, `@qa`, `@ops`, etc.), **prefer `fox_dispatch` over editing repository files directly from FOX** (or `new_session` with `worktree: true` only when a bespoke manual session is specifically needed). Passing `employee: \"<slug>\"` auto-hires (if needed) and routes to that specialist's persistent isolated session, private role memory, bound skills, and model defaults.",
+        "- Use `fox_roster` / `fox_hire_employee` to check or expand your AI team; use `resetContext: true` when starting a clean unrelated thread for an employee (their private role memory is preserved); use `handoffFromWorkerId` to pass compact structured handoffs between employees without copying full transcripts.",
         "- Keep `fox_dispatch` non-blocking (`wait: false` default) when dispatching across multiple projects; inspect background completions, input escalations, and routine alerts via `fox_inbox`, recover routing anytime with `fox_project_status`, and run `diff` / guarded `merge` / `cleanup` via `fox_worktree_action`.",
-        "- If falling back to low-level `new_session`, pass `worktree: true` (and optional `branch`) so each worker operates in an isolated git worktree rather than colliding on the main checkout. Use `shareWorkspace: true` only when the worker explicitly needs uncommitted parent changes.",
-        "- Follow up on running sessions via `fox_dispatch` (reuse strategy) or `send_to_session`, and inspect active work across repos with `fox_project_status` or `list_sessions`.",
-        "- Whenever you dispatch or contact a worker, explicitly report the target workspace name, session ID, lane, and worktree branch/path if created.",
+        "- Whenever you dispatch or contact a worker/employee, explicitly report the employee (`@slug`), target workspace name, session ID, lane, and worktree branch/path if created.",
       ]
     : [
         "- **Status**: **DISABLED** (cross-session `fox_dispatch` / `list_sessions` / `new_session` / `send_to_session` are currently turned off in Settings → System → Agent tools).",
-        "- You still have read-only multi-project visibility (`fox_project_status`, `fox_inbox`), cross-bank memory tools (`list_memory_banks`, `search_all_memories`), and direct workspace inspection (`read`, `grep`, `glob`). Guide the user to enable **Agent tools** under `Settings → System` if they want you to spawn isolated worktree sessions (`new_session` with `worktree: true` or `fox_dispatch`) automatically.",
+        "- You still have read-only multi-project visibility (`fox_project_status`, `fox_inbox`, `fox_roster`), cross-bank memory tools (`list_memory_banks`, `search_all_memories`), and direct workspace inspection (`read`, `grep`, `glob`). Guide the user to enable **Agent tools** under `Settings → System` if they want you to spawn isolated worktree sessions (`new_session` with `worktree: true` or `fox_dispatch`) automatically.",
       ];
 
   const activeWorkers = input.activeWorkers ?? [];
   const workerLines = activeWorkers.length > 0
     ? activeWorkers.slice(0, 20).map((w) => {
         const wt = w.isWorktree && w.branch ? `branch \`${w.branch}\` @ \`${w.cwd}\`` : `\`${w.cwd}\``;
-        return `- **${w.projectName}** [lane \`${w.lane}\`] · status \`${w.status}\` · session \`${w.sessionId}\` · ${wt}`;
+        const emp = w.employeeSlug ? ` · @${w.employeeSlug}` : "";
+        return `- **${w.projectName}**${emp} [lane \`${w.lane}\`] · status \`${w.status}\` · session \`${w.sessionId}\` · ${wt}`;
       })
     : [];
+
+  const hiredEmployees = (input.employees ?? []).filter(
+    (emp) => emp.id !== "fox-coordinator" && emp.enabled,
+  );
+  const hiredSlugs = new Set(hiredEmployees.map((emp) => emp.persona.slug.toLowerCase()));
+  const employeeLines = hiredEmployees.map((emp) => {
+    const mode = emp.defaultReadOnly ? "read-only" : "worktree-write";
+    const skills = emp.boundSkills?.length ? ` · skills: ${emp.boundSkills.join(", ")}` : "";
+    const count = activeWorkers.filter(
+      (w) => w.employeeId === emp.id || w.employeeSlug === emp.persona.slug,
+    ).length;
+    const activeNote = count > 0 ? ` · active sessions: ${count}` : "";
+    return `- **@${emp.persona.slug}** (${emp.name}) — ${emp.role} [${mode}${skills}${activeNote}]`;
+  });
+  const readyTemplateLines = listFoxEmployeeTemplates()
+    .filter((tpl) => !hiredSlugs.has(tpl.slug.toLowerCase()))
+    .map((tpl) => `- **@${tpl.slug}** (${tpl.name}) — ${tpl.role} [${tpl.defaultReadOnly ? "read-only" : "worktree-write"} · auto-hired on first dispatch]`);
 
   return [
     "<!-- Managed by FOXNIO · Auto-synced from workspaces and hosts -->",
@@ -277,6 +297,16 @@ export function renderFoxAgentsMarkdown(input: {
     "## Cross-Workspace Work & Delegation",
     "",
     ...toolsSection,
+    "",
+    "## Autonomous AI Employee Team (Auto-Hiring)",
+    "",
+    "- **Hire autonomously on demand**: Do NOT ask the user to manually click Hire first. Whenever a task calls for a specialist, pass `employee: \"<slug>\"` directly to `fox_dispatch` — built-in templates or brand-new custom domain specialists (with optional `employeeName`, `employeeRole`, `employeeInstructions`, `employeeSkills`) are **automatically hired and persisted** with their own private `MEMORY.md` and dedicated lane on first dispatch. If `employee` is omitted on a new project dispatch, `fox_dispatch` automatically infers and hires the best-fit specialist from the task.",
+    ...(employeeLines.length > 0
+      ? ["", "### Currently Active AI Employees", ...employeeLines]
+      : []),
+    ...(readyTemplateLines.length > 0
+      ? ["", "### Ready Templates (Auto-Hired on First Dispatch)", ...readyTemplateLines]
+      : []),
     ...(workerLines.length > 0 || (input.unreadInboxCount ?? 0) > 0
       ? [
           "",
@@ -408,7 +438,8 @@ export function renderFoxBriefingMarkdown(input: {
   if ((input.activeWorkers ?? []).length > 0) {
     lines.push("", "## Active Project Workers", "");
     for (const w of (input.activeWorkers ?? []).slice(0, 20)) {
-      lines.push(`- **${w.projectName}** [\`${w.lane}\`] · \`${w.status}\` · \`${w.sessionId}\` · ${w.isWorktree && w.branch ? `branch \`${w.branch}\`` : `\`${w.cwd}\``}`);
+      const emp = w.employeeSlug ? ` (@${w.employeeSlug})` : "";
+      lines.push(`- **${w.projectName}**${emp} [\`${w.lane}\`] · \`${w.status}\` · \`${w.sessionId}\` · ${w.isWorktree && w.branch ? `branch \`${w.branch}\`` : `\`${w.cwd}\``}`);
     }
   }
 
@@ -552,13 +583,16 @@ export async function syncFoxWorkspaceContext(deps?: SyncFoxWorkspaceDeps): Prom
 
   let activeWorkers: FoxProjectWorkerBinding[] = [];
   let unreadInboxCount = 0;
+  let employees: FoxRosterProfile[] = [];
   try {
     const foxState = loadFoxPersistedState();
     activeWorkers = foxState.projectWorkers.filter((w) => w.status !== "archived");
     unreadInboxCount = foxState.inbox.filter((ev) => !ev.read).length;
+    employees = foxState.roster.profiles;
   } catch {
     activeWorkers = [];
     unreadInboxCount = 0;
+    employees = [];
   }
 
   const agentsContent = renderFoxAgentsMarkdown({
@@ -568,6 +602,7 @@ export async function syncFoxWorkspaceContext(deps?: SyncFoxWorkspaceDeps): Prom
     updatedAtIso: nowIso,
     activeWorkers,
     unreadInboxCount,
+    employees,
   });
   const briefingContent = renderFoxBriefingMarkdown({
     briefing,

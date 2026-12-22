@@ -38,7 +38,7 @@ import {
 import { canonicalizePhysicalPath, evaluateFoxActionPolicy } from "./fox/policy";
 import { findFoxProjectWorkerBySession, loadFoxPersistedState, updateFoxProjectWorker, upsertFoxProjectWorker } from "./fox/store";
 import { syncFoxWorkspaceContext } from "./fox/workspace";
-import { isFoxWorkspacePath } from "./fox/workspace-path";
+import { getFoxWorkspaceDir, isFoxWorkspacePath } from "./fox/workspace-path";
 import { addWorktree, resolveProject } from "./worktree";
 import type { AgentToolHost } from "./agent-tool-hosts";
 import { createGithubToolOps, GITHUB_REPLAY_SAFE_TOOLS, GITHUB_TOOL_NAMES } from "./github/tools";
@@ -312,8 +312,6 @@ export function askAnswersProblem(answers: unknown, questions: unknown): string 
 const PASSTHROUGH_COMMANDS = new Set([
   "abort",
   "abort_and_prompt",
-  "set_thinking_level",
-  "cycle_thinking_level",
   "cycle_model",
   "get_available_models",
   "set_auto_compaction",
@@ -2695,6 +2693,8 @@ export class AgentSessionWrapper {
       // `?systemPrompt=0` drops the ~13 KB prompt from the 15 s state poll.
       ...(includeSystemPrompt ? { systemPrompt: state.systemPrompt?.join("\n\n") ?? "" } : {}),
       thinkingLevel: state.thinkingLevel ?? "off",
+      observedThinkingLevel: state.thinkingLevel,
+      configuredThinkingLevel: state.configuredThinkingLevel ?? state.configured,
       // The child's per-family tier map is authoritative: it changes when the
       // model switches families (isFastModeEnabled is family-scoped) or when
       // the runtime auto-disables priority (e.g. after an Anthropic reject).
@@ -3248,6 +3248,20 @@ export class AgentSessionWrapper {
         }
       }
 
+      case "cycle_thinking_level":
+      case "set_thinking_level": {
+        try {
+          const result = await this.proc.sendCommand(command as { type: string }, preserveUnknownDelivery ? PROMPT_ACK_TIMEOUT_MS : undefined);
+          this.invalidateSessionLists();
+          return result ?? null;
+        } catch (error) {
+          if (error instanceof RpcCommandTimeoutError) {
+            throw new WebRpcError("OMP did not acknowledge the thinking level change. Check the session's current setting.", "thinking_level_timeout");
+          }
+          throw error;
+        }
+      }
+
       case "set_model": {
         const { provider, modelId } = command as { provider: string; modelId: string };
         const model = await this.proc.sendCommand<OmpModel>({ type: "set_model", provider, modelId }, preserveUnknownDelivery ? PROMPT_ACK_TIMEOUT_MS : undefined);
@@ -3528,10 +3542,9 @@ export class AgentSessionWrapper {
           }
           const result: unknown = await this.sendNativeMessageCommand(
             command as { type: string },
-            type === "predict_word" ? PREDICT_WORD_TIMEOUT_MS : preserveUnknownDelivery && type === "set_thinking_level" ? PROMPT_ACK_TIMEOUT_MS : undefined,
+            type === "predict_word" ? PREDICT_WORD_TIMEOUT_MS : undefined,
             correlationKey,
           );
-          if (type === "set_thinking_level") this.invalidateSessionLists();
           return result ?? null;
         }
         throw new Error(`Unsupported command: ${type}`);
@@ -4151,6 +4164,56 @@ export async function deliverFoxWorkerFollowUp(
     updateFoxProjectWorker(sessionId, { taskSummary: trimmed, status: "running" });
   }
   return { accepted: true, sessionId, delivery };
+}
+
+/**
+ * Dispatch a task directly from REST API onto a hired AI employee via `fox_dispatch`.
+ * Enforces identical workspace policy locks, per-employee lane isolation, and 3-domain context envelopes.
+ */
+export async function dispatchFoxEmployeeViaRpc(input: {
+  employee: string;
+  project: string;
+  task: string;
+  strategy?: "reuse" | "new_worktree" | "direct";
+  resetContext?: boolean;
+  readOnly?: boolean;
+  handoffFromWorkerId?: string;
+}): Promise<unknown> {
+  const primary = loadFoxPersistedState().primary;
+  const sourceHostId = primary.hostId || LOCAL_HOST_ID;
+  const sourceHost = getHost(sourceHostId) ?? getHost(LOCAL_HOST_ID);
+  const context: AgentToolContext = {
+    sourceSessionId: primary.sessionId ?? "fox-rest-dispatch",
+    sourceSessionName: "Primary FOX",
+    sourceRequestId: `fox-emp-dispatch-${randomUUID()}`,
+    sourceCwd: primary.cwd ?? getFoxWorkspaceDir(),
+    sourceHostId: sourceHost?.id ?? LOCAL_HOST_ID,
+    sourceHostLabel: sourceHost?.label ?? "Local",
+    enabled: loadWebServerSettings().agentToolsEnabled,
+    guard: getAgentToolGuard(),
+    confirm: async () => false,
+    signal: new AbortController().signal,
+  };
+  return executeFoxCoordinatorTool(
+    "fox_dispatch",
+    {
+      employee: input.employee,
+      project: input.project,
+      task: input.task,
+      ...(input.strategy ? { strategy: input.strategy } : {}),
+      ...(input.resetContext !== undefined ? { resetContext: input.resetContext } : {}),
+      ...(input.readOnly !== undefined ? { readOnly: input.readOnly } : {}),
+      ...(input.handoffFromWorkerId ? { handoffFromWorkerId: input.handoffFromWorkerId } : {}),
+    },
+    {
+      ops: createAgentToolOps(context, false),
+      listProjects: listProjectsAllHosts,
+      isSessionRunning: (sid) => Boolean(getRpcSession(sid)?.isRunning()),
+      isSessionAwaitingInput: (sid) => Boolean(getRpcSession(sid)?.isAwaitingInput()),
+      syncWorkspace: async () => { await syncFoxWorkspaceContext(); },
+    },
+    context,
+  );
 }
 
 /** A creation uses the existing startup locks/registry, including a child whose handshake was interrupted. */

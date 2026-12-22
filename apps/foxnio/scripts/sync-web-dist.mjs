@@ -10,11 +10,8 @@ const shellSrc = path.join(appRoot, "shell");
 const args = new Set(process.argv.slice(2));
 const forceRebuild = args.has("--rebuild");
 
-function resolveBunExecutable() {
-  const localBun = path.join(repoRoot, "node_modules", ".bin", process.platform === "win32" ? "bun.exe" : "bun");
-  if (existsSync(localBun)) return localBun;
-  return "bun";
-}
+// npm's Windows shims are .cmd files. Use the same pinned executable on every host.
+const bunExecutable = path.join(repoRoot, "node_modules", "bun", "bin", "bun.exe");
 
 function ensureWebBuilt() {
   const indexHtml = path.join(repoRoot, "dist", "index.html");
@@ -45,12 +42,11 @@ function bundleShellAssets() {
   cpSync(path.join(shellSrc, "boot.html"), path.join(outDir, "boot.html"));
   cpSync(path.join(shellSrc, "shell.css"), path.join(outDir, "shell.css"));
 
-  const bun = resolveBunExecutable();
-  for (const entry of ["shell.ts", "bridge.ts"]) {
+  for (const entry of ["preferences.ts", "shell.ts", "bridge.ts"]) {
     const entrypoint = path.join(shellSrc, entry);
     const outFile = path.join(outDir, entry.replace(/\.ts$/, ".js"));
     execFileSync(
-      bun,
+      bunExecutable,
       ["build", entrypoint, "--outfile", outFile, "--target=browser", "--minify"],
       { cwd: appRoot, stdio: "inherit" },
     );

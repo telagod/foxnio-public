@@ -24,6 +24,16 @@ export function readModelRoles(): { path: string; roles: ModelRoles } {
   };
 }
 
+/** Safely reads `modelRoles.default` from config.yml, returning undefined on missing/invalid config. */
+export function readDefaultModelRole(): string | undefined {
+  try {
+    const value = readModelRoles().roles.default?.trim();
+    return value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Updates only modelRoles, preserving the user's remaining native OMP config. */
 export function writeModelRoles(roles: ModelRoles): void {
   const path = configPath();

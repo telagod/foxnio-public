@@ -1,4 +1,5 @@
 "use client";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -519,7 +520,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
 
   const {
     loading, error, messages, entryIds, showPreCompactionHistory, streamState,
-    agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevel, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit,
+    agentRunning, bashRunning, pendingBash, deferredBash, modelNames, modelList, modelsLoading, modelError, modelThinkingLevels, modelThinkingLevelMaps, configuredThinkingLevel, observedThinkingLevel, thinkingLevelDisabled, fastModeEnabled, fastModeActive, slowModeSupported, slowModeEnabled, slowModeScope, usageLimit,
     externalRunActive,
     toolPreset, sessionToolPreset,
     liveModelMeta,
@@ -1016,7 +1017,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
   const [githubRepo, setGithubRepo] = useState<string | null>(null);
   useEffect(() => {
     setGithubRepo(null);
-    if (!messageCwd) return;
+    if (!messageCwd || isEmbeddedCore()) return;
     const controller = new AbortController();
     fetch(`/api/github-repo?${new URLSearchParams({ cwd: messageCwd, hostId: fileSource.hostId })}`, { signal: controller.signal })
       .then((response) => response.ok ? response.json() as Promise<{ repo?: string | null }> : null)
@@ -1062,6 +1063,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
     requestAnimationFrame(() => composerRef.current?.focus());
   }, [composerRef]);
   const composerStatusText = useMemo(() => {
+    if (extensionDialog?.method === "approve") return t("sessionSidebar.awaitingInput");
     if (bashRunning && !pendingBash) {
       return t("chatWindow.runningCommand");
     }
@@ -1080,7 +1082,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       ].filter(Boolean).join(" · ");
     }
     return null;
-  }, [bashRunning, pendingBash, isCompacting, agentRunning, streamState.streamingMessage, pendingToolHeaders.length, agentPhase, activeSubagentCount, currentTodoPhase, t, tn]);
+  }, [extensionDialog?.method, bashRunning, pendingBash, isCompacting, agentRunning, streamState.streamingMessage, pendingToolHeaders.length, agentPhase, activeSubagentCount, currentTodoPhase, t, tn]);
 
   // omp's ask tool uses formDialog whenever the UI has one; askDialog is its per-question fallback.
   // Like omp's TUI, which swaps its editor for the ask, nothing is sent while either is open:
@@ -1106,7 +1108,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       ref={composerRef}
       sessionInfoContainer={sessionInfoContainer}
       onSend={handleSend}
-      onPredictWord={handlePredictWord}
+      onPredictWord={isEmbeddedCore() ? undefined : handlePredictWord}
       onPredictWordFeedback={handlePredictWordFeedback}
       onAbort={handleAbort}
       onSteer={agentRunning ? handleSteer : undefined}
@@ -1124,7 +1126,10 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       onAbortCompaction={handleAbortCompaction}
       isCompacting={isCompacting}
       compactResult={compactResult}
-      thinkingLevel={thinkingLevel}
+      configuredThinkingLevel={configuredThinkingLevel}
+      observedThinkingLevel={observedThinkingLevel}
+      thinkingLevelDisabled={thinkingLevelDisabled}
+      useDraftThinkingDefault={isNew && !sessionIdRef.current}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
       toolPreset={toolPreset}
       sessionToolPreset={sessionToolPreset}
@@ -1147,12 +1152,12 @@ export function ChatWindow({ session, newSessionCwd, newSessionHostId, newSessio
       activeGoal={activeGoal}
       activePlan={activePlan}
       advisorEnabled={advisorEnabled}
-      onAdvisorChange={handleAdvisorChange}
+      onAdvisorChange={isEmbeddedCore() ? undefined : handleAdvisorChange}
       advisorModel={advisorModelMeta}
       queuedMessages={queuedMessages}
       inputHistory={inputHistory}
       advisorActive={advisorActive}
-      onCompact={handleCompact}
+      onCompact={isEmbeddedCore() ? undefined : handleCompact}
       contextUsage={contextUsage}
       sessionStats={sessionStats}
       modelCapacity={modelCapacity}

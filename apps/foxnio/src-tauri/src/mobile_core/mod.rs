@@ -2,7 +2,9 @@ pub mod agent;
 pub mod events;
 pub mod git;
 pub mod llm;
+mod queue;
 pub mod routes;
+mod search;
 pub mod shell;
 pub mod storage;
 pub mod tools;
@@ -46,3 +48,6 @@ impl EmbeddedOmpCore {
         self.storage.default_cwd.to_string_lossy().to_string()
     }
 }
+
+#[cfg(test)]
+mod tests;

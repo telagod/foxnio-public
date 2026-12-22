@@ -15,7 +15,7 @@ Official open-source cross-platform **Foxnio** client covering **Windows, macOS,
 
 ```text
 Foxnio UI WebView (bundled dist/ + /_foxnio/ shell UI)
-  │  Same-origin http://127.0.0.1:<ephemeral_port>
+  │  Same-origin http://127.0.0.1:<installation_port>
   │  Single-use launch token -> HttpOnly SameSite=Strict cookie + Origin check
   ▼
 Foxnio Local Loopback Gateway (Rust)
@@ -30,7 +30,7 @@ Local `omp-core-mobile` / `foxnio-server + omp-core` OR Remote Foxnio Server
 
 ### Security Model
 - **Zero tokens in WebView / localStorage**: Paired device tokens (`fox_app_...`) are persisted solely in Rust (`profiles.json` at `0600` on Unix).
-- **Authenticated loopback gateway**: The gateway binds `127.0.0.1:0` with a single-use launch token exchanged once at `/_foxnio/bootstrap` for an `HttpOnly; SameSite=Strict` cookie and rejects cross-origin requests (`403`).
+- The gateway binds only to `127.0.0.1`. It remembers its first OS-assigned port in the app data directory so WebView preferences, drafts and the outbox survive restarts. If the port is busy, the additional instance uses a temporary origin. Each launch exchanges a new single-use token at `/_foxnio/bootstrap` for an `HttpOnly; SameSite=Strict` cookie. The gateway rejects cross-origin requests (`403`).
 - **Revocable device access**: Any paired desktop or mobile client can be revoked instantly from **Settings → System → Paired Apps & Mobile Access**.
 
 ---
@@ -53,7 +53,7 @@ Local `omp-core-mobile` / `foxnio-server + omp-core` OR Remote Foxnio Server
   - **Linux**: `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
   - **Windows**: Visual Studio C++ Build Tools & WebView2
   - **macOS / iOS**: Xcode + Command Line Tools (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`)
-  - **Android**: JDK 21, Android SDK & NDK (`ANDROID_HOME`, `NDK_HOME`), and Rust targets `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`
+  - **Android** requires JDK 21, Android SDK 36 and NDK (`ANDROID_HOME`, `NDK_HOME`), and Rust targets `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android`
 
 ### Desktop (Windows / macOS / Linux — Zero-Setup All-in-One)
 
@@ -70,10 +70,13 @@ npm run build:desktop     # produces .deb / .rpm / .AppImage / .msi / .dmg
 
 ### Android & iOS (Zero-Setup In-Process `omp-core-mobile` + Remote Switching)
 
-On Android and iOS, Foxnio embeds **`omp-core-mobile`** directly inside the native Rust core (`src-tauri/src/mobile_core/`):
-- **Works out of the box**: Launches straight into the Foxnio workspace with zero external server required. Users can open **Settings → Providers** to enter Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, or custom OpenAI-compatible API keys and start coding immediately inside sandboxed on-device workspaces.
-- **Store-compliant pure-Rust runtime**: Zero `fork/exec`, zero JIT, and zero C/OpenSSL dependencies — includes workspace tools (`read`, `write`, `edit`, `glob`, `grep`), an in-process POSIX-subset shell, and pure-Rust Git (`init`, `status`, `diff`, `add`, `commit`, `log`, `branch`, `checkout`, Smart HTTP/`file://` `clone`).
-- **Seamless remote switching**: Tap **Switch Server** anytime to pair with a Desktop Foxnio + OMP host or cloud instance via `foxnio://pair` or URL + password.
+On Android and iOS, Foxnio runs the Rust engine in `src-tauri/src/mobile_core/` inside the app. A separate OMP Web server is optional. The selected model endpoint receives prompts, tool results and supported attachments.
+
+- **Models & Providers** supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Gemini. Choose a preset or configure a compatible endpoint. A model role can specify a thinking level, for example `provider/model:high`.
+- **Safety & Permissions** controls approvals for model tool calls. The default YOLO mode automatically approves calls. Choose **Always ask** to review file changes, shell commands and external requests, or **Allow writes** to permit local edits. The Bash override takes priority. The built-in shell and Git commands run in process and support a subset of desktop operations.
+- **Conversations** support text drafts across restarts, queued follow-ups, steering, content search, editing and branching. FOX memory is included only in requests from the FOX workspace.
+- **Usage** counts provider-reported tokens in local sessions. Costs are estimates based on known rates. Copied branch history is counted once.
+- **System & Hosts** opens the connection manager. Pair with a desktop or cloud server to use its OMP runtime, workspaces, extensions and multi-agent features.
 
 ```bash
 cd apps/foxnio

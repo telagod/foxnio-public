@@ -1,5 +1,6 @@
 "use client";
 
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
 import { BarChart3, Bell, Bot, Cable, Compass, Cpu, RefreshCw, Settings2, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, type ComponentType, type CSSProperties } from "react";
@@ -41,6 +42,19 @@ export const SETTINGS_CATEGORIES: TabItem[] = [
   { id: "system", label: "System & Hosts", description: "Updates, service controls, environment, and linked hosts", Icon: RefreshCw },
 ];
 
+export function isSettingsTabAvailable(tab: SettingsTab): boolean {
+  return !isEmbeddedCore() || ["general", "safety", "providers", "models", "usage", "fox", "system"].includes(tab);
+}
+
+export function settingsTabDescriptionKey(id: SettingsTab): string {
+  if (isEmbeddedCore()) {
+    if (id === "safety") return "settingsConfig.approvalModeDesc";
+    if (id === "fox") return "fox.brain.localMemoryDesc";
+    if (id === "system") return "settingsConfig.appConnectionDesc";
+  }
+  return "settingsTabs." + id + ".description";
+}
+
 const SETTINGS_NAV_GROUPS: ReadonlyArray<{ labelKey: string; fallback: string; ids: ReadonlyArray<SettingsTab> }> = [
   { labelKey: "settingsTabs.groupGeneral", fallback: "General", ids: ["general", "notifications"] },
   { labelKey: "settingsTabs.groupAiModels", fallback: "AI & Models", ids: ["providers", "agents", "fox", "usage"] },
@@ -80,10 +94,11 @@ export function SettingsTabs({
     activeEl?.scrollIntoView?.({ behavior: "smooth", inline: "center", block: "nearest" });
   }, [currentActive, layout]);
 
-  const categoryById = new Map(SETTINGS_CATEGORIES.map((item) => [item.id, item]));
+  const categories = SETTINGS_CATEGORIES.filter(({ id }) => isSettingsTabAvailable(id));
+  const categoryById = new Map(categories.map((item) => [item.id, item]));
   const orderedCategories: TabItem[] = layout === "vertical"
     ? SETTINGS_NAV_GROUPS.flatMap((group) => group.ids.map((id) => categoryById.get(id)).filter((item): item is TabItem => Boolean(item)))
-    : SETTINGS_CATEGORIES;
+    : categories;
 
   const onKeyDown = (event: React.KeyboardEvent, index: number) => {
     const enabled = orderedCategories.filter((tab) => !(tab.needsWorkspace && !workspaceReady));
@@ -123,7 +138,7 @@ export function SettingsTabs({
                 if (!category) return null;
                 const { label, description, Icon, needsWorkspace } = category;
                 const labelKey = `settingsTabs.${id}.label`;
-                const descKey = `settingsTabs.${id}.description`;
+                const descKey = settingsTabDescriptionKey(id);
                 const trLabel = t(labelKey);
                 const trDesc = t(descKey);
                 const displayLabel = trLabel !== labelKey ? trLabel : label;
@@ -199,9 +214,9 @@ export function SettingsTabs({
       aria-label={t("settingsTabs.ariaLabel")}
       role="tablist"
     >
-      {SETTINGS_CATEGORIES.map(({ id, label, description, Icon, needsWorkspace }, index) => {
+      {orderedCategories.map(({ id, label, description, Icon, needsWorkspace }, index) => {
         const labelKey = `settingsTabs.${id}.label`;
-        const descKey = `settingsTabs.${id}.description`;
+        const descKey = settingsTabDescriptionKey(id);
         const trLabel = t(labelKey);
         const trDesc = t(descKey);
         const displayLabel = trLabel !== labelKey ? trLabel : label;

@@ -636,9 +636,19 @@ export function buildSessionTree(entries: SessionEntry[]): SessionTreeNode[] {
   return roots;
 }
 
-/** The persisted leaf: the last appended entry (matches omp's loaded-session leaf). */
-export function getLeafEntryId(entries: SessionEntry[]): string | null {
-  return entries.length > 0 ? entries[entries.length - 1].id : null;
+/** OMP can append usage or a branch message without moving the active conversation. */
+export function getLeafEntryId(
+  entries: readonly { id: string; activeLeafId?: string | null }[],
+  byId?: ReadonlyMap<string, unknown>,
+): string | null {
+  const last = entries.at(-1);
+  if (!last) return null;
+  const active = last.activeLeafId;
+  if (active === undefined) return last.id;
+  if (active === null || active === last.id) return active;
+  if (byId ? byId.has(active) : entries.some((entry) => entry.id === active)) return active;
+  // A dangling pointer falls back to the last entry that selected itself.
+  return entries.findLast((entry) => entry.activeLeafId === undefined || entry.activeLeafId === entry.id)?.id ?? null;
 }
 
 // ============================================================================

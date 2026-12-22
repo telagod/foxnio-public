@@ -639,10 +639,11 @@ test("SettingsHighlightContext auto-switches FoxSettingsConfig sub-tab to match 
     return Response.json({});
   };
 
-  const prevScrollIntoView = globalThis.Element?.prototype?.scrollIntoView;
-  if (globalThis.Element?.prototype) {
-    globalThis.Element.prototype.scrollIntoView = () => {};
-  }
+  const prevScrollIntoView = Element.prototype.scrollIntoView;
+  let scrolledTo;
+  Element.prototype.scrollIntoView = function () {
+    scrolledTo = this.dataset.searchId;
+  };
   try {
     const view = render(
       React.createElement(
@@ -651,12 +652,12 @@ test("SettingsHighlightContext auto-switches FoxSettingsConfig sub-tab to match 
         React.createElement(FoxSettingsConfig, { cwd: "/srv/app" }),
       ),
     );
-    await waitFor(() => assert.ok(view.getByTestId("fox-settings-rules")));
+    await waitFor(() => assert.equal(scrolledTo, "fox-rules"));
+    assert.ok(view.getByTestId("fox-settings-rules"));
     assert.equal(view.getByTestId("fox-tab-safety").getAttribute("aria-selected"), "true");
   } finally {
-    if (globalThis.Element?.prototype) {
-      globalThis.Element.prototype.scrollIntoView = prevScrollIntoView;
-    }
+    if (prevScrollIntoView) Element.prototype.scrollIntoView = prevScrollIntoView;
+    else delete Element.prototype.scrollIntoView;
   }
 });
 

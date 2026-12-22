@@ -36,6 +36,8 @@ export interface WebServerSettings {
   browserTransport: BrowserTransport;
   /** Days a sent upload stays in its session's `local://uploads/` on every host; `null` keeps them for ever (docs/specs/2026-11-02-file-uploads-design.md, U6). */
   uploadRetentionDays: number | null;
+  /** Explicit `"provider:modelId"` keys shown in the composer model picker, or `null` to show all available models. */
+  composerVisibleModels: string[] | null;
 }
 
 const DEFAULTS: WebServerSettings = {
@@ -46,6 +48,7 @@ const DEFAULTS: WebServerSettings = {
   agentEnv: {},
   browserTransport: "ws",
   uploadRetentionDays: DEFAULT_UPLOAD_RETENTION_DAYS,
+  composerVisibleModels: null,
 };
 
 /** What every hello and `transport` frame tells the browser. */
@@ -90,6 +93,19 @@ function settingsLockPath(): string {
   return resolve(getAgentDir(), "omp-web-settings.lock.sqlite");
 }
 
+function readComposerVisibleModels(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item.trim().length > 0 && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 function normalizeSettings(raw: Record<string, unknown>): WebServerSettings {
   return {
     autoResumeSessions: raw.autoResumeSessions === true,
@@ -99,6 +115,7 @@ function normalizeSettings(raw: Record<string, unknown>): WebServerSettings {
     agentEnv: readAgentEnvRecord(raw.agentEnv),
     browserTransport: BROWSER_TRANSPORTS.find((transport) => transport === raw.browserTransport) ?? "ws",
     uploadRetentionDays: isUploadRetentionDays(raw.uploadRetentionDays) ? raw.uploadRetentionDays : DEFAULT_UPLOAD_RETENTION_DAYS,
+    composerVisibleModels: readComposerVisibleModels(raw.composerVisibleModels),
   };
 }
 

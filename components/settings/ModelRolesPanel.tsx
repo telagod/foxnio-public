@@ -1,6 +1,7 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
 import { ThemedSelect } from "@/components/ui/primitives";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
@@ -32,6 +33,7 @@ export interface ModelRolesPanelProps {
   onAdvisorEnabledChange?: (enabled: boolean) => void;
   onOpenComposerPicker?: () => void;
   onRolesLoaded?: (roles: Record<string, string>) => void;
+  onRolesSaved?: (roles: Record<string, string>) => void;
 }
 
 function normalizeRolesSnapshot(raw: Record<string, string>): Record<string, string> {
@@ -62,8 +64,10 @@ export function ModelRolesPanel({
   onAdvisorEnabledChange,
   onOpenComposerPicker,
   onRolesLoaded,
+  onRolesSaved,
 }: ModelRolesPanelProps) {
   const { t } = useI18n();
+  const onDevice = isEmbeddedCore();
   const highlightId = useContext(SettingsHighlightContext);
   const [roles, setRoles] = useState<Record<string, string>>({});
   const [savedSnapshot, setSavedSnapshot] = useState<Record<string, string>>({});
@@ -77,6 +81,11 @@ export function ModelRolesPanel({
   useEffect(() => {
     onRolesLoadedRef.current = onRolesLoaded;
   }, [onRolesLoaded]);
+
+  const onRolesSavedRef = useRef(onRolesSaved);
+  useEffect(() => {
+    onRolesSavedRef.current = onRolesSaved;
+  }, [onRolesSaved]);
 
   useEffect(() => {
     let cancelled = false;
@@ -175,6 +184,7 @@ export function ModelRolesPanel({
       setSavedSnapshot(confirmed);
       if (!confirmed.vision) setManualVisionOpen(false);
       onRolesLoadedRef.current?.(confirmed);
+      onRolesSavedRef.current?.(confirmed);
       toast.success(t("modelsConfig.rolesSaved"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -319,7 +329,7 @@ export function ModelRolesPanel({
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <SettingsGroup
         title={t("modelsConfig.modelRolesTitle")}
-        description={t("modelsConfig.modelRolesSummaryDesc")}
+        description={onDevice ? undefined : t("modelsConfig.modelRolesSummaryDesc")}
         action={groupAction}
       >
         {loading ? (
@@ -362,6 +372,7 @@ export function ModelRolesPanel({
               </div>
             </div>
 
+            {!onDevice && <>
             {/* Row 2: Advisor (advisor + slow linked unless split) */}
             <div className="roles-row">
               <div className="roles-row-info">
@@ -527,11 +538,12 @@ export function ModelRolesPanel({
                 </div>
               </div>
             )}
+            </>}
           </>
         )}
       </SettingsGroup>
 
-      {!loading && (
+      {!loading && !onDevice && (
         <details className="roles-advanced-details">
           <summary className="roles-advanced-summary">
             <span>{t("modelsConfig.advancedRolesTitle")}</span>

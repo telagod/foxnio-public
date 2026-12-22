@@ -108,6 +108,56 @@ test("a session that finishes in the background shows the check until it is open
   assert.equal(localStorage.getItem(UNREAD_KEY), null, "opening it clears the persisted marker");
 });
 
+test("interrupted session lists keep only the last complete ETag and recover on reconnect", async (t) => {
+  const fetchBefore = globalThis.fetch;
+  const headers = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url) !== "/api/sessions") return fetchBefore(url, init);
+    headers.push(init.headers["If-None-Match"]);
+    if (headers.length === 1 || headers.length === 3) {
+      return new Response('{"sessions":[', { headers: { ETag: '"incomplete"' } });
+    }
+    if (headers.at(-1)) return new Response(null, { status: 304 });
+    return Response.json({ sessions: SESSIONS }, { headers: { ETag: '"complete"' } });
+  });
+  const online = () => act(async () => { window.dispatchEvent(new window.Event("online")); });
+  localStorage.setItem("omp-web:expanded-projects", JSON.stringify([PROJECT]));
+  render(React.createElement(Harness, { initialSelected: null }));
+  await screen.findByText(/Failed to load sessions/);
+  await online();
+  assert.deepEqual(headers, [undefined, undefined]);
+  await screen.findByText("Seen task");
+  await online();
+  await screen.findByText(/Failed to load sessions/);
+  await online();
+  assert.deepEqual(headers.slice(2), ['"complete"', '"complete"']);
+  assert.equal(screen.queryByText(/Failed to load sessions/), null);
+  assert.ok(screen.getByText("Seen task"));
+});
+
+test("a new session finishing during a slow refresh keeps its unread check", async () => {
+  await mount();
+  const fetchBefore = globalThis.fetch;
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  globalThis.fetch = (url, init) => {
+    if (String(url) !== "/api/sessions") return fetchBefore(url, init);
+    globalThis.fetch = fetchBefore;
+    return pending;
+  };
+  try {
+    act(() => { window.dispatchEvent(new window.Event("online")); });
+    deliverRunning(["s-new"]);
+    deliverRunning([]);
+    sessions = [session("s-new", "New background task", 0), ...SESSIONS];
+    await act(async () => { release(Response.json({ sessions: SESSIONS })); });
+    await screen.findByText("New background task");
+    assert.ok(hasCheck("New background task"));
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+
 test("a session that finishes while it is open never shows the check", async () => {
   await mount({ selected: "s-open" });
   deliverRunning(["s-open"]);
@@ -120,7 +170,8 @@ test("recent but already seen sessions show no check and stay in the running-onl
   await mount();
   for (const title of ["Background task", "Open task", "Seen task"]) assert.equal(hasCheck(title), false, title);
 
-  await userEvent.click(screen.getByRole("button", { name: "Show running sessions only" }));
+  await userEvent.click(screen.getByRole("button", { name: "View options" }));
+  await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Show running sessions only" }));
   // Nothing runs, yet the recent-runs retention keeps the finished sessions listed.
   assert.ok(screen.getByText("Seen task"));
   assert.equal(hasCheck("Seen task"), false);

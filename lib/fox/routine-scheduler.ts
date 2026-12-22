@@ -1,6 +1,6 @@
 import { notifyRunningChange } from "../rpc-manager";
 import { localDateKey } from "./routines";
-import { appendFoxInboxEvent, executeFoxRoutine, listFoxRoutines } from "./store";
+import { appendFoxInboxEvent, executeFoxRoutine, listFoxEmployees, listFoxRoutines } from "./store";
 import type { FoxRoutineRecord } from "./types";
 
 const SCHEDULER_INTERVAL_MS = 60_000;
@@ -48,10 +48,20 @@ export async function runDueFoxRoutines(now = new Date()): Promise<number> {
       const outcome = await executeFoxRoutine(routine.id, { manual: false, now });
       executed += 1;
       if (outcome.result.status === "ok" && outcome.result.findingsCount > 0) {
+        const owner = routine.employeeId
+          ? listFoxEmployees().find((e) => e.id === routine.employeeId)
+          : undefined;
         appendFoxInboxEvent({
           kind: "routine",
-          title: routine.name,
+          title: owner ? `@${owner.persona.slug} · ${routine.name}` : routine.name,
           summary: outcome.result.summary,
+          ...(owner
+            ? {
+                employeeId: owner.id,
+                employeeName: owner.name,
+                employeeSlug: owner.persona.slug,
+              }
+            : {}),
         });
         notifyRunningChange({ refreshSessionList: true });
       }

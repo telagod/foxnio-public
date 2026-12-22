@@ -21,6 +21,7 @@ import {
 } from "@/lib/composer-prefs";
 import { setConnectionDiagnosticsEnabled, useConnectionDiagnosticsEnabled } from "@/lib/connection-diagnostics-prefs";
 import { BROWSER_TRANSPORTS, type BrowserTransport } from "@/lib/event-stream-protocol";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { LOCALES, useI18n } from "@/lib/i18n";
 import {
   SettingsGroup,
@@ -391,7 +392,7 @@ export function GeneralSettingsPage({
             ]}
           />
         </SettingsRow>
-        <SettingsRow searchId="word-completion" label={t("settingsConfig.wordCompletion")} description={t("settingsConfig.wordCompletionDesc")} scope="UI">
+        {!isEmbeddedCore() && <SettingsRow searchId="word-completion" label={t("settingsConfig.wordCompletion")} description={t("settingsConfig.wordCompletionDesc")} scope="UI">
           <ThemedSelect
             style={nativeSelectStyle}
             value={wordCompletion}
@@ -406,7 +407,7 @@ export function GeneralSettingsPage({
               { value: "off", label: t("settingsConfig.wordCompletionOff") },
             ]}
           />
-        </SettingsRow>
+        </SettingsRow>}
         <SettingsRow searchId="completion-sound" label={t("settingsConfig.completionSound")} description={t("settingsConfig.completionSoundDesc")} scope="UI">
           <ToggleSwitch
             checked={soundEnabled}

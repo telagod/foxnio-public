@@ -4,6 +4,7 @@ import test from "node:test";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { SettingsConfig } from "./SettingsConfig";
+const { waitFor, within } = await import("@testing-library/react/pure.js");
 
 const noop = () => {};
 
@@ -49,13 +50,11 @@ async function renderAdvisorRolesTab(t, { advisorEnabled = true } = {}) {
       onRequestAppUpdate: noop, onSelectTab: noop, onClose: noop,
     }));
   });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 35)));
-  const rolesBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("Models & Roles"));
-  assert.ok(rolesBtn, "Models & Roles segmented tab button should render");
+  const rolesBtn = await within(container).findByRole("button", { name: /Models & Roles/ });
   await act(async () => {
     rolesBtn.click();
   });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 35)));
+  await waitFor(() => assert.ok(advisorSwitch(container)));
   return { container, puts };
 }
 
@@ -68,8 +67,7 @@ test("Models & Roles exposes the Advisor default toggle and persists it", async 
   assert.ok(toggle, "no Advisor toggle");
   assert.equal(toggle.getAttribute("aria-checked"), "true");
   act(() => toggle.click());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-  assert.ok(puts.length >= 1, "toggling Advisor sent no PUT");
+  await waitFor(() => assert.ok(puts.length >= 1, "toggling Advisor sent no PUT"));
   assert.equal(puts.at(-1).advisor.enabled, false);
 });
 

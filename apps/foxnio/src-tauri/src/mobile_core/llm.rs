@@ -1,11 +1,12 @@
-use crate::mobile_core::storage::{now_epoch_ms, ResolvedModelTarget};
+use crate::mobile_core::storage::{extract_message_plain_text as msg_text, now_epoch_ms, ResolvedModelTarget};
 use crate::mobile_core::tools::ToolSpec;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use tokio::sync::watch;
 use uuid::Uuid;
+
+mod responses;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +32,7 @@ impl CompletionResult {
             "content": self.content_blocks,
             "provider": target.provider,
             "model": target.model_id,
+            "api": target.api,
             "stopReason": self.stop_reason,
             "timestamp": now_epoch_ms(),
         });
@@ -51,18 +53,13 @@ pub async fn stream_completion<F>(
     history: &[Value],
     tools: &[ToolSpec],
     thinking_level: &str,
-    abort_rx: &mut watch::Receiver<bool>,
     on_partial: F,
 ) -> Result<CompletionResult, String>
 where
     F: FnMut(Value) + Send,
 {
-    if *abort_rx.borrow() {
-        return Err("Aborted by user".to_string());
-    }
-
-    match target.api.as_str() {
-        "anthropic-messages" => {
+    let result = match Format::from_api(&target.api)? {
+        Format::Anthropic => {
             stream_anthropic(
                 http_client,
                 target,
@@ -70,58 +67,114 @@ where
                 history,
                 tools,
                 thinking_level,
-                abort_rx,
                 on_partial,
             )
             .await
         }
-        "google-generative-ai" | "google-gemini-cli" | "google-vertex" => {
+        Format::Gemini => {
             stream_gemini(
                 http_client,
                 target,
                 system_prompt,
                 history,
                 tools,
-                abort_rx,
+                thinking_level,
                 on_partial,
             )
             .await
         }
-        _ => {
+        Format::Responses => {
+            responses::stream(http_client, target, system_prompt, history, tools, thinking_level, on_partial).await
+        }
+        Format::OpenAi => {
             stream_openai(
                 http_client,
                 target,
                 system_prompt,
                 history,
                 tools,
-                abort_rx,
+                thinking_level,
                 on_partial,
             )
             .await
         }
+    };
+    let result = result.and_then(|response| {
+        if response.tool_calls.is_empty() && !response.content_blocks.iter().any(|block|
+            block["type"] == "text" && block["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        ) {
+            return Err(format!("No text or tool calls received from {}", target.provider));
+        }
+        if response.tool_calls.iter().any(|call| call.tool_name.trim().is_empty() || !call.input.is_object()) {
+            return Err("Invalid tool call returned by the model".into());
+        }
+        Ok(response)
+    });
+    result.map_err(|mut error| {
+        // Provider errors may echo a request header. They are saved in the transcript.
+        for secret in target.api_key.iter().chain(target.headers.values()).filter(|s| !s.is_empty()) {
+            error = error.replace(secret, "[redacted]");
+        }
+        error
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Format {
+    OpenAi,
+    Responses,
+    Anthropic,
+    Gemini,
+}
+
+impl Format {
+    pub(super) fn from_api(api: &str) -> Result<Self, String> {
+        match api {
+            "openai-completions" => Ok(Self::OpenAi),
+            "openai-responses" => Ok(Self::Responses),
+            "anthropic-messages" => Ok(Self::Anthropic),
+            "google-generative-ai" | "google-gemini-cli" | "google-vertex" => Ok(Self::Gemini),
+            _ => Err(format!("Unsupported on-device model API: {api}")),
+        }
     }
 }
 
-fn msg_text(msg: &Value) -> String {
-    if let Some(content) = msg.get("content") {
-        if let Some(s) = content.as_str() {
-            return s.to_string();
-        }
-        if let Some(arr) = content.as_array() {
-            let parts: Vec<&str> = arr
-                .iter()
-                .filter_map(|b| {
-                    if b.get("type").and_then(|t| t.as_str()) == Some("text") {
-                        b.get("text").and_then(|t| t.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            return parts.join("\n");
-        }
+fn user_parts(msg: &Value, format: Format) -> Vec<Value> {
+    let text = msg_text(msg);
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(match format {
+            Format::Gemini => json!({ "text": text }),
+            Format::Responses => json!({ "type": "input_text", "text": text }),
+            _ => json!({ "type": "text", "text": text }),
+        });
     }
-    String::new()
+    for block in msg["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "image") {
+        let (Some(mime), Some(data)) = (block["mimeType"].as_str(), block["data"].as_str()) else { continue };
+        parts.push(match format {
+            Format::Responses => json!({
+                "type": "input_image", "image_url": format!("data:{mime};base64,{data}"),
+            }),
+            Format::OpenAi => json!({
+                "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{data}") },
+            }),
+            Format::Anthropic => json!({
+                "type": "image", "source": { "type": "base64", "media_type": mime, "data": data },
+            }),
+            Format::Gemini => json!({ "inlineData": { "mimeType": mime, "data": data } }),
+        });
+    }
+    parts
+}
+
+async fn send_request(req: reqwest::RequestBuilder, provider: &str) -> Result<reqwest::Response, String> {
+    let resp = req.send().await.map_err(|e| format!("Request to {provider} failed: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let text = resp.text().await.map_err(|e| format!("HTTP {code} from {provider}: {}", e.without_url()))?;
+        return Err(format!("HTTP {code} from {provider}: {text}"));
+    }
+    Ok(resp)
 }
 
 fn build_partial_message(target: &ResolvedModelTarget, blocks: &[Value]) -> Value {
@@ -134,9 +187,17 @@ fn build_partial_message(target: &ResolvedModelTarget, blocks: &[Value]) -> Valu
     })
 }
 
+fn parse_frame(data: &str) -> Result<Value, String> {
+    serde_json::from_str(data).map_err(|e| format!("Invalid JSON in model stream: {e}"))
+}
+
+// Partial previews may have unfinished arguments. Execute only a complete object.
+fn parse_tool_args(raw: &str) -> Result<Value, String> {
+    serde_json::from_str(raw).map_err(|e| format!("Invalid tool arguments: {e}"))
+}
+
 async fn read_sse_stream<F>(
     response: reqwest::Response,
-    abort_rx: &mut watch::Receiver<bool>,
     mut on_event: F,
 ) -> Result<(), String>
 where
@@ -148,63 +209,78 @@ where
     let mut current_data: Vec<String> = Vec::new();
 
     loop {
-        tokio::select! {
-            changed = abort_rx.changed() => {
-                if changed.is_ok() && *abort_rx.borrow() {
-                    return Err("Aborted by user".to_string());
-                }
-            }
-            next_chunk = byte_stream.next() => {
-                match next_chunk {
-                    Some(Ok(bytes)) => {
-                        buf.extend_from_slice(&bytes);
-                        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                            let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
-                            let raw_line = String::from_utf8_lossy(&line_bytes);
-                            let line = raw_line.trim_end_matches(['\r', '\n']);
-                            if line.is_empty() {
-                                if !current_data.is_empty() {
-                                    let joined = current_data.join("\n");
-                                    let ev_name = if current_event.is_empty() { "message" } else { current_event.as_str() };
-                                    let cont = on_event(ev_name, &joined)?;
-                                    current_event.clear();
-                                    current_data.clear();
-                                    if !cont {
-                                        return Ok(());
-                                    }
-                                } else {
-                                    current_event.clear();
-                                }
-                            } else if let Some(ev) = line.strip_prefix("event:") {
-                                current_event = ev.trim().to_string();
-                            } else if let Some(data) = line.strip_prefix("data:") {
-                                let d = data.strip_prefix(' ').unwrap_or(data);
-                                current_data.push(d.to_string());
-                            }
-                        }
-                    }
-                    Some(Err(err)) => return Err(format!("Stream read error: {err}")),
-                    None => {
-                        if !buf.is_empty() {
-                            let line = String::from_utf8_lossy(&buf);
-                            let trimmed = line.trim();
-                            if let Some(data) = trimmed.strip_prefix("data:") {
-                                let d = data.strip_prefix(' ').unwrap_or(data);
-                                current_data.push(d.to_string());
-                            }
-                        }
+        match byte_stream.next().await {
+            Some(Ok(bytes)) => {
+                buf.extend_from_slice(&bytes);
+                while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+                    let raw_line = String::from_utf8_lossy(&line_bytes);
+                    let line = raw_line.trim_end_matches(['\r', '\n']);
+                    if line.is_empty() {
                         if !current_data.is_empty() {
                             let joined = current_data.join("\n");
                             let ev_name = if current_event.is_empty() { "message" } else { current_event.as_str() };
-                            let _ = on_event(ev_name, &joined)?;
+                            let cont = on_event(ev_name, &joined)?;
+                            current_event.clear();
+                            current_data.clear();
+                            if !cont {
+                                return Ok(());
+                            }
+                        } else {
+                            current_event.clear();
                         }
-                        break;
+                    } else if let Some(ev) = line.strip_prefix("event:") {
+                        current_event = ev.trim().to_string();
+                    } else if let Some(data) = line.strip_prefix("data:") {
+                        let d = data.strip_prefix(' ').unwrap_or(data);
+                        current_data.push(d.to_string());
                     }
                 }
+            }
+            Some(Err(err)) => return Err(format!("Stream read error: {}", err.without_url())),
+            None => {
+                if !buf.is_empty() {
+                    let line = String::from_utf8_lossy(&buf);
+                    let trimmed = line.trim();
+                    if let Some(data) = trimmed.strip_prefix("data:") {
+                        let d = data.strip_prefix(' ').unwrap_or(data);
+                        current_data.push(d.to_string());
+                    }
+                }
+                if !current_data.is_empty() {
+                    let joined = current_data.join("\n");
+                    let ev_name = if current_event.is_empty() { "message" } else { current_event.as_str() };
+                    let _ = on_event(ev_name, &joined)?;
+                }
+                break;
             }
         }
     }
     Ok(())
+}
+
+async fn openai_request(
+    http_client: &reqwest::Client,
+    target: &ResolvedModelTarget,
+    path: &str,
+    body: &Value,
+) -> Result<reqwest::Response, String> {
+    let endpoint = if target.base_url.ends_with(&format!("/{path}")) {
+        target.base_url.clone()
+    } else {
+        format!("{}/{path}", target.base_url)
+    };
+    let mut req = http_client.post(&endpoint).json(body);
+    if !target.auth_none {
+        if let Some(ref key) = target.api_key {
+            req = req.header("authorization", format!("Bearer {key}"));
+        }
+    }
+    for (k, v) in &target.headers {
+        req = req.header(k, v);
+    }
+
+    send_request(req, &target.provider).await
 }
 
 async fn stream_openai<F>(
@@ -213,7 +289,7 @@ async fn stream_openai<F>(
     system_prompt: &str,
     history: &[Value],
     tools: &[ToolSpec],
-    abort_rx: &mut watch::Receiver<bool>,
+    thinking_level: &str,
     mut on_partial: F,
 ) -> Result<CompletionResult, String>
 where
@@ -223,7 +299,13 @@ where
     for m in history {
         match m.get("role").and_then(|r| r.as_str()) {
             Some("user") => {
-                messages.push(json!({ "role": "user", "content": msg_text(m) }));
+                let parts = user_parts(m, Format::OpenAi);
+                let content = if parts.len() == 1 && parts[0]["type"] == "text" {
+                    parts.into_iter().next().unwrap()["text"].take()
+                } else {
+                    Value::Array(parts)
+                };
+                messages.push(json!({ "role": "user", "content": content }));
             }
             Some("assistant") => {
                 let text = msg_text(m);
@@ -266,12 +348,6 @@ where
         }
     }
 
-    let endpoint = if target.base_url.ends_with("/chat/completions") {
-        target.base_url.clone()
-    } else {
-        format!("{}/chat/completions", target.base_url)
-    };
-
     let tool_defs: Vec<Value> = tools
         .iter()
         .map(|t| {
@@ -290,30 +366,16 @@ where
         "model": target.model_id,
         "messages": messages,
         "stream": true,
+        "stream_options": { "include_usage": true },
     });
+    if target.reasoning && !matches!(thinking_level, "off" | "auto") {
+        body["reasoning_effort"] = json!(thinking_level);
+    }
     if !tool_defs.is_empty() {
         body["tools"] = json!(tool_defs);
     }
 
-    let mut req = http_client.post(&endpoint).json(&body);
-    if !target.auth_none {
-        if let Some(ref key) = target.api_key {
-            req = req.header("authorization", format!("Bearer {key}"));
-        }
-    }
-    for (k, v) in &target.headers {
-        req = req.header(k, v);
-    }
-
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Request to {} failed: {e}", target.provider))?;
-    if !resp.status().is_success() {
-        let code = resp.status();
-        let err_text = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {code} from {}: {err_text}", target.provider));
-    }
+    let resp = openai_request(http_client, target, "chat/completions", &body).await?;
 
     let mut reasoning_text = String::new();
     let mut assistant_text = String::new();
@@ -347,17 +409,15 @@ where
         blocks
     };
 
-    read_sse_stream(resp, abort_rx, |_ev, data| {
+    read_sse_stream(resp, |_ev, data| {
         if data.trim() == "[DONE]" {
             return Ok(false);
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
-            return Ok(true);
-        };
+        let chunk = parse_frame(data)?;
         if let Some(err) = chunk.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
             return Err(err.to_string());
         }
-        if let Some(u) = chunk.get("usage") {
+        if let Some(u) = chunk.get("usage").filter(|u| u.is_object()) {
             usage = Some(normalize_openai_usage(u));
         }
         if let Some(choice) = chunk.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first()) {
@@ -414,16 +474,18 @@ where
     .await?;
 
     let content_blocks = build_blocks(&reasoning_text, &assistant_text, &tc_map);
-    let tool_calls: Vec<ToolCallItem> = tc_map
-        .into_values()
-        .filter(|tc| !tc.name.is_empty())
-        .map(|tc| ToolCallItem {
+    let mut tool_calls = Vec::new();
+    for tc in tc_map.into_values() {
+        tool_calls.push(ToolCallItem {
             tool_call_id: tc.id,
             tool_name: tc.name,
-            input: serde_json::from_str::<Value>(&tc.args).unwrap_or_else(|_| json!({})),
-        })
-        .collect();
+            input: parse_tool_args(&tc.args)?,
+        });
+    }
     if !tool_calls.is_empty() {
+        if stop_reason == "length" {
+            return Err("Model output limit reached during a tool call".into());
+        }
         stop_reason = "toolUse".to_string();
     }
 
@@ -443,7 +505,6 @@ async fn stream_anthropic<F>(
     history: &[Value],
     tools: &[ToolSpec],
     thinking_level: &str,
-    abort_rx: &mut watch::Receiver<bool>,
     mut on_partial: F,
 ) -> Result<CompletionResult, String>
 where
@@ -453,17 +514,16 @@ where
     for m in history {
         match m.get("role").and_then(|r| r.as_str()) {
             Some("user") => {
-                let text = msg_text(m);
-                let block = json!({ "type": "text", "text": text });
+                let blocks = user_parts(m, Format::Anthropic);
                 if let Some(last) = messages.last_mut() {
                     if last.get("role").and_then(|r| r.as_str()) == Some("user") {
                         if let Some(arr) = last.get_mut("content").and_then(|c| c.as_array_mut()) {
-                            arr.push(block);
+                            arr.extend(blocks);
                             continue;
                         }
                     }
                 }
-                messages.push(json!({ "role": "user", "content": [block] }));
+                messages.push(json!({ "role": "user", "content": blocks }));
             }
             Some("assistant") => {
                 let mut blocks = Vec::new();
@@ -544,7 +604,7 @@ where
     if !tool_defs.is_empty() {
         body["tools"] = json!(tool_defs);
     }
-    if target.reasoning && thinking_level != "off" {
+    if target.reasoning && !matches!(thinking_level, "off" | "auto") {
         let budget = match thinking_level {
             "minimal" => 1024,
             "low" => 2048,
@@ -569,15 +629,7 @@ where
         req = req.header(k, v);
     }
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Request to {} failed: {e}", target.provider))?;
-    if !resp.status().is_success() {
-        let code = resp.status();
-        let err_text = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {code} from {}: {err_text}", target.provider));
-    }
+    let resp = send_request(req, &target.provider).await?;
 
     enum BlockAcc {
         Thinking(String),
@@ -592,6 +644,8 @@ where
     let mut stop_reason = "stop".to_string();
     let mut input_tokens = 0u64;
     let mut output_tokens = 0u64;
+    let mut cache_read = 0u64;
+    let mut cache_write = 0u64;
 
     let render = |blocks: &BTreeMap<usize, BlockAcc>| -> Vec<Value> {
         blocks
@@ -612,10 +666,8 @@ where
             .collect()
     };
 
-    read_sse_stream(resp, abort_rx, |ev, data| {
-        let Ok(payload) = serde_json::from_str::<Value>(data) else {
-            return Ok(true);
-        };
+    read_sse_stream(resp, |ev, data| {
+        let payload = parse_frame(data)?;
         if ev == "error" || payload.get("type").and_then(|v| v.as_str()) == Some("error") {
             let msg = payload
                 .get("error")
@@ -624,16 +676,14 @@ where
                 .unwrap_or("Anthropic API error");
             return Err(msg.to_string());
         }
+        let ev = payload["type"].as_str().unwrap_or(ev);
         match ev {
             "message_start" => {
-                if let Some(it) = payload
-                    .get("message")
-                    .and_then(|m| m.get("usage"))
-                    .and_then(|u| u.get("input_tokens"))
-                    .and_then(|v| v.as_u64())
-                {
-                    input_tokens = it;
-                }
+                let u = &payload["message"]["usage"];
+                input_tokens = u["input_tokens"].as_u64().unwrap_or_default();
+                output_tokens = u["output_tokens"].as_u64().unwrap_or_default();
+                cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or_default();
+                cache_write = u["cache_creation_input_tokens"].as_u64().unwrap_or_default();
             }
             "content_block_start" => {
                 let idx = payload.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -651,7 +701,8 @@ where
                                 BlockAcc::Tool {
                                     id,
                                     name,
-                                    raw_json: String::new(),
+                                    raw_json: cb.get("input").filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+                                        .map(Value::to_string).unwrap_or_default(),
                                 },
                             );
                         }
@@ -721,29 +772,24 @@ where
     .await?;
 
     let content_blocks = render(&blocks);
-    let tool_calls: Vec<ToolCallItem> = blocks
-        .into_values()
-        .filter_map(|b| match b {
-            BlockAcc::Tool { id, name, raw_json } if !name.is_empty() => Some(ToolCallItem {
+    let mut tool_calls = Vec::new();
+    for block in blocks.into_values() {
+        if let BlockAcc::Tool { id, name, raw_json } = block {
+            tool_calls.push(ToolCallItem {
                 tool_call_id: id,
                 tool_name: name,
-                input: serde_json::from_str::<Value>(&raw_json).unwrap_or_else(|_| json!({})),
-            }),
-            _ => None,
-        })
-        .collect();
+                input: if raw_json.is_empty() { json!({}) } else { parse_tool_args(&raw_json)? },
+            });
+        }
+    }
     if !tool_calls.is_empty() {
+        if stop_reason == "length" {
+            return Err("Model output limit reached during a tool call".into());
+        }
         stop_reason = "toolUse".to_string();
     }
 
-    let usage = Some(json!({
-        "input": input_tokens,
-        "output": output_tokens,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "totalTokens": input_tokens + output_tokens,
-        "cost": { "input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0 },
-    }));
+    let usage = Some(token_usage(input_tokens, output_tokens, cache_read, cache_write, 0));
 
     Ok(CompletionResult {
         content_blocks,
@@ -760,7 +806,7 @@ async fn stream_gemini<F>(
     system_prompt: &str,
     history: &[Value],
     tools: &[ToolSpec],
-    abort_rx: &mut watch::Receiver<bool>,
+    thinking_level: &str,
     mut on_partial: F,
 ) -> Result<CompletionResult, String>
 where
@@ -772,7 +818,7 @@ where
             Some("user") => {
                 contents.push(json!({
                     "role": "user",
-                    "parts": [{ "text": msg_text(m) }],
+                    "parts": user_parts(m, Format::Gemini),
                 }));
             }
             Some("assistant") => {
@@ -850,6 +896,27 @@ where
         "contents": contents,
         "generationConfig": { "maxOutputTokens": target.max_tokens },
     });
+    if target.reasoning && thinking_level != "auto" {
+        let config = if target.model_id.starts_with("gemini-3") {
+            let level = match thinking_level {
+                "off" | "minimal" if target.model_id.contains("flash") => "minimal",
+                "off" | "minimal" | "low" => "low",
+                "medium" if target.model_id.contains("flash") => "medium",
+                _ => "high",
+            };
+            json!({ "thinkingLevel": level })
+        } else {
+            let budget = match thinking_level {
+                "off" if target.model_id.contains("flash") => 0,
+                "off" | "minimal" => 1024,
+                "low" => 2048,
+                "medium" => 4096,
+                _ => 8192,
+            };
+            json!({ "thinkingBudget": budget })
+        };
+        body["generationConfig"]["thinkingConfig"] = config;
+    }
     if !decls.is_empty() {
         body["tools"] = json!([{ "functionDeclarations": decls }]);
     }
@@ -864,15 +931,7 @@ where
         req = req.header(k, v);
     }
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Request to {} failed: {e}", target.provider))?;
-    if !resp.status().is_success() {
-        let code = resp.status();
-        let err_text = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {code} from {}: {err_text}", target.provider));
-    }
+    let resp = send_request(req, &target.provider).await?;
 
     let mut thinking_text = String::new();
     let mut assistant_text = String::new();
@@ -898,24 +957,16 @@ where
         blocks
     };
 
-    read_sse_stream(resp, abort_rx, |_ev, data| {
-        let Ok(payload) = serde_json::from_str::<Value>(data) else {
-            return Ok(true);
-        };
+    read_sse_stream(resp, |_ev, data| {
+        let payload = parse_frame(data)?;
         if let Some(err) = payload.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
             return Err(err.to_string());
         }
         if let Some(u) = payload.get("usageMetadata") {
-            let input = u.get("promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
-            let output = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).unwrap_or(0);
-            usage = Some(json!({
-                "input": input,
-                "output": output,
-                "cacheRead": 0,
-                "cacheWrite": 0,
-                "totalTokens": input + output,
-                "cost": { "input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0 },
-            }));
+            usage = Some(normalize_gemini_usage(u));
+        }
+        if payload["candidates"][0]["finishReason"] == "MAX_TOKENS" {
+            return Err("Model output limit reached".into());
         }
         if let Some(parts) = payload
             .get("candidates")
@@ -966,14 +1017,52 @@ where
 }
 
 fn normalize_openai_usage(u: &Value) -> Value {
-    let input = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let output = u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let input = u["prompt_tokens"].as_u64().unwrap_or_default();
+    let output = u["completion_tokens"].as_u64().unwrap_or_default();
+    let cached = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or_default().min(input);
+    let reasoning = u["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or_default();
+    token_usage(input - cached, output, cached, 0, reasoning)
+}
+
+fn normalize_gemini_usage(u: &Value) -> Value {
+    let input = u["promptTokenCount"].as_u64().unwrap_or_default();
+    let cached = u["cachedContentTokenCount"].as_u64().unwrap_or_default().min(input);
+    let tool_input = u["toolUsePromptTokenCount"].as_u64().unwrap_or_default();
+    let reasoning = u["thoughtsTokenCount"].as_u64().unwrap_or_default();
+    let output = u["candidatesTokenCount"].as_u64().unwrap_or_default().saturating_add(reasoning);
+    token_usage((input - cached).saturating_add(tool_input), output, cached, 0, reasoning)
+}
+
+// OMP reports uncached input and includes reasoning in the output total.
+fn token_usage(input: u64, output: u64, read: u64, write: u64, reasoning: u64) -> Value {
     json!({
-        "input": input,
-        "output": output,
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "totalTokens": input + output,
+        "input": input, "output": output, "reasoning": reasoning,
+        "cacheRead": read, "cacheWrite": write,
+        "totalTokens": input.saturating_add(output).saturating_add(read).saturating_add(write),
         "cost": { "input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0 },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_and_reasoning_are_counted_once_for_each_protocol() {
+        let chat = normalize_openai_usage(&json!({
+            "prompt_tokens": 24, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 10},
+            "completion_tokens_details": {"reasoning_tokens": 4},
+        }));
+        let gemini = normalize_gemini_usage(&json!({
+            "promptTokenCount": 22, "cachedContentTokenCount": 10, "toolUsePromptTokenCount": 2,
+            "candidatesTokenCount": 5, "thoughtsTokenCount": 4,
+        }));
+        assert_eq!(chat, gemini);
+        assert_eq!(chat["input"], 14);
+        assert_eq!(chat["output"], 9);
+        assert_eq!(chat["reasoning"], 4);
+        assert_eq!(chat["cacheRead"], 10);
+        assert_eq!(chat["totalTokens"], 33);
+        assert_eq!(token_usage(4, 9, 10, 10, 0)["totalTokens"], 33);
+    }
 }

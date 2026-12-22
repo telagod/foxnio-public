@@ -6,6 +6,7 @@ import { homedir } from "os";
 import { join, normalize, sep } from "path";
 
 const NPM_PACKAGE = "@kahme247/ompweb";
+const FOXNIO_REPO = "telagod/foxnio-public";
 const CHECK_TTL_MS = 60 * 60 * 1000;
 
 export interface NpmUpdateStatus {
@@ -24,21 +25,29 @@ let cached: { checkedAt: number; status: NpmUpdateStatus } | null = null;
 export async function checkNpmUpdate(force = false): Promise<NpmUpdateStatus> {
   const currentVersion = packageJson.version;
   const packageDir = process.env.OMP_WEB_PACKAGE_DIR ?? process.cwd();
-  const installMethod = typeof Bun !== "undefined" && Bun.isStandaloneExecutable ? "binary" : detectInstallMethod(packageDir);
-  const updateCommand = installMethod === "binary" ? `https://github.com/${releaseRepo()}/releases/latest` : installMethod === "bun" ? "bun add -g @kahme247/ompweb" : "npm install -g @kahme247/ompweb";
+  const desktop = process.env.OMP_WEB_DESKTOP_MANAGED === "1";
+  const installMethod = desktop || (typeof Bun !== "undefined" && Bun.isStandaloneExecutable) ? "binary" : detectInstallMethod(packageDir);
+  const updateCommand = installMethod === "binary" ? `https://github.com/${desktop ? FOXNIO_REPO : releaseRepo()}/releases/latest` : installMethod === "bun" ? "bun add -g @kahme247/ompweb" : "npm install -g @kahme247/ompweb";
 
   if (isUpdateDisabled()) {
     return { currentVersion, availableVersion: null, updateAvailable: false, installMethod, updateCommand, updatesDisabled: true };
   }
-  if (!force && cached && Date.now() - cached.checkedAt < CHECK_TTL_MS) return cached.status;
+  if (!force && cached?.status.updateCommand === updateCommand && Date.now() - cached.checkedAt < CHECK_TTL_MS) return cached.status;
 
   try {
-    const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(NPM_PACKAGE)}/latest`, {
+    // Desktop installers are published by release-apps.yml under app-v*.
+    // A newer standalone Web package cannot upgrade an installed application.
+    const url = desktop
+      ? `https://api.github.com/repos/${FOXNIO_REPO}/releases/latest`
+      : `https://registry.npmjs.org/${encodeURIComponent(NPM_PACKAGE)}/latest`;
+    const response = await fetch(url, {
       cache: "no-store",
       signal: AbortSignal.timeout(5_000),
     });
-    const data = response.ok ? await response.json() as { version?: unknown } : null;
-    const availableVersion = typeof data?.version === "string" ? data.version : null;
+    const data = response.ok ? await response.json() as { version?: unknown; tag_name?: unknown } : null;
+    const availableVersion = desktop
+      ? (typeof data?.tag_name === "string" ? /^app-v(\d+\.\d+\.\d+)$/.exec(data.tag_name)?.[1] ?? null : null)
+      : (typeof data?.version === "string" ? data.version : null);
     const status: NpmUpdateStatus = {
       currentVersion,
       availableVersion,

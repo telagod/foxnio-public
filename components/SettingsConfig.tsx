@@ -8,7 +8,10 @@ import { ArrowLeft, Loader2, Save, Search, X } from "lucide-react";
 import { Alert } from "@/components/ui/field";
 import { useI18n } from "@/lib/i18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { SettingsTabs, type SettingsTab, SETTINGS_CATEGORIES, getNormalizedActive } from "./SettingsTabs";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
+import { AppDevicesSetting } from "./AppDevicesSetting";
+import { FoxMemoryEditor } from "./FoxBrainPanel";
+import { SettingsTabs, type SettingsTab, SETTINGS_CATEGORIES, getNormalizedActive, isSettingsTabAvailable, settingsTabDescriptionKey } from "./SettingsTabs";
 import type { AppUpdateInfo } from "./AppUpdateDialog";
 import {
   SettingsGroup,
@@ -70,6 +73,12 @@ type SettingIndexEntry = {
   fallbackDesc: string;
   scope?: "UI" | "Native OMP" | "Workspace";
 };
+
+function isDeviceSetting({ tab, id }: SettingIndexEntry): boolean {
+  if (tab === "general") return id !== "word-completion" && id !== "browser-transport";
+  if (tab === "usage") return true;
+  return ["approval-mode", "bash-override", "composer-model-picker", "reasoning", "thinking-blocks"].includes(id);
+}
 
 const SETTING_INDEX: SettingIndexEntry[] = [
   // Interface & Behavior
@@ -371,7 +380,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   }, [nativeSettings, saveNativeSettings]);
 
   const subTabs: readonly SettingsTab[] = ["skills", "plugins", "models", "intelligence", "hosts"];
-  const currentTab = subTabs.includes(activeTab) ? activeTab : getNormalizedActive(activeTab);
+  const onDevice = isEmbeddedCore();
+  const requestedTab = subTabs.includes(activeTab) ? activeTab : getNormalizedActive(activeTab);
+  const currentTab = isSettingsTabAvailable(requestedTab) ? requestedTab : "general";
   const effectiveModelsSection: ModelsSection = modelsSectionOverride ?? (currentTab === "models" ? "defaults" : "providers");
   const nativeSettingsRequired =
     currentTab === "general" ||
@@ -389,18 +400,20 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
     if (!trimmedQuery) return [];
     const results: SearchResult[] = [];
     for (const category of SETTINGS_CATEGORIES) {
+      if (!isSettingsTabAvailable(category.id)) continue;
       const labelKeyCat = `settingsTabs.${category.id}.label`;
-      const descKeyCat = `settingsTabs.${category.id}.description`;
+      const descKeyCat = settingsTabDescriptionKey(category.id);
       const trLabelCat = t(labelKeyCat);
       const trDescCat = t(descKeyCat);
       const localizedLabel = trLabelCat !== labelKeyCat ? trLabelCat : category.label;
       const localizedDesc = trDescCat !== descKeyCat ? trDescCat : category.description;
-      const haystack = `${localizedLabel} ${localizedDesc} ${category.label} ${category.description}`.toLowerCase();
+      const haystack = `${localizedLabel} ${localizedDesc} ${category.label} ${onDevice ? "" : category.description}`.toLowerCase();
       if (haystack.includes(trimmedQuery)) {
         results.push({ id: `tab-${category.id}`, kind: "category", tab: category.id, label: localizedLabel, description: localizedDesc });
       }
     }
     for (const setting of SETTING_INDEX) {
+      if (onDevice && !isDeviceSetting(setting)) continue;
       if (setting.id === "auto-thinking-source" && nativeSettings?.defaultThinkingLevel !== "auto") continue;
       const trLabel = t(setting.labelKey);
       const trDesc = t(setting.descKey);
@@ -423,7 +436,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
       }
     }
     return results;
-  }, [trimmedQuery, t, nativeSettings?.defaultThinkingLevel]);
+  }, [trimmedQuery, t, nativeSettings?.defaultThinkingLevel, onDevice]);
 
   const openSearchResult = useCallback((result: SearchResult) => {
     setModelsSectionOverride(result.modelsSection ?? null);
@@ -891,9 +904,9 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
               >
                 <SettingsPageHeader
                   title={t("settingsConfig.foxTitle")}
-                  subtitle={t("settingsConfig.foxDesc")}
+                  subtitle={t(onDevice ? "fox.brain.localMemoryDesc" : "settingsConfig.foxDesc")}
                 />
-                <FoxSettingsConfig cwd={panelCwd} onRunFoxPrompt={onRunFoxPrompt} />
+                {onDevice ? <FoxMemoryEditor /> : <FoxSettingsConfig cwd={panelCwd} onRunFoxPrompt={onRunFoxPrompt} />}
               </div>
             )}
 
@@ -915,16 +928,20 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
             {/* SYSTEM & HOSTS TAB */}
             {currentTab === "system" && (
               <div role="tabpanel" id="settings-panel-system" aria-labelledby="settings-tab-system" className="settings-panel-inner" style={{ padding: isMobile ? "16px 14px 32px" : "28px 24px 48px", gap: 18 }}>
-                {systemSubHeader}
-                <SystemSettingsPage
-                  embedded
-                  cluster={cluster}
-                  isMobile={isMobile}
-                  appUpdate={appUpdate}
-                  onRefreshAppUpdate={onRefreshAppUpdate}
-                  onRequestAppUpdate={onRequestAppUpdate}
-                  onSessionsMerged={onSessionsMerged}
-                />
+                {onDevice ? <AppDevicesSetting /> : (
+                  <>
+                    {systemSubHeader}
+                    <SystemSettingsPage
+                      embedded
+                      cluster={cluster}
+                      isMobile={isMobile}
+                      appUpdate={appUpdate}
+                      onRefreshAppUpdate={onRefreshAppUpdate}
+                      onRequestAppUpdate={onRequestAppUpdate}
+                      onSessionsMerged={onSessionsMerged}
+                    />
+                  </>
+                )}
               </div>
             )}
               </>

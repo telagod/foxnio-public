@@ -3,11 +3,15 @@
 import { useState, useEffect, useCallback, useContext, useMemo, useRef } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/lib/i18n";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
+import { SecretInput } from "@/components/ui/field";
 import { isSafeExternalUrl } from "@/lib/safe-url";
 import { omitUntouchedModelDrafts } from "@/lib/models-config-drafts";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { extractActiveRoleModelKeys } from "@/lib/model-roles-helpers";
 import {
+  Dialog,
+  DialogContent,
   DialogTitle,
 } from "@/components/ui/primitives";
 import { Plus, Cpu, Check as CheckIcon, ChevronDown, ChevronRight, Layers, SlidersHorizontal, KeyRound } from "lucide-react";
@@ -21,7 +25,13 @@ import { ModelRolesPanel } from "./settings/ModelRolesPanel";
 import { ModelDefaultsPage } from "./settings/ModelDefaultsPage";
 import { SettingsGroup, SettingsHighlightContext, type NativeSettings } from "./settings/SettingsPrimitives";
 import {
+  COMPOSER_MODELS_CHANGE_EVENT,
   COMPOSER_MODELS_STORAGE_KEY,
+  loadVisibleModelKeysFromServer,
+  readVisibleModelKeys,
+  saveVisibleModelKeys,
+} from "./ChatInput-model-options";
+import {
   type ModelsFileData,
   type OAuthLoginState,
   type OAuthProvider,
@@ -300,6 +310,62 @@ function OAuthDetail({ provider, onRefresh }: { provider: OAuthProvider; onRefre
 
 // ── Main component ────────────────────────────────────────────────────────────
 
+function DeviceProviderKey({ provider, onClose, onSaved }: {
+  provider: ApiKeyProvider;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t, tn } = useI18n();
+  const [key, setKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    if (saving || !key.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/auth/api-key/${encodeURIComponent(provider.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey: key.trim() }),
+      });
+      const result = await res.json() as { ok?: boolean; error?: string };
+      if (!res.ok || !result.ok) throw new Error(result.error ?? `HTTP ${res.status}`);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+      <DialogContent ariaLabel={provider.displayName} style={{ width: "min(92vw, 420px)" }}>
+        <DialogTitle>{provider.displayName}</DialogTitle>
+        <form className="providers-section-stack" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+          <label className="dsh-field-label" htmlFor="device-provider-key">
+            {t("modelsConfig.apiKey")} · {tn("modelsConfig.modelCount", provider.modelCount)}
+          </label>
+          <SecretInput
+            id="device-provider-key"
+            value={key}
+            onChange={setKey}
+            disabled={saving}
+            placeholder={t("modelsConfig.apiKey")}
+            showLabel={t("modelsConfig.showApiKey")}
+            hideLabel={t("modelsConfig.hideApiKey")}
+          />
+          <p className="dsh-hint">{t("modelsConfig.deviceKeyHint")}</p>
+          {error && <p role="alert" className="dsh-error">{error}</p>}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button type="button" className="providers-btn ui-focus-ring" disabled={saving} onClick={onClose}>{t("modelsConfig.cancel")}</button>
+            <button type="submit" className="providers-btn providers-btn--primary ui-focus-ring" disabled={saving || !key.trim()}>{t("modelsConfig.save")}</button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function ModelsConfig({
   onClose,
   onSelectTab,
@@ -328,6 +394,8 @@ export function ModelsConfig({
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const highlightId = useContext(SettingsHighlightContext);
+  const onDevice = isEmbeddedCore();
+  const [keyProvider, setKeyProvider] = useState<ApiKeyProvider | null>(null);
 
   const [config, setConfig] = useState<ModelsFileData>({ providers: {} });
   const [loading, setLoading] = useState(true);
@@ -346,6 +414,7 @@ export function ModelsConfig({
   const [connectedProviders, setConnectedProviders] = useState<ConnectedProvider[]>([]);
   const [runtimeModelsLoading, setRuntimeModelsLoading] = useState(true);
   const [visibleModelKeys, setVisibleModelKeys] = useState<Set<string> | null>(null);
+  const visibleModelKeysRef = useRef<Set<string> | null>(null);
   const [modelRoles, setModelRoles] = useState<Record<string, string>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [customCreateSignal, setCustomCreateSignal] = useState(0);
@@ -416,6 +485,7 @@ export function ModelsConfig({
   }, [highlightId]);
 
   const loadOAuthProviders = useCallback(() => {
+    if (isEmbeddedCore()) return;
     fetch("/api/auth/providers")
       .then((r) => r.json())
       .then((d: { providers?: OAuthProvider[] }) => {
@@ -453,8 +523,12 @@ export function ModelsConfig({
   const loadConfig = useCallback(() => {
     setLoading(true);
     fetch("/api/models-config")
-      .then((r) => r.json())
-      .then((d: ModelsFileData & { parseError?: string; code?: string; path?: string }) => {
+      .then(async (r) => {
+        const d = await r.json() as ModelsFileData & { parseError?: string; code?: string; path?: string; error?: string };
+        if (!r.ok && !d.parseError) throw new Error(d.error || `HTTP ${r.status}`);
+        return d;
+      })
+      .then((d) => {
         if (d.parseError) {
           setParseError({ message: d.parseError, path: d.path });
           setConfig({ providers: {} });
@@ -464,7 +538,7 @@ export function ModelsConfig({
         const normalized = d.providers ? d : { ...d, providers: {} };
         setConfig(normalized);
       })
-      .catch(() => setConfig({ providers: {} }))
+      .catch((error) => setParseError({ message: error instanceof Error ? error.message : String(error) }))
       .finally(() => setLoading(false));
   }, []);
 
@@ -482,56 +556,58 @@ export function ModelsConfig({
   }, [loadConfig, loadOAuthProviders, loadApiKeyProviders, loadRuntimeModels]);
 
   useEffect(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem(COMPOSER_MODELS_STORAGE_KEY) ?? "null");
-      if (Array.isArray(stored)) setVisibleModelKeys(new Set(stored.filter((item): item is string => typeof item === "string")));
-    } catch {
-      // Invalid UI-only preferences fall back to showing all native runtime models.
-    }
+    let cancelled = false;
+    const applyLocal = () => {
+      const local = readVisibleModelKeys();
+      visibleModelKeysRef.current = local;
+      setVisibleModelKeys(local);
+    };
+    const refreshFromStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === COMPOSER_MODELS_STORAGE_KEY) applyLocal();
+    };
+    applyLocal();
+    void loadVisibleModelKeysFromServer().then((keys) => {
+      if (cancelled) return;
+      visibleModelKeysRef.current = keys;
+      setVisibleModelKeys(keys);
+    });
+    window.addEventListener(COMPOSER_MODELS_CHANGE_EVENT, applyLocal);
+    window.addEventListener("storage", refreshFromStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(COMPOSER_MODELS_CHANGE_EVENT, applyLocal);
+      window.removeEventListener("storage", refreshFromStorage);
+    };
   }, []);
 
-  useEffect(() => {
-    if (visibleModelKeys === null) return;
-    try {
-      localStorage.setItem(COMPOSER_MODELS_STORAGE_KEY, JSON.stringify([...visibleModelKeys]));
-      window.dispatchEvent(new Event("omp-composer-models-change"));
-    } catch {
-      // Storage is optional UI state; a disabled or full store must not break settings.
-    }
-  }, [visibleModelKeys]);
+  const commitVisibleModelKeys = useCallback((next: Set<string> | null) => {
+    visibleModelKeysRef.current = next;
+    setVisibleModelKeys(next);
+    void saveVisibleModelKeys(next);
+  }, []);
 
   const setComposerModelVisible = useCallback((model: RuntimeModelEntry, visible: boolean) => {
-    setVisibleModelKeys((current) => {
-      const next = new Set(current ?? runtimeModels.map((entry) => `${entry.provider}:${entry.id}`));
-      const key = `${model.provider}:${model.id}`;
-      if (visible) next.add(key); else next.delete(key);
-      return next;
-    });
-  }, [runtimeModels]);
+    const current = visibleModelKeysRef.current;
+    const next = new Set(current ?? runtimeModels.map((entry) => `${entry.provider}:${entry.id}`));
+    const key = `${model.provider}:${model.id}`;
+    if (visible) next.add(key); else next.delete(key);
+    commitVisibleModelKeys(next);
+  }, [commitVisibleModelKeys, runtimeModels]);
 
   const replaceVisibleModelKeys = useCallback((next: Set<string> | null) => {
-    setVisibleModelKeys(next);
-    if (next === null) {
-      try {
-        localStorage.removeItem(COMPOSER_MODELS_STORAGE_KEY);
-        window.dispatchEvent(new Event("omp-composer-models-change"));
-      } catch {
-        // Storage is optional UI state; a disabled or full store must not break settings.
-      }
-    }
-  }, []);
+    commitVisibleModelKeys(next === null ? null : new Set(next));
+  }, [commitVisibleModelKeys]);
 
   const setComposerProviderVisible = useCallback((provider: string, visible: boolean) => {
-    setVisibleModelKeys((current) => {
-      const next = new Set(current ?? runtimeModels.map((entry) => `${entry.provider}:${entry.id}`));
-      for (const model of runtimeModels) {
-        if (model.provider !== provider) continue;
-        const key = `${model.provider}:${model.id}`;
-        if (visible) next.add(key); else next.delete(key);
-      }
-      return next;
-    });
-  }, [runtimeModels]);
+    const current = visibleModelKeysRef.current;
+    const next = new Set(current ?? runtimeModels.map((entry) => `${entry.provider}:${entry.id}`));
+    for (const model of runtimeModels) {
+      if (model.provider !== provider) continue;
+      const key = `${model.provider}:${model.id}`;
+      if (visible) next.add(key); else next.delete(key);
+    }
+    commitVisibleModelKeys(next);
+  }, [commitVisibleModelKeys, runtimeModels]);
 
   const enableConnectedProvider = useCallback(async (provider: string) => {
     const response = await fetch("/api/providers/enable", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider }) });
@@ -539,6 +615,14 @@ export function ModelsConfig({
     if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
     await loadRuntimeModels();
   }, [loadRuntimeModels]);
+
+  const refreshSavedProviders = useCallback(async () => {
+    loadConfig();
+    await loadRuntimeModels();
+    loadApiKeyProviders();
+    onSaved?.();
+    toast.success(t("modelsConfig.saveSuccessTitle"));
+  }, [loadApiKeyProviders, loadConfig, loadRuntimeModels, onSaved, t]);
 
   const persistCustomConfig = useCallback(async (nextConfig: ModelsFileData): Promise<CustomProvidersPersistResult> => {
     if (parseError) return { ok: false, error: parseError.message };
@@ -556,18 +640,14 @@ export function ModelsConfig({
         if (d.code === "models_config_unparseable") setParseError({ message: d.error ?? formatApiError(d) });
         return { ok: false, error: msg };
       }
-      loadConfig();
-      await loadRuntimeModels();
-      loadApiKeyProviders();
-      onSaved?.();
-      toast.success(t("modelsConfig.saveSuccessTitle"));
+      await refreshSavedProviders();
       return { ok: true };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(t("modelsConfig.saveErrorTitle"), msg);
       return { ok: false, error: msg };
     }
-  }, [loadApiKeyProviders, loadConfig, loadRuntimeModels, onSaved, parseError, t]);
+  }, [parseError, refreshSavedProviders, t]);
 
   const providers = Object.entries(config.providers ?? {});
   const activeOAuth = oauthProviders.filter((p) => p.loggedIn);
@@ -576,7 +656,7 @@ export function ModelsConfig({
     () => oauthProviders.filter((p) => p.loggedIn || p.id === expandedOAuthId),
     [oauthProviders, expandedOAuthId],
   );
-  const totalProviderCount = activeOAuth.length + activeApiKey.length + providers.length;
+  const totalProviderCount = onDevice ? providers.length : activeOAuth.length + activeApiKey.length + providers.length;
 
   const runtimeModelsByProvider = runtimeModels.reduce<Record<string, RuntimeModelEntry[]>>((groups, model) => {
     (groups[model.provider] ??= []).push(model);
@@ -663,6 +743,7 @@ export function ModelsConfig({
                 <button
                   type="button"
                   onClick={() => setPickerOpen(true)}
+                  disabled={onDevice && Boolean(parseError)}
                   className="providers-btn providers-btn--primary ui-focus-ring"
                 >
                   <Plus size={14} aria-hidden="true" />
@@ -674,7 +755,7 @@ export function ModelsConfig({
             {/* Section 1: Providers & Keys (OAuth + Read-only Env Keys + Custom Providers) */}
             {currentSection === "providers" && (
               <div className="providers-section-stack providers-section-stack--spacious">
-                <SettingsGroup
+                {!onDevice && <SettingsGroup
                   title={t("modelsConfig.officialAccountsTitle")}
                   description={t("modelsConfig.officialAccountsDesc")}
                 >
@@ -830,16 +911,16 @@ export function ModelsConfig({
                       </button>
                     )}
                   </div>
-                </SettingsGroup>
+                </SettingsGroup>}
 
-                <div data-search-id="provider-usage">
+                {!onDevice && <div data-search-id="provider-usage">
                   <SettingsGroup
                     title={t("settingsConfig.providerUsage")}
                     description={t("settingsConfig.providerUsageDesc")}
                   >
                     <ProviderUsageBar variant="settings" />
                   </SettingsGroup>
-                </div>
+                </div>}
 
                 <div ref={customSectionRef}>
                   <CustomProvidersSection
@@ -865,6 +946,10 @@ export function ModelsConfig({
                   onAdvisorEnabledChange={(enabled) => effectivePatchSection("advisor", { enabled })}
                   onOpenComposerPicker={() => composerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
                   onRolesLoaded={setModelRoles}
+                  onRolesSaved={() => {
+                    void loadRuntimeModels();
+                    onSaved?.();
+                  }}
                 />
                 <div ref={composerSectionRef} id="composer-model-picker-section" data-search-id="composer-model-picker">
                   <ComposerModelPickerPanel
@@ -893,7 +978,7 @@ export function ModelsConfig({
                   patchSection={effectivePatchSection}
                   onHideThinkingBlockChange={onHideThinkingBlockChange}
                 />
-                <details
+                {!onDevice && <details
                   className="roles-advanced-details"
                   data-search-id="native-registry"
                   open={registryOpen}
@@ -911,11 +996,14 @@ export function ModelsConfig({
                       embedded
                       models={runtimeModels}
                       connectedProviders={connectedProviders}
-                      onChanged={loadRuntimeModels}
+                      onChanged={async () => {
+                        await loadRuntimeModels();
+                        onSaved?.();
+                      }}
                       onSummaryChange={setRegistryOverrideCount}
                     />
                   </div>
-                </details>
+                </details>}
               </div>
             )}
           </div>
@@ -924,13 +1012,15 @@ export function ModelsConfig({
       {pickerOpen && (
         <AddProviderPicker
           oauthProviders={oauthProviders}
-          apiKeyProviders={apiKeyProviders}
+          apiKeyProviders={onDevice ? apiKeyProviders.filter((p) => !config.providers?.[p.id]) : apiKeyProviders}
           onSelectOAuth={(id) => {
             selectSection("providers");
             setExpandedOAuthId(id);
           }}
-          onSelectApiKey={() => {
+          onSelectApiKey={(id) => {
             selectSection("providers");
+            if (onDevice) setKeyProvider(apiKeyProviders.find((p) => p.id === id) ?? null);
+            else onOpenEnvVars?.();
           }}
           onAddCustom={() => {
             selectSection("providers");
@@ -940,6 +1030,16 @@ export function ModelsConfig({
             }, 0);
           }}
           onClose={() => setPickerOpen(false)}
+        />
+      )}
+      {keyProvider && (
+        <DeviceProviderKey
+          provider={keyProvider}
+          onClose={() => setKeyProvider(null)}
+          onSaved={() => {
+            setKeyProvider(null);
+            void refreshSavedProviders();
+          }}
         />
       )}
     </>

@@ -122,6 +122,9 @@ export function RecordingDeck({
     return () => window.clearInterval(id);
   }, [captureRef, isReviewing]);
 
+  // Only the paused/review overlay needs a duration. Live recording ticks
+  // should not restart the canvas loop.
+  const previewLength = isReviewing || isPaused ? previewDuration || Math.max(1, elapsed / 1000) : 0;
   useEffect(() => {
     const canvas = canvasRef.current;
     // Review mode has no live capture but still draws the recorded bars and
@@ -175,9 +178,8 @@ export function RecordingDeck({
       const offset = cssW - visible.length * (barW + gap) + gap;
 
       // Determine playback progress ratio if previewing or reviewing
-      const isPreviewActive = (isReviewing || isPaused) && (isPlayingPreview || previewCurrentTime > 0);
-      const activeDuration = previewDuration > 0 ? previewDuration : Math.max(1, elapsed / 1000);
-      const progressRatio = isPreviewActive ? Math.min(1, Math.max(0, previewCurrentTime / activeDuration)) : 0;
+      const isPreviewActive = previewLength > 0 && (isPlayingPreview || previewCurrentTime > 0);
+      const progressRatio = isPreviewActive ? Math.min(1, Math.max(0, previewCurrentTime / previewLength)) : 0;
       const progressCutoff = isPreviewActive ? offset + progressRatio * (cssW - offset) : -1;
 
       const accentColor = style.getPropertyValue("--accent").trim() || "var(--accent)";
@@ -196,7 +198,7 @@ export function RecordingDeck({
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [captureRef, captureActive, isPaused, isReviewing, isPlayingPreview, previewCurrentTime, previewDuration]);
+  }, [captureRef, captureActive, isPaused, isReviewing, isPlayingPreview, previewCurrentTime, previewLength]);
 
   // Playback of a recording that is being, or failed to be, transcribed.
   const jobPlayButton = onPlayPreview ? (

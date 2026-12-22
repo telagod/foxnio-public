@@ -1,6 +1,7 @@
 "use client";
 
-import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useDeferredValue, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
+import { memo, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { ExitedRpcSession, ManagedProject, ProjectLaunchConfig, SessionInfo } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
@@ -16,8 +17,7 @@ import { HOST_STATUS_COLOR, hostName, hostStatusText } from "./host-status";
 import { comparableProjectPath } from "@/lib/comparable-path";
 import { initialSessionMatches } from "@/lib/initial-navigation";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
-import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
-import { Archive, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, FolderPlus, ListFilter, Loader2, PanelLeftClose, RefreshCw, RotateCcw, Search, Settings2, X } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Check, ChevronRight, FileUp, FolderPlus, ListFilter, PanelLeftClose, RefreshCw, RotateCcw, Settings2, X } from "lucide-react";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 import { acquireLiveSessionsOwner, publishLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { openEventStream } from "@/lib/event-stream";
@@ -121,8 +121,10 @@ interface Props {
   onOpenSettings?: () => void;
   /** True when an omp/ompweb update is available — shows a badge on the gear. */
   updateAvailable?: boolean;
-  /** Opens the archived sessions browser. */
+  /** Opens the archived sessions browser (standalone header / legacy). */
   onOpenArchive?: () => void;
+  /** Opens archived sessions from toast actions (unified search/archive palette). */
+  onViewArchived?: () => void;
   /** In-app back/forward over visited chat views (sidebar header buttons). */
   navigation?: {
     canBack: boolean;
@@ -158,6 +160,9 @@ interface Props {
   foxPresence?: ReactNode;
   /** Phase 5A: Living Fox Dot rail button + HoverCard snapshot. */
   foxRail?: SessionSidebarRailFoxConfig;
+  /** Specialized Primary FOX console rendered instead of the directory list while viewing Primary FOX. */
+  foxModeActive?: boolean;
+  foxSidebar?: ReactNode;
   /** Desktop unified topbar: chrome utilities move to top/bottom edges so sidebar stays clean. */
   unifiedTopBar?: boolean;
   /** Called after a local workspace directory is renamed on disk so AppShell can update active session/tab paths. */
@@ -186,7 +191,7 @@ function loadCollapsedHosts(): Set<string> {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, onOpenSettings, onOpenArchive, navigation, updateAvailable, settingsOpen = false, onClose, onSearchQueryChange, onOpenSearchMatch, collapsed = false, columnWidth, onToggleSidebar, pendingSearchFocus = 0, onExpandAndSearch, activeBlankProjectKey = null, onFocusBlankSession, foxPresence, foxRail, unifiedTopBar = false, onProjectRenamed }: Props) {
+export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, optimisticSession, onSelectSession, onNewSession, initialSessionId, initialSessionHostId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, selectedHostId: selectedHostIdProp, selectedLogicalProjectKey, onCwdChange, onWorkspaceOptionsChange, onWorktreeContextChange, addProjectOpen, addProjectHostId = LOCAL_HOST_ID, setAddProjectOpen, onOpenSettings, onOpenArchive, onViewArchived, navigation, updateAvailable, settingsOpen = false, onClose, collapsed = false, columnWidth, onToggleSidebar, activeBlankProjectKey = null, onFocusBlankSession, foxPresence, foxRail, foxModeActive = false, foxSidebar, unifiedTopBar = false, onProjectRenamed }: Props) {
 
 
   const { t, locale } = useI18n();
@@ -316,10 +321,14 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // minute clock avoids a timer per session row.
   const [relativeTimeNow, setRelativeTimeNow] = useState(() => Date.now());
   // Client-side workspace/session filtering (Workspaces header controls).
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
   const [runningOnly, setRunningOnly] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [sidebarSurfaceMode, setSidebarSurfaceMode] = useState<"fox" | "workspaces">(() => (
+    foxModeActive ? "fox" : "workspaces"
+  ));
+  useEffect(() => {
+    setSidebarSurfaceMode(foxModeActive ? "fox" : "workspaces");
+  }, [foxModeActive]);
+  const showFoxSidebarSurface = Boolean(foxModeActive && foxSidebar && sidebarSurfaceMode === "fox");
   // Workspace sort (per browser). Pins apply only while a sort is active.
   // The sidebar is server-rendered: start at "updated" and read storage after mount.
   const [projectSortMode, setProjectSortMode] = useState<ProjectSortMode>("updated");
@@ -452,7 +461,14 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // Set once the first /api/sessions fetch settles (success OR failure) so the
   // initial-restore effect can stop waiting on a load that never yields rows.
   const initialLoadedRef = useRef(false);
-  const loadSessions = useCallback(async (showLoading = false) => {
+  const refreshQueuedRef = useRef(false);
+  const loadSessions = useCallback(async function loadSessions(showLoading = false, background = false): Promise<void> {
+    // Let a slow download finish. Coalesce activity into one follow-up read.
+    if (background && sessionsAbortRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
+    refreshQueuedRef.current = false;
     sessionsAbortRef.current?.abort();
     const controller = new AbortController();
     sessionsAbortRef.current = controller;
@@ -467,11 +483,16 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       const headers: Record<string, string> = {};
       if (sessionsEtagRef.current) headers["If-None-Match"] = sessionsEtagRef.current;
       const res = await fetch("/api/sessions", { headers, signal: controller.signal });
-      if (res.status === 304) return;
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (res.status === 304) {
+        setError(null);
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const etag = res.headers.get("ETag");
-      if (etag) sessionsEtagRef.current = etag;
       const data = await res.json() as { sessions: SessionInfo[]; runningSessionIds?: string[]; runningSessions?: Array<LivePlace & { id: string }> };
+      if (controller.signal.aborted) throw controller.signal.reason;
+      // A truncated body must not leave a validator for rows we never received.
+      sessionsEtagRef.current = res.headers.get("ETag");
       setAllSessions(data.sessions);
       if (data.runningSessions) {
         for (const rs of data.runningSessions) {
@@ -490,13 +511,15 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           setRunningSessionPlaces(nextPlaces);
         }
       }
-      // Drop unread markers for sessions that no longer exist (e.g. deleted).
-      const existingIds = new Set(data.sessions.map((s) => s.id));
-      setUnreadSessionIds((prev) => {
-        if (prev.size === 0) return prev;
-        const next = new Set([...prev].filter((id) => existingIds.has(id)));
-        return next.size === prev.size ? prev : next;
-      });
+      // A queued update may include a session that finished after this snapshot.
+      if (!refreshQueuedRef.current) {
+        const existingIds = new Set(data.sessions.map((s) => s.id));
+        setUnreadSessionIds((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set([...prev].filter((id) => existingIds.has(id)));
+          return next.size === prev.size ? prev : next;
+        });
+      }
       setError(null);
       if (!showLoading) {
         setSessionRefreshDone(true);
@@ -504,12 +527,13 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         sessionRefreshTimerRef.current = setTimeout(() => setSessionRefreshDone(false), 2000);
       }
     } catch (e) {
-      if ((e as Error)?.name === "AbortError") return;
+      if (sessionsAbortRef.current !== controller || (e as Error)?.name === "AbortError") return;
       setError(t("sessionSidebar.loadFailed", { detail: e instanceof Error ? e.message : String(e) }));
     } finally {
       clearTimeout(timeout);
-      initialLoadedRef.current = true;
       if (sessionsAbortRef.current === controller) {
+        sessionsAbortRef.current = null;
+        initialLoadedRef.current = true;
         if (pendingLocalSyncRef.current) {
           pendingLocalSyncRef.current.sessions = false;
           if (!pendingLocalSyncRef.current.projects) {
@@ -519,10 +543,16 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           }
         }
         setSessionsLoaded(true);
+        setLoading(false);
+        if (refreshQueuedRef.current) void loadSessions(false, true);
       }
-      if (showLoading) setLoading(false);
     }
   }, [t]);
+
+  useEffect(() => () => {
+    sessionsAbortRef.current?.abort();
+    sessionsAbortRef.current = null;
+  }, []);
 
   const initialLoadDone = useRef(false);
   useEffect(() => {
@@ -606,7 +636,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     if (pendingRefreshRef.current) return;
     pendingRefreshRef.current = setTimeout(() => {
       pendingRefreshRef.current = null;
-      void loadSessions(false);
+      void loadSessions(false, true);
     }, 300);
   }, [loadSessions]);
   useEffect(() => () => {
@@ -707,9 +737,9 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
   // back or the network returns, so the list is never left stale/empty.
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === "visible") void loadSessions(false);
+      if (document.visibilityState === "visible") void loadSessions(false, true);
     };
-    const onOnline = () => void loadSessions(false);
+    const onOnline = () => void loadSessions(false, true);
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);
     return () => {
@@ -761,7 +791,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     // appears on disk), reload so it replaces the optimistic placeholder
     // without waiting for another refresh trigger.
     if (completedInBackground.length > 0 || newlyRunning.length > 0) {
-      loadSessions(false);
+      void loadSessions(false, true);
     }
 
     previousRunningSessionIdsRef.current = runningSessionIds;
@@ -940,7 +970,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     });
   }, []);
   useLayoutEffect(() => {
-    if (!selectedCwd || selectedPoolKey) return;
+    if (!selectedCwd || selectedPoolKey || isEmbeddedCore()) return;
     let cancelled = false;
     const requestedCwd = selectedCwd;
     const requestedHost = selectedHostId;
@@ -1132,108 +1162,18 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     [visibleSessions, runningSessionIds, unreadSessionIds, exitedSessions],
   );
 
-  // Client-side filtering (Workspaces header: search + "running only").
-  // While a filter is active, workspaces with no matching sessions are hidden
-  // so the list reads as a genuine result set; at rest every workspace stays.
-  // Deferred search: typing stays responsive (input updates immediately) while the heavy
-  // visibleProjectEntries filter runs at lower priority. Combines with the 200ms ETag loadSessions
-  // debounce already in place — keystrokes never block the main thread on large session lists.
-  const deferredSearchQuery = useDeferredValue(searchQuery);
-  const trimmedSearchQuery = deferredSearchQuery.trim();
-  const filtersActive = searchOpen || runningOnly || trimmedSearchQuery.length > 0;
-  // Transcript matches stream from the server; title matches are scored locally
-  // so results appear on the first keystroke and never wait on a full scan.
-  // Stop (or a new query) aborts the stream; hits found so far stay.
-  const [transcriptSearch, setTranscriptSearch] = useState<{ query: string; scores: Record<string, number>; status: "running" | "done" | "stopped" } | null>(null);
-  const transcriptSearchAbortRef = useRef<AbortController | null>(null);
-  useEffect(() => {
-    if (!trimmedSearchQuery) return;
-    const query = trimmedSearchQuery;
-    const controller = new AbortController();
-    transcriptSearchAbortRef.current = controller;
-    // A newer query (or closing the search) aborts too, but is not a user Stop.
-    let superseded = false;
-    const timer = setTimeout(async () => {
-      setTranscriptSearch({ query, scores: {}, status: "running" });
-      let status: "done" | "stopped" = "stopped";
-      // Each merge re-ranks every session; merge streamed batches at most every 200ms.
-      let pending: Record<string, number> = {};
-      let lastFlush = 0;
-      const flush = () => {
-        if (Object.keys(pending).length === 0) return;
-        const batch = pending;
-        pending = {};
-        lastFlush = Date.now();
-        setTranscriptSearch((prev) => (prev?.query === query ? { ...prev, scores: { ...prev.scores, ...batch } } : prev));
-      };
-      try {
-        const res = await fetch(`/api/sessions/search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
-        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffered = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffered += decoder.decode(value, { stream: true });
-          const lines = buffered.split("\n");
-          buffered = lines.pop() ?? "";
-          for (const line of lines) {
-            const parsed: unknown = line ? JSON.parse(line) : null;
-            if (!parsed || typeof parsed !== "object" || !("scores" in parsed) || !parsed.scores || typeof parsed.scores !== "object") continue;
-            for (const [id, score] of Object.entries(parsed.scores)) if (typeof score === "number") pending[id] = score;
-          }
-          if (Date.now() - lastFlush >= 200) flush();
-        }
-        status = "done";
-      } catch {
-        // Stopped, superseded or failed: the title matches and hits so far stay.
-      }
-      if (superseded) return;
-      flush();
-      setTranscriptSearch((prev) => (prev?.query === query ? { ...prev, status } : prev));
-    }, 250);
-    return () => {
-      superseded = true;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [trimmedSearchQuery]);
-  const currentTranscriptSearch = transcriptSearch?.query === trimmedSearchQuery ? transcriptSearch : null;
-  useEffect(() => {
-    onSearchQueryChange?.(trimmedSearchQuery);
-  }, [trimmedSearchQuery, onSearchQueryChange]);
+  // Client-side filtering (Workspaces header: "running only").
+  const filtersActive = runningOnly;
   const visibleProjectEntries = useMemo(() => {
-    const query = compileSearchQuery(trimmedSearchQuery);
-    const serverScores = currentTranscriptSearch?.scores;
     const entries: { project: ManagedProject; hostId?: string; sessions: SessionInfo[]; scores?: Map<string, number>; rank: number }[] = [];
     for (const project of sortedProjects) {
       let list = sessionsByProject.get(projectIdentity(project)) ?? [];
       if (runningOnly) list = list.filter((s) => runningSessionIds.has(s.id) || effectiveRecentCompletedSet.has(s.id));
-      if (!query) {
-        if (list.length === 0 && runningOnly) continue;
-        entries.push({ project, hostId: projectTargetId(project), sessions: list, rank: 0 });
-        continue;
-      }
-      const scores = new Map<string, number>();
-      for (const s of list) {
-        // Server scores cover the title plus the active transcript; a session
-        // newer than the server's answer falls back to its title.
-        const score = serverScores?.[s.id]
-          ?? scoreSearchFields([searchField(s.name ?? "", TITLE_WEIGHT)], query);
-        if (score !== null) scores.set(s.id, score);
-      }
-      list = list.filter((s) => scores.has(s.id));
-      // Label/alias-only matches surface as empty workspaces; without this
-      // a custom workspace name would be unfindable by search.
-      const labelScore = scoreSearchFields([searchField(project.name ?? projectLabel(project.path), TITLE_WEIGHT), searchField(project.alias ?? "", TITLE_WEIGHT)], query);
-      if (list.length === 0 && (runningOnly || labelScore === null)) continue;
-      entries.push({ project, hostId: projectTargetId(project), sessions: list, scores, rank: Math.max(labelScore ?? 0, ...scores.values()) });
+      if (list.length === 0 && runningOnly) continue;
+      entries.push({ project, hostId: projectTargetId(project), sessions: list, rank: 0 });
     }
-    // Best match first; ties keep the workspace order (stable sort).
-    if (query) entries.sort((a, b) => b.rank - a.rank);
     return entries;
-  }, [sortedProjects, sessionsByProject, runningOnly, trimmedSearchQuery, currentTranscriptSearch, runningSessionIds, effectiveRecentCompletedSet]);
+  }, [sortedProjects, sessionsByProject, runningOnly, runningSessionIds, effectiveRecentCompletedSet]);
 
   const treesByProject = useMemo(() => {
     const m = new Map<string, ReturnType<typeof buildSessionTree>>();
@@ -1951,17 +1891,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     setSelectedPoolKey(s.poolId ? workspaceKeyOf(s) : null);
     setSelectedHostId(hostOf(s));
     expandProject(workspaceKeyOf(s), hostOf(s));
-    if (searchOpen || searchQuery) {
-      setSearchOpen(false);
-      setSearchQuery("");
-    }
     onSelectSession(s);
-  }, [onSelectSession, expandProject, hostUnavailableReason, searchOpen, searchQuery]);
-  const handleOpenSearchMatch = useCallback((s: SessionInfo, target: SearchMatchTarget) => {
-    handleSelectSessionFromList(s);
-    // An unreachable host refused the selection (with a toast): leave no pending jump behind.
-    if (!hostUnavailableReason(hostOf(s))) onOpenSearchMatch?.(target);
-  }, [handleSelectSessionFromList, onOpenSearchMatch, hostUnavailableReason]);
+  }, [onSelectSession, expandProject, hostUnavailableReason]);
 
   const handleNewSessionForProject = useCallback((project: ManagedProject) => {
     if (!project.poolId && hostUnavailableReason(hostOf(project))) return;
@@ -2050,15 +1981,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     loadSessions();
   }, [onSessionDeleted, loadSessions]);
 
-  useEffect(() => {
-    if (pendingSearchFocus <= 0 || collapsed) return;
-    setSearchOpen(true);
-    const timer = window.setTimeout(() => {
-      searchInputRef.current?.focus();
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [pendingSearchFocus, collapsed]);
-
   const handleRestoreArchiveEntry = useCallback(async (key: string, hostId?: string) => {
     if (restoringArchiveKey) return;
     setRestoringArchiveKey(key);
@@ -2095,6 +2017,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
     }
   }, [handleRestoreArchiveEntry, t]);
 
+  const viewArchivedAction = onViewArchived ?? onOpenArchive;
   const handleSessionArchived = useCallback((archived: SessionInfo, { wasActive }: { wasActive: boolean }) => {
     onSessionDeleted?.(archived.id);
     loadSessions();
@@ -2111,11 +2034,11 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           >
             {t("sessionSidebar.undoArchive")}
           </button>
-          {onOpenArchive && (
+          {viewArchivedAction && (
             <button
               type="button"
               className="toast-inline-action secondary"
-              onClick={() => onOpenArchive()}
+              onClick={() => viewArchivedAction()}
             >
               {t("sessionSidebar.viewArchived")}
             </button>
@@ -2124,7 +2047,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
       ),
       { timeout: 6000 },
     );
-  }, [onSessionDeleted, loadSessions, archiveFilter, loadArchivedSessions, handleUndoArchive, onOpenArchive, t]);
+  }, [onSessionDeleted, loadSessions, archiveFilter, loadArchivedSessions, handleUndoArchive, viewArchivedAction, t]);
 
   return (
     <div
@@ -2176,19 +2099,10 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         <SessionSidebarRail
           railIn={everWideRef.current}
           onExpandSidebar={() => onToggleSidebar?.()}
-          onExpandAndSearch={() => {
-            if (onExpandAndSearch) onExpandAndSearch();
-            else {
-              onToggleSidebar?.();
-              setSearchOpen(true);
-              window.setTimeout(() => searchInputRef.current?.focus(), 300);
-            }
-          }}
           onAddWorkspace={() => {
             setAddProjectOpen(true, selectedPoolProject ? projectTargetId(selectedPoolProject) : selectedHostId);
             setAddProjectError(null);
           }}
-          onOpenArchive={onOpenArchive}
           onOpenSettings={onOpenSettings}
           settingsOpen={settingsOpen}
           updateAvailable={updateAvailable}
@@ -2268,7 +2182,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   </SidebarIconButton>
                 </Tooltip>
               )}
-              <Tooltip content={t("sessionSidebar.importTitle")} side="bottom">
+              {!isEmbeddedCore() && <Tooltip content={t("sessionSidebar.importTitle")} side="bottom">
                 <SidebarIconButton
                   label={t("sessionSidebar.import")}
                   onClick={() => importInputRef.current?.click()}
@@ -2276,7 +2190,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                 >
                   <FileUp size={14} strokeWidth={1.9} aria-hidden="true" />
                 </SidebarIconButton>
-              </Tooltip>
+              </Tooltip>}
               <Tooltip content={t("sessionSidebar.refresh")} side="bottom">
                 <SidebarIconButton
                   label={t("sessionSidebar.refresh")}
@@ -2308,76 +2222,56 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         </div>
       )}
 
+      {foxModeActive && foxSidebar && (
+        <div className="fox-sidebar-mode-bar" role="tablist" data-testid="sidebar-fox-mode-switch">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarSurfaceMode === "fox"}
+            className={`fox-sidebar-mode-btn ui-focus-ring${sidebarSurfaceMode === "fox" ? " active" : ""}`}
+            data-testid="sidebar-mode-fox-btn"
+            onClick={() => setSidebarSurfaceMode("fox")}
+          >
+            {t("fox.sidebar.modeFox")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarSurfaceMode === "workspaces"}
+            className={`fox-sidebar-mode-btn ui-focus-ring${sidebarSurfaceMode === "workspaces" ? " active" : ""}`}
+            data-testid="sidebar-mode-workspaces-btn"
+            onClick={() => setSidebarSurfaceMode("workspaces")}
+          >
+            {t("fox.sidebar.modeWorkspaces")}
+          </button>
+        </div>
+      )}
+
+      {showFoxSidebarSurface ? (
+        <div
+          className="sidebar-scroll-list"
+          style={{
+            flex: "1 1 auto",
+            overflowY: "auto",
+            padding: "2px 0 10px",
+            minHeight: 80,
+          }}
+        >
+          {foxSidebar}
+        </div>
+      ) : (
+      <>
       {/* Reserved slot for future FOX entry card */}
       <div className="sidebar-extension-slot" data-slot="sidebar.top-extension">
         {foxPresence}
       </div>
 
-      {/* Section header: label + inline 180ms expanding search + running filter + View Options + Add workspace */}
+      {/* Section header: label + running filter + View Options + Add workspace */}
       <div className="sidebar-section-header" style={unifiedTopBar ? { marginTop: 4 } : undefined}>
-        <span className={`sidebar-section-label${searchOpen ? " hidden" : ""}`}>
+        <span className="sidebar-section-label">
           {groupMode === "flat" ? t("sessionSidebar.flatSessionsTitle") : t("projects.heading")}
         </span>
-        <div className={`sidebar-search-slot${searchOpen ? " expanded" : ""}`}>
-          <div
-            className={`sidebar-search-box${searchOpen ? " expanded" : ""}`}
-            onClick={(event) => {
-              if ((event.target as HTMLElement).closest("button")) return;
-              if (!searchOpen) setSearchOpen(true);
-              searchInputRef.current?.focus();
-            }}
-          >
-            <SidebarIconButton
-              label={t("sessionSidebar.search")}
-              title={t("sessionSidebar.searchTitle")}
-              active={searchOpen}
-              onClick={() => {
-                if (searchOpen && !searchQuery) {
-                  setSearchOpen(false);
-                } else {
-                  setSearchOpen(true);
-                  window.setTimeout(() => searchInputRef.current?.focus(), 0);
-                }
-              }}
-            >
-              <Search size={14} strokeWidth={1.9} aria-hidden="true" />
-            </SidebarIconButton>
-            <input
-              className="sidebar-session-search"
-              ref={searchInputRef}
-              value={searchQuery}
-              maxLength={500}
-              tabIndex={searchOpen ? 0 : -1}
-              aria-hidden={!searchOpen || undefined}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setSearchQuery("");
-                  setSearchOpen(false);
-                }
-              }}
-              placeholder={t("sessionSidebar.searchPlaceholder")}
-              aria-label={t("sessionSidebar.search")}
-            />
-            {searchOpen && (
-              <button
-                type="button"
-                className="sidebar-search-clear ui-focus-ring"
-                aria-label={t("sessionSidebar.clearSearch")}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setSearchQuery("");
-                  setSearchOpen(false);
-                }}
-              >
-                <X size={12} strokeWidth={2} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
-        <div className={`sidebar-section-actions${searchOpen ? " hidden" : ""}`}>
+        <div className="sidebar-section-actions">
           <SidebarIconButton
             ref={viewMenuButtonRef}
             label={t("sessionSidebar.viewOptions")}
@@ -2500,25 +2394,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
           </SidebarIconButton>
         </div>
       </div>
-      {searchOpen && currentTranscriptSearch && currentTranscriptSearch.status !== "done" && (
-        <div style={{ padding: "0 10px 6px", flexShrink: 0 }}>
-          <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--text-dim)", fontSize: 11, lineHeight: 1.35 }}>
-            {currentTranscriptSearch.status === "running" && <Loader2 size={11} strokeWidth={2} className="animate-spin" style={{ flexShrink: 0 }} aria-hidden="true" />}
-            <span style={{ flex: 1, minWidth: 0 }}>
-              {t(currentTranscriptSearch.status === "running" ? "sessionSidebar.searchingTranscripts" : "sessionSidebar.searchStopped")}
-            </span>
-            {currentTranscriptSearch.status === "running" && (
-              <button
-                type="button"
-                onClick={() => transcriptSearchAbortRef.current?.abort()}
-                style={{ flexShrink: 0, padding: "1px 6px", border: "1px solid var(--border)", borderRadius: "var(--radius-control)", background: "var(--bg-panel)", color: "var(--text)", cursor: "pointer", fontSize: 11 }}
-              >
-                {t("sessionSidebar.stopSearch")}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Workspaces / Sessions scrolling list */}
         <div
@@ -2735,7 +2610,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                   const isDraggingRow = dragState?.sourceKey === projectKey;
                   const dropPos = dragState?.targetKey === projectKey ? dragState.position : null;
                   const isRowExpanded = archiveFilter === "only"
-                    || (groupMode === "tree" && trimmedSearchQuery.length > 0)
                     || expandedProjectKeys.has(foldedKey);
 
                   return (
@@ -2777,8 +2651,6 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
                         suppressClickRef={suppressDragClickRef}
                         removeBusy={removeProjectKey === projectKey}
                         onSelectSession={handleSelectSessionFromList}
-                        searchQuery={trimmedSearchQuery || undefined}
-                        onOpenSearchMatch={onOpenSearchMatch ? handleOpenSearchMatch : undefined}
                         showBlankSessionRow={showBlankSessionRow}
                         onFocusBlankSession={onFocusBlankSession}
                         onRenamed={loadSessions}
@@ -2840,6 +2712,8 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
             </>
           )}
         </div>
+      </>
+      )}
 
       {/* Pinned footer: Settings + quiet sidebar utilities when unified desktop topbar is active */}
       <div style={{ padding: "4px 8px 6px", flexShrink: 0, display: unifiedTopBar ? "flex" : undefined, alignItems: unifiedTopBar ? "center" : undefined, gap: unifiedTopBar ? 4 : undefined }}>
@@ -2894,17 +2768,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
         </button>
         {unifiedTopBar && (
           <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
-            {onOpenArchive && (
-              <Tooltip content={t("sessionSidebar.archiveBrowserTitle")} side="top">
-                <SidebarIconButton
-                  label={t("sessionSidebar.archiveBrowser")}
-                  onClick={onOpenArchive}
-                >
-                  <Archive size={14} strokeWidth={1.9} aria-hidden="true" />
-                </SidebarIconButton>
-              </Tooltip>
-            )}
-            <Tooltip content={t("sessionSidebar.importTitle")} side="top">
+            {!isEmbeddedCore() && <Tooltip content={t("sessionSidebar.importTitle")} side="top">
               <SidebarIconButton
                 label={t("sessionSidebar.import")}
                 onClick={() => importInputRef.current?.click()}
@@ -2912,7 +2776,7 @@ export const SessionSidebar = memo(function SessionSidebar({ selectedSessionId, 
               >
                 <FileUp size={14} strokeWidth={1.9} aria-hidden="true" />
               </SidebarIconButton>
-            </Tooltip>
+            </Tooltip>}
             <Tooltip content={t("sessionSidebar.refresh")} side="top">
               <SidebarIconButton
                 label={t("sessionSidebar.refresh")}

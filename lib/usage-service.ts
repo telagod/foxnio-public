@@ -10,10 +10,7 @@ import {
   clearRatesCache,
   resolveModelRates,
 } from "./usage-rates";
-import type {
-  UsageRecord,
-  UsageTimeRange,
-} from "./usage-types";
+import type { UsageRecord } from "./usage-types";
 
 /**
  * Version of the rules `parseSessionUsage` applies. Bump it whenever those
@@ -98,96 +95,13 @@ export function invalidateUsageCache(): void {
   clearRatesCache();
 }
 
-/**
- * Format a Date object to "YYYY-MM-DD" in local time.
- */
-export function toLocalDateString(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-/**
- * Format a Date object to "YYYY-MM" in local time.
- */
-export function toLocalMonthString(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  return `${y}-${m}`;
-}
-
-const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/**
- * Format date for short chart axis label: e.g. "Aug 3" or "2026-08".
- */
-export function formatChartDateLabel(dateStr: string, isMonthly: boolean): string {
-  if (isMonthly) {
-    const parts = dateStr.split("-");
-    if (parts.length >= 2) {
-      const monthIdx = parseInt(parts[1], 10) - 1;
-      return `${MONTH_NAMES[monthIdx] || parts[1]} ${parts[0]}`;
-    }
-    return dateStr;
-  }
-  const parts = dateStr.split("-");
-  if (parts.length >= 3) {
-    const monthIdx = parseInt(parts[1], 10) - 1;
-    const day = parseInt(parts[2], 10);
-    return `${MONTH_NAMES[monthIdx] || parts[1]} ${day}`;
-  }
-  return dateStr;
-}
-
-/**
- * Format full date for table display: e.g. "Aug 3, 2026".
- */
-export function formatFullDateLabel(dateStr: string): string {
-  const parts = dateStr.split("-");
-  if (parts.length >= 3) {
-    const monthIdx = parseInt(parts[1], 10) - 1;
-    const day = parseInt(parts[2], 10);
-    return `${MONTH_NAMES[monthIdx] || parts[1]} ${day}, ${parts[0]}`;
-  }
-  return dateStr;
-}
-
-/**
- * Compute timestamp range [startMs, endMs] for a given time range preset.
- */
-export function computeTimeRangeBounds(
-  range: UsageTimeRange = "30d",
-  now: number = Date.now(),
-): { startMs: number; endMs: number } {
-  const nowDate = new Date(now);
-  const endMs = now;
-
-  switch (range) {
-    case "today": {
-      const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
-      return { startMs: todayStart, endMs };
-    }
-    case "7d": {
-      return { startMs: now - 7 * 86400 * 1000, endMs };
-    }
-    case "30d": {
-      return { startMs: now - 30 * 86400 * 1000, endMs };
-    }
-    case "90d": {
-      return { startMs: now - 90 * 86400 * 1000, endMs };
-    }
-    case "month": {
-      const monthStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
-      return { startMs: monthStart, endMs };
-    }
-    case "all": {
-      return { startMs: 0, endMs };
-    }
-    default:
-      return { startMs: now - 30 * 86400 * 1000, endMs };
-  }
-}
+export {
+  computeTimeRangeBounds,
+  formatChartDateLabel,
+  formatFullDateLabel,
+  toLocalDateString,
+  toLocalMonthString,
+} from "./usage-aggregate";
 
 /**
  * Parse one transcript .jsonl file and extract all Assistant usage records.

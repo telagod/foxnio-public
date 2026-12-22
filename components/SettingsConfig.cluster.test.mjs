@@ -36,6 +36,7 @@ function recordRequests(t) {
     requests.push({ url: String(url), method: init?.method ?? "GET", body: init?.body });
     const path = String(url).split("?")[0];
     if (path === "/api/omp-settings") return Response.json({ settings: {} });
+    if (path === "/api/fox/memory") return Response.json({ content: "Personal note" });
     if (path === "/api/mcp") {
       const inventory = [{ name: "demo", source: "User level", status: "configured", type: "stdio" }];
       return Response.json(String(url).includes("live=1") ? { servers: [], inventory, liveServers: [{ ...inventory[0], status: "connected" }] } : { servers: [], inventory });
@@ -48,6 +49,35 @@ function recordRequests(t) {
   return requests;
 }
 const mentions = (request, text) => [request.url, request.body ?? ""].some((part) => part.includes(text));
+
+test("device settings expose working local panels and restore host controls after pairing", async (t) => {
+  const requests = recordRequests(t);
+  document.documentElement.setAttribute("data-foxnio-embedded", "");
+  try {
+    const panel = (activeTab) => createElement(SettingsConfig, { ...settingsProps, activeTab });
+    const view = render(panel("safety"));
+    await settle();
+    const hasTab = (name) => Boolean(view.container.querySelector("#settings-tab-" + name));
+    for (const tab of ["safety", "providers", "general", "usage", "fox", "system"]) assert.ok(hasTab(tab), tab);
+    for (const tab of ["agents", "notifications", "mcp"]) assert.equal(hasTab(tab), false, tab);
+    assert.ok(view.container.querySelector('[data-search-id="bash-override"]'));
+    assert.equal(view.container.querySelector('[data-search-id="extension-tool-requests"]'), null);
+    view.rerender(panel("fox"));
+    await waitFor(() => assert.equal(screen.getByTestId("fox-brain-memory-input").value, "Personal note"));
+    assert.equal(screen.queryByTestId("fox-brain-open-settings"), null);
+    view.rerender(panel("system"));
+    await settle();
+    assert.ok(requests.some((req) => req.url === "/api/app-auth/devices"));
+    assert.ok(!requests.some((req) => ["/api/fox/settings", "/api/windows-service", "/api/notifications/devices"].includes(req.url)));
+    document.documentElement.removeAttribute("data-foxnio-embedded");
+    view.rerender(panel("safety"));
+    await settle();
+    for (const tab of ["agents", "notifications", "mcp"]) assert.ok(hasTab(tab), tab);
+    assert.ok(view.container.querySelector('[data-search-id="extension-tool-requests"]'));
+  } finally {
+    document.documentElement.removeAttribute("data-foxnio-embedded");
+  }
+});
 
 // What each panel asks on another member: never the member's workspace; only MCP names its session, to read the
 // live status of the process running there, never to start one (`attach=1`).
@@ -98,6 +128,9 @@ test("on another member the Skills panel installs only for the user", async (t) 
   render(createElement(SettingsConfig, { ...settingsProps, activeTab: "skills", remoteHost: true, cluster: true }));
   await userEvent.setup().click(await screen.findByRole("button", { name: "Add custom skill" }));
   assert.ok(await screen.findByRole("button", { name: "global" }));
+  assert.equal(screen.queryByRole("button", { name: "project" }), null);
+  assert.ok(screen.getByText("→ ~/.omp/agent/skills/"));
+  await userEvent.setup().click(screen.getByRole("button", { name: "Search & Create" }));
   assert.equal(screen.queryByRole("button", { name: "project" }), null);
   assert.ok(screen.getByText("→ ~/.agents/skills/"));
 });

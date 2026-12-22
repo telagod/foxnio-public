@@ -211,7 +211,7 @@ test("pages get the index, files their content, and anything else 404", async ()
   const page = await fetch(url("/some/page"));
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("cache-control"), "private, no-cache, max-age=0, must-revalidate");
-  assert.match(await page.text(), /<title>omp web<\/title>/);
+  assert.match(await page.text(), /<title>FOXNIO<\/title>/);
   assert.equal((await fetch(url("/missing.js"))).status, 404);
   assert.equal((await fetch(url("/sw.js"))).headers.get("cache-control"), "no-cache");
   assert.equal((await fetch(url("/icon.svg"))).status, 200);

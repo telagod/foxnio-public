@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Check as FormCheck, ConfirmDialog, SecretInput } from "@/components/ui/field";
 import { Dialog, DialogContent, DialogTitle, ThemedSelect } from "@/components/ui/primitives";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import {
@@ -73,6 +74,14 @@ type CreatePreset = {
   api: string;
   auth?: "none";
 };
+
+function apiOptions(): readonly string[] {
+  return isEmbeddedCore() ? ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] : API_OPTIONS;
+}
+
+function endpointPresets() {
+  return isEmbeddedCore() ? ENDPOINT_PRESETS.filter((preset) => !preset.api || apiOptions().includes(preset.api)) : ENDPOINT_PRESETS;
+}
 
 function presetRouteSuggestion(preset: EndpointPreset): string {
   if (preset.baseUrl.includes("11434")) return "ollama";
@@ -637,7 +646,7 @@ function CustomModelListEditor({
                         onChange={(next) => patchModel(index, { api: next || undefined })}
                         options={[
                           { value: "", label: t("modelsConfig.inheritNone") },
-                          ...API_OPTIONS.map((opt) => ({ value: opt, label: opt })),
+                          ...apiOptions().map((opt) => ({ value: opt, label: opt })),
                         ]}
                       />
                     </label>
@@ -980,7 +989,7 @@ function CustomProviderEditorCard({
           placeholder={
             hadStoredKey && !noAuth
               ? t("modelsConfig.keyStoredPlaceholder")
-              : t("modelsConfig.apiKeyPlaceholder")
+              : t(isEmbeddedCore() ? "modelsConfig.apiKey" : "modelsConfig.apiKeyPlaceholder")
           }
           invalid={keyFailure !== undefined}
           disabled={disabled || busy || noAuth}
@@ -991,7 +1000,7 @@ function CustomProviderEditorCard({
         {keyFailure ? (
           <p className="dsh-error">{t(`modelsConfig.${keyFailure}`)}</p>
         ) : (
-          <p className="dsh-hint"><CodeText text={t("modelsConfig.apiKeyHint")} /></p>
+          <p className="dsh-hint"><CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceKeyHint" : "modelsConfig.apiKeyHint")} /></p>
         )}
       </div>
 
@@ -1006,7 +1015,7 @@ function CustomProviderEditorCard({
         <summary className="dsh-customized-summary">{t("modelsConfig.customizedSettings")}</summary>
         <div className="dsh-customized-body">
           <div className="dsh-presets-row">
-            {ENDPOINT_PRESETS.map((preset) => (
+            {endpointPresets().map((preset) => (
               <button
                 key={preset.baseUrl}
                 type="button"
@@ -1059,7 +1068,7 @@ function CustomProviderEditorCard({
               value={api}
               disabled={disabled || busy}
               onChange={(next) => setApi(next)}
-              options={API_OPTIONS.map((opt) => ({ value: opt, label: opt }))}
+              options={apiOptions().map((opt) => ({ value: opt, label: opt }))}
             />
           </label>
 
@@ -1205,7 +1214,7 @@ function CustomProviderCreateCard({
       <div className="dsh-editor-header">
         <span className="dsh-editor-title">{t("modelsConfig.customProviderTitle")}</span>
         <div className="dsh-presets-row">
-          {ENDPOINT_PRESETS.map((preset) => (
+          {endpointPresets().map((preset) => (
             <button
               key={preset.baseUrl}
               type="button"
@@ -1259,7 +1268,7 @@ function CustomProviderCreateCard({
           value={api}
           disabled={disabled || busy}
           onChange={(next) => setApi(next)}
-          options={API_OPTIONS.map((opt) => ({ value: opt, label: opt }))}
+          options={apiOptions().map((opt) => ({ value: opt, label: opt }))}
         />
       </label>
 
@@ -1269,7 +1278,7 @@ function CustomProviderCreateCard({
           id={keyInputId}
           value={keyDraft}
           onChange={setKeyDraft}
-          placeholder={t("modelsConfig.apiKeyPlaceholder")}
+          placeholder={t(isEmbeddedCore() ? "modelsConfig.apiKey" : "modelsConfig.apiKeyPlaceholder")}
           invalid={keyFailure !== undefined}
           disabled={disabled || busy || noAuth}
           showLabel={t("modelsConfig.showApiKey")}
@@ -1279,7 +1288,7 @@ function CustomProviderCreateCard({
         {keyFailure ? (
           <p className="dsh-error">{t(`modelsConfig.${keyFailure}`)}</p>
         ) : (
-          <p className="dsh-hint"><CodeText text={t("modelsConfig.apiKeyHint")} /></p>
+          <p className="dsh-hint"><CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceKeyHint" : "modelsConfig.apiKeyHint")} /></p>
         )}
       </div>
 
@@ -1412,9 +1421,9 @@ export function CustomProvidersSection({
     <div className="providers-section-stack providers-section-stack--spacious">
       <div className="providers-custom-header">
         <div className="providers-custom-header-copy">
-          <div className="providers-custom-title">{t("modelsConfig.customProviders")}</div>
+          <div className="providers-custom-title">{t(isEmbeddedCore() ? "modelsConfig.deviceProviders" : "modelsConfig.customProviders")}</div>
           <div className="providers-custom-desc">
-            <CodeText text={t("modelsConfig.customProvidersDesc")} />
+            <CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceProvidersDesc" : "modelsConfig.customProvidersDesc")} />
           </div>
         </div>
       </div>

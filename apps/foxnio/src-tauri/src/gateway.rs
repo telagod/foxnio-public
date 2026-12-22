@@ -21,7 +21,7 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -299,13 +299,42 @@ pub async fn auto_boot_local_if_needed(state: Arc<GatewayState>) {
     }
 }
 
+// WebView storage is keyed by origin, including the port. Reuse the OS-assigned
+// port across launches so preferences, drafts and pending sends stay reachable.
+async fn bind_gateway(data_dir: &std::path::Path) -> std::io::Result<TcpListener> {
+    use std::io::ErrorKind;
+
+    let path = data_dir.join("gateway-port");
+    let port = match std::fs::read_to_string(&path) {
+        Ok(saved) => saved.trim().parse::<u16>()
+            .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+        Ok(listener) => listener,
+        Err(e) if port != 0 && e.kind() == ErrorKind::AddrInUse => {
+            // Another instance owns the usual origin. Never navigate to it or
+            // overwrite the original port with a temporary instance's address.
+            eprintln!("Foxnio gateway port in use, using temporary WebView storage");
+            return TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
+        }
+        Err(e) => return Err(e),
+    };
+    if port == 0 {
+        std::fs::create_dir_all(data_dir)?;
+        std::fs::write(path, listener.local_addr()?.port().to_string())?;
+    }
+    Ok(listener)
+}
+
 pub async fn start_gateway(
     data_dir: PathBuf,
     store: ProfileStore,
     assets: Arc<dyn AssetSource>,
     #[cfg(desktop)] local_server: Option<Arc<LocalServerManager>>,
 ) -> Result<(u16, String, Arc<GatewayState>), String> {
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+    let listener = bind_gateway(&data_dir)
         .await
         .map_err(|e| format!("Failed to bind loopback gateway: {e}"))?;
     let port = listener
@@ -543,6 +572,15 @@ async fn serve_spa_or_asset(State(state): State<Arc<GatewayState>>, uri: Uri) ->
             .replace("<title>omp web</title>", "<title>Foxnio</title>")
             .replace(r#"content="omp web""#, r#"content="Foxnio""#)
             .replace("Loading omp web", "Loading Foxnio");
+        // The SPA reads draft storage before the asynchronous bridge loads.
+        let html = match state.active_server.read().await.as_ref() {
+            Some(server) if server.is_embedded => html.replacen("<html", "<html data-foxnio-embedded", 1),
+            Some(server) if !server.is_local => {
+                let id = URL_SAFE_NO_PAD.encode(&server.id);
+                html.replacen("<html", &format!(r#"<html data-foxnio-remote="{id}""#), 1)
+            }
+            _ => html,
+        };
         let injected = if let Some(idx) = html.rfind("</body>") {
             format!("{}{BRIDGE_SCRIPT_TAG}{}", &html[..idx], &html[idx..])
         } else {
@@ -1000,6 +1038,7 @@ async fn stop_local_server(State(state): State<Arc<GatewayState>>) -> Response {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SetLocalAgentDirBody {
+    #[cfg(desktop)]
     agent_dir: Option<String>,
 }
 
@@ -1498,6 +1537,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gateway_keeps_webview_origin_and_never_takes_over_an_occupied_port() {
+        let dir = std::env::temp_dir().join(format!("foxnio-port-test-{}", Uuid::new_v4()));
+        let first = bind_gateway(&dir).await.unwrap();
+        let origin = first.local_addr().unwrap();
+        assert!(origin.ip().is_loopback());
+        let second = bind_gateway(&dir).await.unwrap();
+        assert_ne!(second.local_addr().unwrap(), origin);
+        drop(first);
+        let restarted = bind_gateway(&dir).await.unwrap();
+        assert_eq!(restarted.local_addr().unwrap(), origin);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn gateway_enforces_bootstrap_origin_pairing_sse_and_ws() {
         let data_dir = std::env::temp_dir().join(format!("foxnio-gw-test-{}", Uuid::new_v4()));
         let (upstream_url, mut seen_rx) = spawn_mock_upstream().await;
@@ -1585,6 +1638,8 @@ mod tests {
         assert_eq!(index_resp.status(), 200);
         let html = index_resp.text().await.unwrap();
         assert!(html.contains("<title>Foxnio</title>"));
+        assert!(!html.contains("data-foxnio-embedded"));
+        assert!(html.contains("data-foxnio-remote="));
         assert!(html.contains(r#"<script src="/_foxnio/bridge.js" defer></script></body>"#));
 
         // 6. `/api/echo` injects Bearer token and strips gateway cookie
@@ -1780,7 +1835,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(root_resp.status(), 200);
-        assert!(root_resp.text().await.unwrap().contains("bridge.js"));
+        let html = root_resp.text().await.unwrap();
+        assert!(html.contains("bridge.js"));
+        assert!(html.contains("data-foxnio-embedded"));
+        assert!(!html.contains("data-foxnio-remote"));
 
         // 2. Spin up mock OpenAI-compatible SSE server + mock Anthropic SSE server
         let openai_app = Router::new().route(

@@ -1,5 +1,6 @@
 "use client";
 
+import { isEmbeddedCore, pairedServerId } from "@/lib/foxnio-runtime";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import dynamic from "@/lib/dynamic";
 import { useRouter, useSearchParams } from "@/lib/navigation";
@@ -7,7 +8,7 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useSidebarHistory } from "@/hooks/useSidebarHistory";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { useNavigationHistory } from "@/hooks/useNavigationHistory";
-import { isMacPlatform, navigateShortcutHint, NAVIGATION_HISTORY_MAX_ENTRIES } from "@/lib/navigation-history";
+import { NAVIGATION_HISTORY_MAX_ENTRIES } from "@/lib/navigation-history";
 import { useMobileSidebarGestures } from "@/hooks/useMobileSidebarGestures";
 import { SessionSidebar } from "./SessionSidebar";
 import type { SearchMatchTarget } from "./SessionSearchMatches";
@@ -46,7 +47,7 @@ import { BranchNavigator } from "./BranchNavigator";
 import { CommandPaletteMount } from "./CommandPaletteMount";
 import { FoxBrandButton } from "./FoxBrandButton";
 import FoxnioLogo from "./FoxnioLogo";
-import { ArrowLeft, ArrowRight, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, FolderGit2, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, Terminal, Wand2 } from "lucide-react";
+import { ArrowLeft, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, FolderGit2, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, Terminal, Users, Wand2 } from "lucide-react";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -71,7 +72,7 @@ import { isClusterTarget } from "@/lib/hosts/cluster";
 import { isLinkUp } from "@/lib/hosts/host";
 import { useLiveSessionsSnapshot } from "@/lib/live-sessions-store";
 import { derivePrimaryFoxSummary } from "@/lib/fox/presence";
-import type { FoxApprovalRequest, FoxBriefingItem, FoxInboxEvent, FoxWorkerLiveSummary } from "@/lib/fox/types";
+import type { FoxApprovalRequest, FoxBriefingItem, FoxEmployeeLiveSummary, FoxInboxEvent, FoxWorkerLiveSummary } from "@/lib/fox/types";
 import { useFoxBriefing } from "@/hooks/useFoxBriefing";
 import { useFoxState } from "@/hooks/useFoxState";
 import { useFoxWorkbench } from "@/hooks/useFoxWorkbench";
@@ -82,6 +83,10 @@ import { FoxFleetStrip } from "./FoxFleetStrip";
 import { FoxInboxStrip } from "./FoxInboxStrip";
 import { FoxPrimaryHeader } from "./FoxPrimaryHeader";
 import { FoxArtifactsPanel, FoxLivePanel, FoxProjectsPanel, FoxTasksPanel } from "./FoxRightWorkbench";
+import { FoxTeamPanel } from "./FoxTeamPanel";
+import { FoxTopbarRoster } from "./FoxTopbarRoster";
+import { FoxBrainPanel } from "./FoxBrainPanel";
+import { FoxSidebarPanel, type FoxSidebarThreadSummary } from "./FoxSidebarPanel";
 import { useHostRows } from "@/hooks/useHostRows";
 import { LocalDaemonBanner } from "./LocalDaemonBanner";
 import { OmpAgentDiscoveryBanner } from "./OmpAgentDiscoveryBanner";
@@ -145,7 +150,6 @@ import {
 } from "./AppUpdateDialog";
 import type { UpgradeApproval, UpgradePlan } from "@/lib/upgrade-types";
 import { UpdateToastBody } from "./UpdateToast";
-import { ArchiveBrowser } from "./ArchiveBrowser";
 import { publishSessionsChanged } from "@/lib/session-change-bus";
 // The settings shell is part of the app bundle so opening it does not fetch or compile a modal chunk. The right panel (viewer included) is a separate chunk, preloaded on the first pointerdown or keydown and mounted on first open.
 // No loading placeholder: it would take the panel's place in the layout (on
@@ -286,7 +290,6 @@ export function AppShell({ appName }: { appName: string }) {
       observer.disconnect();
     };
   }, []);
-  const [archiveBrowserOpen, setArchiveBrowserOpen] = useState(false);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarManualOverride, setSidebarManualOverride] = useState(false);
@@ -362,7 +365,6 @@ export function AppShell({ appName }: { appName: string }) {
   const [revealFlash, setRevealFlash] = useState<{ tabId: string; nonce: number } | null>(null);
   const resourceNonceRef = useRef(0);
   const [liveSubagentSnapshot, setLiveSubagentSnapshot] = useState<RightPanelSubagentSnapshot | null>(null);
-  const [pendingSidebarSearchFocus, setPendingSidebarSearchFocus] = useState(0);
   const desktopSidebarCollapsedRef = useRef(false);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(SIDEBAR_DEFAULT_WIDTH);
@@ -575,7 +577,7 @@ export function AppShell({ appName }: { appName: string }) {
     if (container && active instanceof HTMLElement && container.contains(active)) {
       active.blur();
     }
-  }, [sidebarOpen, mobileSidebarReady]);
+  }, [sidebarOpen, mobileSidebarReady, sidebarContainerRef]);
   const refreshAppUpdate = useCallback(async (force = false, autoOpen = false): Promise<AppUpdateInfo | null> => {
     const data = await fetchAppUpdateJson<AppUpdateInfo>(
       force ? "/api/app-update?force=1" : "/api/app-update",
@@ -588,7 +590,8 @@ export function AppShell({ appName }: { appName: string }) {
 
     setAppUpdate(data);
 
-    if (autoOpen && (!data.selfUpdateStatus || isAwaitingAppUpdateApproval(data)) && data.updateAvailable && data.availableVersion) {
+    // A paired server's upgrade is managed in Settings. Opening a client must not prepare it.
+    if (autoOpen && !pairedServerId() && (!data.selfUpdateStatus || isAwaitingAppUpdateApproval(data)) && data.updateAvailable && data.availableVersion) {
       if (data.selfUpdateSupported === true) {
         if (readDismissedVersion(DISMISSED_APP_UPDATE_KEY) !== data.availableVersion) {
           setAppUpdatePhase("idle");
@@ -1048,12 +1051,6 @@ export function AppShell({ appName }: { appName: string }) {
     }
   }, [isMobile, viewportWidth]);
 
-  const handleExpandAndSearch = useCallback(() => {
-    if (viewportWidth < 1024) setSidebarManualOverride(true);
-    setSidebarOpen(true);
-    setPendingSidebarSearchFocus((n) => n + 1);
-  }, [viewportWidth]);
-
   const resetSidebarWidth = useCallback(() => {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
   }, []);
@@ -1115,7 +1112,7 @@ export function AppShell({ appName }: { appName: string }) {
     sidebarResizeHandlersRef.current = { onMove, onUp };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  }, [isMobile, sidebarWidth]);
+  }, [isMobile, sidebarWidth, sidebarContainerRef]);
 
   // If the app unmounts mid-drag, remove the window listeners and restore the
   // body cursor; otherwise the handlers leak and body stays cursor:col-resize.
@@ -1128,91 +1125,6 @@ export function AppShell({ appName }: { appName: string }) {
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
   }, []);
-
-  const resetRightPanelWidth = useCallback(() => {
-    rightPanelRef.current?.style.removeProperty("--right-panel-width");
-    setRightPanelWidth(null);
-  }, []);
-
-  const changeRightPanelWidth = useCallback((delta: number) => {
-    setRightPanelWidth((prev) => {
-      // Keyboard steps from the fluid default start at the panel's live
-      // width so the first press doesn't jump to the clamp minimum.
-      const base = prev ?? rightPanelRef.current?.getBoundingClientRect().width ?? RIGHT_PANEL_MIN_WIDTH;
-      const next = clampRightPanelWidthForViewport(base + delta, viewportWidth);
-      rightPanelRef.current?.style.setProperty("--right-panel-width", `${next}px`);
-      return next;
-    });
-  }, [viewportWidth]);
-
-  const handleRightPanelResizeKey = useCallback((e: React.KeyboardEvent) => {
-    // The handle sits on the panel's left edge: left widens, right narrows.
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      changeRightPanelWidth(10);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      changeRightPanelWidth(-10);
-    } else if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      resetRightPanelWidth();
-    }
-  }, [changeRightPanelWidth, resetRightPanelWidth]);
-
-  const handleRightPanelResizeStart = useCallback((e: React.MouseEvent) => {
-    if (isMobile) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    // Live rect, not state: it always reflects the committed width (custom or
-    // fluid default), and keeps this callback above the state declarations
-    // without a TDZ cycle. The handle only exists while the panel is open.
-    const measuredWidth = rightPanelRef.current?.getBoundingClientRect().width;
-    // Same --ui-scale ground truth as the left sidebar handle: clientX is in
-    // viewport pixels while the panel width is zoomed layout pixels.
-    let uiScale = 1;
-    try {
-      const raw = getComputedStyle(document.documentElement).getPropertyValue("--ui-scale");
-      const value = parseFloat(raw);
-      if (Number.isFinite(value) && value > 0) uiScale = value;
-    } catch {
-      // SSR/unavailable: fall back to unscaled math.
-    }
-    const startWidth = measuredWidth === undefined ? RIGHT_PANEL_MIN_WIDTH : measuredWidth / uiScale;
-    setRightPanelResizing(true);
-    let frame: number | null = null;
-    const cancelFrame = () => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = null;
-    };
-    const applyWidth = () => {
-      frame = null;
-      rightPanelRef.current?.style.setProperty("--right-panel-width", `${pendingRightPanelWidthRef.current}px`);
-    };
-    const onMove = (ev: MouseEvent) => {
-      // Dragging the left edge left grows the panel: inverse of the sidebar.
-      pendingRightPanelWidthRef.current = clampRightPanelWidthForViewport(startWidth - (ev.clientX - startX) / uiScale, viewportWidth);
-      if (frame === null) frame = requestAnimationFrame(applyWidth);
-    };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      cancelFrame();
-      applyWidth();
-      rightResizeHandlersRef.current = null;
-      setRightPanelResizing(false);
-      // Commit the final width so state and the persisted value agree with
-      // what the user actually dragged to.
-      setRightPanelWidth(pendingRightPanelWidthRef.current);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    pendingRightPanelWidthRef.current = startWidth;
-    rightResizeHandlersRef.current = { onMove, onUp, cancelFrame };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  }, [isMobile, viewportWidth]);
 
   // If the app unmounts mid-drag, remove the window listeners and restore the
   // body cursor; otherwise the handlers leak and body stays cursor:col-resize.
@@ -1332,6 +1244,92 @@ export function AppShell({ appName }: { appName: string }) {
     rightPanelRef.current = element;
     setRightPanelMounted(element !== null);
   }, [rightPanelRef]);
+
+  const resetRightPanelWidth = useCallback(() => {
+    rightPanelRef.current?.style.removeProperty("--right-panel-width");
+    setRightPanelWidth(null);
+  }, [rightPanelRef]);
+
+  const changeRightPanelWidth = useCallback((delta: number) => {
+    setRightPanelWidth((prev) => {
+      // Keyboard steps from the fluid default start at the panel's live
+      // width so the first press doesn't jump to the clamp minimum.
+      const base = prev ?? rightPanelRef.current?.getBoundingClientRect().width ?? RIGHT_PANEL_MIN_WIDTH;
+      const next = clampRightPanelWidthForViewport(base + delta, viewportWidth);
+      rightPanelRef.current?.style.setProperty("--right-panel-width", `${next}px`);
+      return next;
+    });
+  }, [rightPanelRef, viewportWidth]);
+
+  const handleRightPanelResizeKey = useCallback((e: React.KeyboardEvent) => {
+    // The handle sits on the panel's left edge: left widens, right narrows.
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      changeRightPanelWidth(10);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      changeRightPanelWidth(-10);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      resetRightPanelWidth();
+    }
+  }, [changeRightPanelWidth, resetRightPanelWidth]);
+
+  const handleRightPanelResizeStart = useCallback((e: React.MouseEvent) => {
+    if (isMobile) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    // Live rect, not state: it always reflects the committed width (custom or
+    // fluid default), and keeps this callback above the state declarations
+    // without a TDZ cycle. The handle only exists while the panel is open.
+    const measuredWidth = rightPanelRef.current?.getBoundingClientRect().width;
+    // Same --ui-scale ground truth as the left sidebar handle: clientX is in
+    // viewport pixels while the panel width is zoomed layout pixels.
+    let uiScale = 1;
+    try {
+      const raw = getComputedStyle(document.documentElement).getPropertyValue("--ui-scale");
+      const value = parseFloat(raw);
+      if (Number.isFinite(value) && value > 0) uiScale = value;
+    } catch {
+      // SSR/unavailable: fall back to unscaled math.
+    }
+    const startWidth = measuredWidth === undefined ? RIGHT_PANEL_MIN_WIDTH : measuredWidth / uiScale;
+    setRightPanelResizing(true);
+    let frame: number | null = null;
+    const cancelFrame = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+    };
+    const applyWidth = () => {
+      frame = null;
+      rightPanelRef.current?.style.setProperty("--right-panel-width", `${pendingRightPanelWidthRef.current}px`);
+    };
+    const onMove = (ev: MouseEvent) => {
+      // Dragging the left edge left grows the panel: inverse of the sidebar.
+      pendingRightPanelWidthRef.current = clampRightPanelWidthForViewport(startWidth - (ev.clientX - startX) / uiScale, viewportWidth);
+      if (frame === null) frame = requestAnimationFrame(applyWidth);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      cancelFrame();
+      applyWidth();
+      rightResizeHandlersRef.current = null;
+      setRightPanelResizing(false);
+      // Commit the final width so state and the persisted value agree with
+      // what the user actually dragged to.
+      setRightPanelWidth(pendingRightPanelWidthRef.current);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    pendingRightPanelWidthRef.current = startWidth;
+    rightResizeHandlersRef.current = { onMove, onUp, cancelFrame };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }, [isMobile, rightPanelRef, viewportWidth]);
+
   useMobileSidebarGestures({
     enabled: isMobile && mobileSidebarReady && !settingsTab,
     leftOpen: sidebarOpen,
@@ -1765,18 +1763,6 @@ export function AppShell({ appName }: { appName: string }) {
     void navigateInHistory(1);
   }, [navigateInHistory]);
 
-  // Tooltip shortcut labels follow the platform (⌘[ vs Alt+←). Computed from
-  // navigator after mount state to keep SSR markup stable.
-  const [navIsMac] = useState(() => isMacPlatform());
-  const sidebarNavigation = useMemo(() => ({
-    canBack: navigationHistory.canBack,
-    canForward: navigationHistory.canForward,
-    onBack: handleNavigateBack,
-    onForward: handleNavigateForward,
-    backShortcut: navigateShortcutHint(-1, navIsMac),
-    forwardShortcut: navigateShortcutHint(1, navIsMac),
-  }), [navigationHistory.canBack, navigationHistory.canForward, handleNavigateBack, handleNavigateForward, navIsMac]);
-
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
@@ -2020,7 +2006,6 @@ export function AppShell({ appName }: { appName: string }) {
   }, []);
 
   const handleArchiveRestored = useCallback(async (sessionId: string) => {
-    setArchiveBrowserOpen(false);
     publishSessionsChanged([sessionId]);
     setRefreshKey((k) => k + 1);
 
@@ -2534,6 +2519,11 @@ export function AppShell({ appName }: { appName: string }) {
     markInboxRead: markFoxInboxReadRequest,
     dismissInboxEvent: dismissFoxInboxEventRequest,
     runWorkerAction: runFoxWorkerActionRequest,
+    getEmployeeDetail: getFoxEmployeeDetailRequest,
+    hireEmployee: hireFoxEmployeeRequest,
+    updateEmployee: updateFoxEmployeeRequest,
+    fireEmployee: fireFoxEmployeeRequest,
+    resetEmployeeContext: resetFoxEmployeeContextRequest,
   } = foxState;
   const foxWorkspaceDir = foxStateData?.workspaceDir ?? null;
   const isFoxCwd = useCallback(
@@ -2945,17 +2935,91 @@ export function AppShell({ appName }: { appName: string }) {
       lane: w.lane,
       branch: w.branch,
       isWorktree: w.isWorktree,
+      ...(w.employeeId ? { employeeId: w.employeeId } : {}),
+      ...(w.employeeName ? { employeeName: w.employeeName } : {}),
+      ...(w.employeeSlug ? { employeeSlug: w.employeeSlug } : {}),
       ...(w.readOnly !== undefined ? { readOnly: w.readOnly } : {}),
       unreadCount: w.unreadCount,
       status: w.status,
     }));
   }, [foxStateData?.projectWorkers]);
   const primaryFoxInbox = useMemo<FoxInboxEvent[]>(() => foxStateData?.inbox ?? [], [foxStateData?.inbox]);
+  const foxEmployees = useMemo<FoxEmployeeLiveSummary[]>(() => foxStateData?.employees ?? [], [foxStateData?.employees]);
+  const foxTeamProjectOptions = useMemo(
+    () => workspaceOptions.projects.map((p) => ({
+      path: p.path,
+      name: p.alias?.trim() || getFileName(p.path) || p.path,
+    })),
+    [workspaceOptions.projects],
+  );
+  const foxThreads = useMemo<FoxSidebarThreadSummary[]>(() => {
+    if (!foxWorkspaceDir) return [];
+    const foxCwdKey = comparableProjectPath(foxWorkspaceDir);
+    return [...liveSessions.sessions]
+      .filter((s) => (s.hostId ?? LOCAL_HOST_ID) === LOCAL_HOST_ID && comparableProjectPath(s.cwd) === foxCwdKey)
+      .sort((a, b) => (Date.parse(b.lastMessageAt ?? b.modified) || 0) - (Date.parse(a.lastMessageAt ?? a.modified) || 0))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        firstMessage: s.firstMessage,
+        modified: s.lastMessageAt ?? s.modified,
+        running: liveSessions.runningSessionIds.has(s.id),
+      }));
+  }, [foxWorkspaceDir, liveSessions.sessions, liveSessions.runningSessionIds]);
+  const [foxHireOpenNonce, setFoxHireOpenNonce] = useState(0);
+  const handleOpenFoxTeam = useCallback((openHire = false) => {
+    setRightView("custom:fox-team");
+    setRightPanelOpen(true);
+    if (openHire) setFoxHireOpenNonce((n) => n + 1);
+  }, [setRightView, setRightPanelOpen]);
+  const handleStartNewFoxThread = useCallback(async () => {
+    if (isMobile) setSidebarOpen(false);
+    setSettingsTab(null);
+    setActiveFoxMissionId(null);
+    const workspace = await ensureFoxWorkspaceRequest();
+    const foxCwd = workspace?.cwd ?? foxWorkspaceDir ?? null;
+    if (foxCwd) {
+      foxWorkspaceDirRef.current = foxCwd;
+      setActivePoolProject(null);
+      setActiveCwd(foxCwd);
+      setActiveHostId(undefined);
+    }
+    handleNewSession(randomUUID(), foxCwd, LOCAL_HOST_ID);
+    pendingPrimaryFoxRef.current = true;
+    setPrimaryFoxMode(true);
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }, [isMobile, setSidebarOpen, ensureFoxWorkspaceRequest, foxWorkspaceDir, handleNewSession]);
+  const handleSelectFoxThread = useCallback((sessionId: string) => {
+    const target = liveSessions.sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+    if (isMobile) setSidebarOpen(false);
+    setSettingsTab(null);
+    setActiveFoxMissionId(null);
+    handleSelectSession(target, false);
+    void bindPrimaryFoxSessionRequest({
+      sessionId: target.id,
+      hostId: target.hostId ?? LOCAL_HOST_ID,
+      cwd: target.cwd || null,
+    });
+  }, [liveSessions.sessions, isMobile, setSidebarOpen, handleSelectSession, bindPrimaryFoxSessionRequest]);
+  const handleSwitchToWorkspaceFromFox = useCallback((projectPath: string) => {
+    const project = workspaceOptions.projects.find(
+      (p) => comparableProjectPath(p.path) === comparableProjectPath(projectPath),
+    );
+    if (!project) return;
+    if (isMobile) setSidebarOpen(false);
+    setPrimaryFoxMode(false);
+    pendingPrimaryFoxRef.current = false;
+    const hostId = project.hostId ?? LOCAL_HOST_ID;
+    handleCwdChange(project.path, project.path, hostId, project);
+    if (!project.poolId) {
+      handleNewSession(randomUUID(), project.path, hostId);
+    }
+  }, [workspaceOptions.projects, isMobile, setSidebarOpen, handleCwdChange, handleNewSession]);
   const unreadFoxInboxCount = foxStateData?.unreadInboxCount ?? 0;
   const hasPrimaryFoxTabs = Boolean(
     !workbenchMissionId
-    && (isViewingPrimaryFox || (viewingTakenOverWorker && takeOverReturn?.returnKind === "primary"))
-    && (primaryFoxWorkers.length > 0 || primaryFoxInbox.length > 0),
+    && (isViewingPrimaryFox || (viewingTakenOverWorker && takeOverReturn?.returnKind === "primary")),
   );
 
   useEffect(() => {
@@ -2968,6 +3032,15 @@ export function AppShell({ appName }: { appName: string }) {
   useEffect(() => {
     if (!workbenchMissionId && !hasPrimaryFoxTabs && rightView.startsWith("custom:fox-")) {
       setRightView("empty");
+      return;
+    }
+    if (
+      hasPrimaryFoxTabs
+      && !workbenchMissionId
+      && (rightView === "empty" || rightView === "explorer" || rightView === "git" || rightView === "worktrees"
+        || (isEmbeddedCore() && rightView.startsWith("custom:fox-") && rightView !== "custom:fox-brain"))
+    ) {
+      setRightView(isEmbeddedCore() ? "custom:fox-brain" : "custom:fox-team");
     }
   }, [workbenchMissionId, hasPrimaryFoxTabs, rightView, setRightView]);
 
@@ -3022,6 +3095,34 @@ export function AppShell({ appName }: { appName: string }) {
     chatInputRef.current?.insertText(prompt);
     requestAnimationFrame(() => chatInputRef.current?.focus());
   }, [markFoxInboxReadRequest, t]);
+  const handleMentionFoxEmployee = useCallback((employee: FoxEmployeeLiveSummary) => {
+    const prompt = t("fox.team.assignPrompt", { slug: employee.persona.slug });
+    const insertAndFocus = () => {
+      chatInputRef.current?.insertText(prompt);
+      requestAnimationFrame(() => chatInputRef.current?.focus());
+    };
+    if (!isViewingPrimaryFox) {
+      void handleOpenPrimaryFox().then(() => {
+        requestAnimationFrame(insertAndFocus);
+      });
+      return;
+    }
+    insertAndFocus();
+  }, [isViewingPrimaryFox, handleOpenPrimaryFox, t]);
+  const handleDispatchWorkspacePrompt = useCallback((workspace: { path: string; name: string }) => {
+    const prompt = t("fox.projects.dispatchWorkspacePrompt", { name: workspace.name });
+    const insertAndFocus = () => {
+      chatInputRef.current?.insertText(prompt);
+      requestAnimationFrame(() => chatInputRef.current?.focus());
+    };
+    if (!isViewingPrimaryFox) {
+      void handleOpenPrimaryFox().then(() => {
+        requestAnimationFrame(insertAndFocus);
+      });
+      return;
+    }
+    insertAndFocus();
+  }, [isViewingPrimaryFox, handleOpenPrimaryFox, t]);
   const handleTakeOverWorker = useCallback(async (worker: { sessionId: string; hostId: string; name: string }) => {
     const currentWorkbench = foxWorkbenchData;
     const primaryTarget = primaryFoxTargetRef.current;
@@ -3089,7 +3190,30 @@ export function AppShell({ appName }: { appName: string }) {
       if (!hasPrimaryFoxTabs) return EMPTY_FOX_CUSTOM_TABS;
       const runningWorkersCount = primaryFoxWorkers.filter((w) => w.running).length;
       const needsInputWorkersCount = primaryFoxWorkers.filter((w) => w.awaitingInput || w.errored).length;
-      return [
+      const specializedTeamCount = foxEmployees.filter((e) => e.enabled && e.id !== "fox-coordinator").length;
+      const brainCount = foxBriefingData?.items.length ?? 0;
+      const tabs: RightPanelCustomTab[] = [
+        {
+          id: "custom:fox-team",
+          panelId: "workspace-file-panel-fox-team",
+          label: t("fox.team.tabLabel"),
+          icon: <Users size={14} strokeWidth={1.8} />,
+          badge: specializedTeamCount,
+          render: () => (
+            <FoxTeamPanel
+              employees={foxEmployees}
+              availableProjects={foxTeamProjectOptions}
+              openHireNonce={foxHireOpenNonce}
+              onHire={hireFoxEmployeeRequest}
+              onUpdate={updateFoxEmployeeRequest}
+              onFire={fireFoxEmployeeRequest}
+              onResetContext={resetFoxEmployeeContextRequest}
+              onLoadDetail={getFoxEmployeeDetailRequest}
+              onMentionEmployee={handleMentionFoxEmployee}
+              onInspectWorker={handleInspectFoxWorker}
+            />
+          ),
+        },
         {
           id: "custom:fox-projects",
           panelId: "workspace-file-panel-fox-projects",
@@ -3100,11 +3224,13 @@ export function AppShell({ appName }: { appName: string }) {
             <FoxProjectsPanel
               workers={primaryFoxWorkers}
               inbox={primaryFoxInbox}
+              workspaces={foxTeamProjectOptions}
               onInspectWorker={handleInspectFoxWorker}
               onTakeOver={(worker) => { void handleTakeOverWorker(worker); }}
               onArchiveWorker={handleArchivePrimaryFoxWorker}
               onMarkInboxRead={() => { void markFoxInboxReadRequest("all"); }}
               onAskFox={handleAskFoxFromInbox}
+              onDispatchWorkspace={handleDispatchWorkspacePrompt}
             />
           ),
         },
@@ -3130,7 +3256,28 @@ export function AppShell({ appName }: { appName: string }) {
             />
           ),
         },
+        {
+          id: "custom:fox-brain",
+          panelId: "workspace-file-panel-fox-brain",
+          label: t("fox.brain.tabLabel"),
+          icon: <Brain size={14} strokeWidth={1.8} />,
+          badge: brainCount,
+          render: () => (
+            <FoxBrainPanel
+              briefing={foxBriefingData}
+              briefingLoading={foxBriefingLoading}
+              onRefreshBriefing={() => { void refreshFoxBriefing(); }}
+              onJumpToSession={(sessionId, hostId, item) => {
+                void handleOpenFoxBriefingItem(sessionId, hostId, item);
+              }}
+              onMarkBriefingRead={(itemId) => { void acknowledgeFoxBriefingItem(itemId); }}
+              onMarkAllBriefingRead={() => { void acknowledgeAllFoxBriefingItems(); }}
+              onOpenSettings={() => setSettingsTab("fox")}
+            />
+          ),
+        },
       ];
+      return isEmbeddedCore() ? tabs.filter((tab) => tab.id === "custom:fox-brain") : tabs;
     }
     const wb = foxWorkbenchData;
     const runningWorkersCount = wb ? wb.workers.filter((w) => w.running).length : 0;
@@ -3206,6 +3353,16 @@ export function AppShell({ appName }: { appName: string }) {
     hasPrimaryFoxTabs,
     primaryFoxWorkers,
     primaryFoxInbox,
+    foxEmployees,
+    foxTeamProjectOptions,
+    foxHireOpenNonce,
+    foxBriefingData,
+    foxBriefingLoading,
+    refreshFoxBriefing,
+    handleOpenFoxBriefingItem,
+    acknowledgeFoxBriefingItem,
+    acknowledgeAllFoxBriefingItems,
+    setSettingsTab,
     unreadFoxInboxCount,
     foxWorkbenchData,
     foxWorkbenchError,
@@ -3225,6 +3382,13 @@ export function AppShell({ appName }: { appName: string }) {
     handleArchivePrimaryFoxWorker,
     markFoxInboxReadRequest,
     handleAskFoxFromInbox,
+    handleDispatchWorkspacePrompt,
+    handleMentionFoxEmployee,
+    hireFoxEmployeeRequest,
+    updateFoxEmployeeRequest,
+    fireFoxEmployeeRequest,
+    resetFoxEmployeeContextRequest,
+    getFoxEmployeeDetailRequest,
     handleToggleFoxEvidenceCheckOff,
     handleCompleteFoxMission,
   ]);
@@ -3311,6 +3475,25 @@ export function AppShell({ appName }: { appName: string }) {
     </>
   ) : null;
 
+  const foxSidebarNode = isViewingPrimaryFox ? (
+    <FoxSidebarPanel
+      visualState={primaryFox.summary.visualState}
+      hasError={primaryFox.hasError}
+      statusLine={foxStatusLine}
+      employees={foxEmployees}
+      foxThreads={foxThreads}
+      activeThreadId={selectedSession?.id ?? null}
+      workers={primaryFoxWorkers}
+      workspaces={foxTeamProjectOptions}
+      onNewFoxThread={() => { void handleStartNewFoxThread(); }}
+      onSelectFoxThread={handleSelectFoxThread}
+      onMentionEmployee={handleMentionFoxEmployee}
+      onOpenTeam={handleOpenFoxTeam}
+      onInspectWorker={handleInspectFoxWorker}
+      onSelectWorkspace={handleSwitchToWorkspaceFromFox}
+    />
+  ) : null;
+
   const sidebarContent = (
     <SessionSidebar
       selectedSessionId={selectedSession?.id ?? null}
@@ -3335,20 +3518,17 @@ export function AppShell({ appName }: { appName: string }) {
       setAddProjectOpen={openAddProject}
       settingsOpen={Boolean(settingsTab)}
       onOpenSettings={() => setSettingsTab((prev) => prev ? null : "general")}
-      onOpenArchive={() => setArchiveBrowserOpen(true)}
-      navigation={sidebarNavigation}
+      onViewArchived={() => window.dispatchEvent(new CustomEvent("omp:open-command-palette", { detail: { tab: "archived" } }))}
       updateAvailable={Boolean(appUpdate?.updateAvailable)}
       onClose={isMobile ? handleSidebarToggle : undefined}
       collapsed={!isMobile && shellColumns.sidebarCollapsed}
       columnWidth={shellColumns.sidebarTrackWidth}
       onToggleSidebar={handleSidebarToggle}
-      pendingSearchFocus={pendingSidebarSearchFocus}
-      onExpandAndSearch={handleExpandAndSearch}
       activeBlankProjectKey={activeBlankProjectKey}
       onFocusBlankSession={() => chatInputRef.current?.focus()}
+      foxModeActive={isViewingPrimaryFox}
+      foxSidebar={foxSidebarNode}
       unifiedTopBar={!isMobile}
-      onSearchQueryChange={handleSearchQueryChange}
-      onOpenSearchMatch={setSearchMatchTarget}
     />
   );
 
@@ -3384,6 +3564,8 @@ export function AppShell({ appName }: { appName: string }) {
       />
       <CommandPaletteMount
         onSelectSession={handleSelectSession}
+        onArchiveRestored={handleArchiveRestored}
+        onSearchHighlight={handleSearchQueryChange}
         onNewSession={() => {
           // An empty cwd is truthy, so showChat would render the shell while
           // useAgentSession refuses to start — every send a silent no-op.
@@ -3482,7 +3664,8 @@ export function AppShell({ appName }: { appName: string }) {
         {/* Unified top chrome bar (desktop: logo, single sidebar toggle, history, search, breadcrumb, right controls) */}
         {(() => {
           const effectiveProject = selectedSession?.projectRoot ?? selectedSession?.cwd ?? activeCwd ?? "";
-          const rawSessionTitle = selectedSession?.name || selectedSession?.firstMessage || "";
+          const firstMessage = selectedSession?.firstMessage;
+          const rawSessionTitle = selectedSession?.name || (firstMessage === "(no messages)" ? "" : firstMessage ?? "");
           const hasCustomFoxTitle = Boolean(rawSessionTitle && rawSessionTitle !== t("fox.primaryTitle"));
           const sessionTitle = isViewingPrimaryFox
             ? (hasCustomFoxTitle ? rawSessionTitle : t("fox.primaryTitle"))
@@ -3512,7 +3695,7 @@ export function AppShell({ appName }: { appName: string }) {
               : wandIsError
                 ? autoNameStatus.message
                 : t("appShell.generateSessionTitle");
-          const autoNameButton = selectedSession ? (
+          const autoNameButton = selectedSession && !isEmbeddedCore() ? (
             <button
               type="button"
               onClick={() => void handleAutoName()}
@@ -3607,31 +3790,12 @@ export function AppShell({ appName }: { appName: string }) {
                 </button>
                 <button
                   type="button"
-                  onClick={sidebarNavigation.onBack}
-                  disabled={!sidebarNavigation.canBack}
-                  title={`${t("sessionSidebar.navigateBack")} (${sidebarNavigation.backShortcut})`}
-                  aria-label={t("sessionSidebar.navigateBack")}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <ArrowLeft size={15} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={sidebarNavigation.onForward}
-                  disabled={!sidebarNavigation.canForward}
-                  title={`${t("sessionSidebar.navigateForward")} (${sidebarNavigation.forwardShortcut})`}
-                  aria-label={t("sessionSidebar.navigateForward")}
-                  className="shell-toolbar-btn ui-focus-ring"
-                >
-                  <ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new Event("omp:open-command-palette"))}
-                  title={`${t("commandPalette.label")} (Ctrl/⌘ K)`}
-                  aria-label={t("commandPalette.label")}
+                  onClick={() => window.dispatchEvent(new CustomEvent("omp:open-command-palette", { detail: { tab: "all" } }))}
+                  title={`${t("commandPalette.unifiedLabel")} (Ctrl/⌘ K)`}
+                  aria-label={t("commandPalette.unifiedLabel")}
                   aria-keyshortcuts="Control+K Meta+K"
                   className="shell-toolbar-btn ui-focus-ring"
+                  data-testid="topbar-unified-search-btn"
                 >
                   <Search size={15} strokeWidth={1.8} aria-hidden="true" />
                 </button>
@@ -3639,7 +3803,7 @@ export function AppShell({ appName }: { appName: string }) {
             )}
           </div>
 
-          {/* Center Zone: borderless breadcrumb */}
+          {/* Center Zone: FOX Multi-Role Roster in Primary FOX, or borderless breadcrumb */}
           {showChat ? (
               <div
                 className="shell-topbar-center"
@@ -3652,6 +3816,18 @@ export function AppShell({ appName }: { appName: string }) {
                   justifyContent: isMobile ? "center" : "flex-start",
                 }}
               >
+                {isViewingPrimaryFox && !isMobile && !isEmbeddedCore() ? (
+                  <FoxTopbarRoster
+                    visualState={primaryFox.summary.visualState}
+                    hasError={primaryFox.hasError}
+                    statusLine={foxStatusLine}
+                    employees={foxEmployees}
+                    teamPanelActive={rightPanelOpen && rightView === "custom:fox-team"}
+                    onSelectPrimary={() => { void handleOpenPrimaryFox(); }}
+                    onMentionEmployee={handleMentionFoxEmployee}
+                    onOpenTeam={handleOpenFoxTeam}
+                  />
+                ) : (
                 <div
                   className="shell-topbar-breadcrumb"
                   style={isMobile ? {
@@ -3716,6 +3892,7 @@ export function AppShell({ appName }: { appName: string }) {
                   </span>
                   {autoNameButton}
                 </div>
+                )}
               </div>
           ) : null}
 
@@ -3732,7 +3909,7 @@ export function AppShell({ appName }: { appName: string }) {
               minWidth: 0,
             }}
           >
-            {isViewingPrimaryFox && (() => {
+            {isViewingPrimaryFox && !isEmbeddedCore() && (() => {
               const briefingCount = (foxBriefingData?.items.length ?? 0) + unreadFoxInboxCount;
               const briefingTooltip = briefingCount > 0
                 ? t("ompMemory.topbarBriefingTooltip", { count: briefingCount })
@@ -3812,9 +3989,9 @@ export function AppShell({ appName }: { appName: string }) {
             {isMobile && (
               <button
                 type="button"
-                onClick={() => window.dispatchEvent(new Event("omp:open-command-palette"))}
-                title={`${t("commandPalette.label")} (Ctrl/⌘ K)`}
-                aria-label={t("commandPalette.label")}
+                onClick={() => window.dispatchEvent(new CustomEvent("omp:open-command-palette", { detail: { tab: "all" } }))}
+                title={`${t("commandPalette.unifiedLabel")} (Ctrl/⌘ K)`}
+                aria-label={t("commandPalette.unifiedLabel")}
                 aria-keyshortcuts="Control+K Meta+K"
                 className="shell-toolbar-btn ui-focus-ring"
               >
@@ -4275,6 +4452,7 @@ export function AppShell({ appName }: { appName: string }) {
         onCompanionTreeWidthChange={handleCompanionTreeWidthChange}
         liveSubagentSnapshot={liveSubagentSnapshot}
         customTabs={foxCustomTabs}
+        hideWorkspaceTabs={Boolean(isViewingPrimaryFox && !workbenchMissionId)}
       />
       )}
 
@@ -4336,13 +4514,6 @@ export function AppShell({ appName }: { appName: string }) {
       onOpenSettings={() => setSettingsTab("system")}
     />
     <AppUpdateDialog open={appUpdateDialogOpen} update={appUpdate} phase={appUpdatePhase} visibleStage={appUpdateVisibleStage} error={appUpdateError} plan={appUpdatePlan} planStatus={appUpdatePlanStatus} onRefreshPlan={refreshAppUpdatePlan} onCheckStatus={checkStalledAppUpdate} onProceed={(approval) => void proceedWithAppUpdate(approval)} onNotNow={dismissAppUpdate} />
-    {archiveBrowserOpen && (
-      <ArchiveBrowser
-        open={archiveBrowserOpen}
-        onClose={() => setArchiveBrowserOpen(false)}
-        onRestored={handleArchiveRestored}
-      />
-    )}
     </ToastProvider>
     </>
   );

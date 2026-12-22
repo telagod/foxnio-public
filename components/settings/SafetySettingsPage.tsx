@@ -5,6 +5,7 @@ import { Shield, ShieldCheck, Zap } from "lucide-react";
 import { ThemedSelect } from "@/components/ui/primitives";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 import { toast } from "@/components/ui/toast";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
 import { isRecord } from "@/lib/type-guards";
 import type { GithubActionsOperation, GithubActionsPermission, GithubActionsPermissions } from "@/lib/web-settings";
@@ -201,14 +202,15 @@ export function SafetySettingsPage({
 }) {
   const { t } = useI18n();
   const approvalMode: ApprovalMode = nativeSettings?.tools?.approvalMode ?? "yolo";
-  const bashApproval: BashApproval = nativeSettings?.tools?.approval?.bash ?? "prompt";
+  const onDevice = isEmbeddedCore();
+  const bashApproval: BashApproval = nativeSettings?.tools?.approval?.bash ?? (onDevice && approvalMode === "yolo" ? "allow" : "prompt");
   const extensionApproval: ExtensionApproval = nativeSettings?.tools?.approval?.extension ?? "prompt";
 
   return (
     <>
       <SettingsPageHeader
         title={t("settingsConfig.toolSafetyApprovals")}
-        subtitle={t("settingsConfig.toolSafetyApprovalsDesc")}
+        subtitle={t(onDevice ? "settingsConfig.approvalModeDesc" : "settingsConfig.toolSafetyApprovalsDesc")}
       />
 
       <SettingsGroup title={t("settingsConfig.approvalMode")}>
@@ -269,7 +271,7 @@ export function SafetySettingsPage({
           />
         </SettingsRow>
 
-        <SettingsRow
+        {!onDevice && <SettingsRow
           searchId="extension-tool-requests"
           label={t("settingsConfig.extensionToolRequests")}
           description={t("settingsConfig.extensionToolRequestsDesc")}
@@ -284,14 +286,14 @@ export function SafetySettingsPage({
               { value: "allow", label: t("settingsConfig.autoApprove") },
             ]}
           />
-        </SettingsRow>
+        </SettingsRow>}
       </SettingsGroup>
 
-      <SettingsGroup title={t("settingsConfig.systemGroupAgentGithub")}>
+      {!onDevice && <SettingsGroup title={t("settingsConfig.systemGroupAgentGithub")}>
         <AgentToolsSetting />
         <GithubWritesSetting />
         <GithubActionsPermissionsSetting />
-      </SettingsGroup>
+      </SettingsGroup>}
     </>
   );
 }

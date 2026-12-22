@@ -11,25 +11,49 @@ import { LOCAL_HOST_ID } from "../hosts/registry";
 import { resolveProject } from "../worktree";
 import { canonicalizePhysicalPath, evaluateFoxActionPolicy, type ActiveMutatingWriter } from "./policy";
 import {
+  buildEmployeeSpawnEnvelope,
+  buildEmployeeWakeupDeltaEnvelope,
+  ensureEmployeeMemoryFile,
+  formatEmployeeHandoffPacket,
+  getFoxEmployeeTemplate,
+  humanizeEmployeeSlug,
+  inferFoxEmployeeTemplateForTask,
+  isProjectAllowedForEmployee,
+  listFoxEmployeeTemplates,
+  probeGitHeadInfo,
+  resolveFoxEmployee,
+  sanitizeEmployeeSlug,
+} from "./employees";
+import {
   archiveFoxProjectWorker,
   findActiveFoxProjectWorker,
   findFoxProjectWorkerBySession,
+  hireFoxEmployee,
   listFoxInbox,
   listFoxProjectWorkers,
   loadFoxPersistedState,
   markFoxInboxRead,
+  summarizeEmployeesLive,
   updateFoxProjectWorker,
   upsertFoxProjectWorker,
 } from "./store";
-import type { FoxProjectWorkerBinding } from "./types";
+import type { FoxProjectWorkerBinding, FoxRosterProfile } from "./types";
 import {
   cleanupFoxWorkerWorktree,
   inspectFoxWorkerDiff,
   mergeFoxWorkerWorktree,
 } from "./worktree-ops";
 
-export const FOX_COORDINATOR_READ_TOOL_NAMES = new Set(["fox_project_status", "fox_inbox"]);
-export const FOX_COORDINATOR_WRITE_TOOL_NAMES = new Set(["fox_dispatch", "fox_worktree_action"]);
+export const FOX_COORDINATOR_READ_TOOL_NAMES = new Set([
+  "fox_project_status",
+  "fox_inbox",
+  "fox_roster",
+]);
+export const FOX_COORDINATOR_WRITE_TOOL_NAMES = new Set([
+  "fox_dispatch",
+  "fox_worktree_action",
+  "fox_hire_employee",
+]);
 export const FOX_COORDINATOR_TOOL_NAMES = new Set([
   ...FOX_COORDINATOR_READ_TOOL_NAMES,
   ...FOX_COORDINATOR_WRITE_TOOL_NAMES,
@@ -80,13 +104,70 @@ export const FOX_COORDINATOR_READ_TOOL_DEFINITIONS: HostToolDefinition[] = [
       },
     },
   },
+  {
+    name: "fox_roster",
+    description:
+      "Inspect FOX's hired AI employee roster, active persistent employee sessions per project, bound skills, and ready-to-hire specialist templates.",
+    parameters: {
+      type: "object",
+      properties: {},
+    },
+  },
 ];
 
 export const FOX_COORDINATOR_WRITE_TOOL_DEFINITIONS: HostToolDefinition[] = [
   {
+    name: "fox_hire_employee",
+    description:
+      "Hire a persistent specialized AI employee into FOX's roster (from a specialist template like 'builder'/'reviewer'/'qa'/'ops'/'architect'/'steward', or with custom name, slug, role, standing instructions, read-only default, and bound skills).",
+    parameters: {
+      type: "object",
+      properties: {
+        templateId: {
+          type: "string",
+          description: "Optional template id: 'builder', 'reviewer', 'qa', 'ops', 'architect', or 'steward'.",
+        },
+        name: {
+          type: "string",
+          description: "Display name for the employee (required unless templateId is provided).",
+        },
+        slug: {
+          type: "string",
+          description: "Short lowercase handle slug (e.g. 'reviewer', 'sec-audit').",
+        },
+        role: {
+          type: "string",
+          description: "Concise responsibility summary (required unless templateId is provided).",
+        },
+        instructions: {
+          type: "string",
+          description: "Optional standing instructions / judgment criteria for this employee.",
+        },
+        defaultReadOnly: {
+          type: "boolean",
+          description: "Default to read-only inspection mode when dispatched (default false).",
+        },
+        defaultModel: {
+          type: "string",
+          description: "Optional default model override in 'provider/modelId' format.",
+        },
+        boundSkills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Skill slugs bound to this employee (e.g. ['code-review-rigor']).",
+        },
+        allowedProjects: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional whitelist of project root paths this employee may access.",
+        },
+      },
+    },
+  },
+  {
     name: "fox_dispatch",
     description:
-      "Route a task to a target project's persistent isolated worker (creating an isolated Git worktree by default on Git repos, or reusing the project's active lane worker for follow-ups in continuous conversation). Non-blocking by default so you can manage multiple projects simultaneously.",
+      "Route a task to a target project's AI employee or isolated project worker (auto-hiring and persisting matching template or custom AI employees on first use with dedicated MEMORY.md and lane, or automatically inferring the best-fit specialist from task intent when `employee` is omitted; reuses existing lane threads for continuous conversation unless resetContext=true).",
     parameters: {
       type: "object",
       properties: {
@@ -96,11 +177,44 @@ export const FOX_COORDINATOR_WRITE_TOOL_DEFINITIONS: HostToolDefinition[] = [
         },
         task: {
           type: "string",
-          description: "Self-contained goal, instruction, or follow-up feedback for the project worker.",
+          description: "Self-contained goal, instruction, or follow-up feedback for the project worker or employee.",
+        },
+        employee: {
+          type: "string",
+          description: "Optional AI employee id, @slug, or name. Accepts built-in templates (builder, reviewer, qa, ops, architect, steward) or a custom @slug — if not hired yet and autoHire!=false, automatically hires and persists the specialist on first dispatch. If omitted on a new project dispatch, best-fit role is inferred automatically.",
+        },
+        employeeName: {
+          type: "string",
+          description: "Optional display name used only when auto-hiring a brand-new custom AI employee.",
+        },
+        employeeRole: {
+          type: "string",
+          description: "Optional role/title used only when auto-hiring a brand-new custom AI employee.",
+        },
+        employeeInstructions: {
+          type: "string",
+          description: "Optional standing role instructions used only when auto-hiring a brand-new custom AI employee.",
+        },
+        employeeSkills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional bound skill names used when auto-hiring a brand-new custom AI employee.",
+        },
+        autoHire: {
+          type: "boolean",
+          description: "Automatically hire/activate a matching template or custom AI employee on demand (default true).",
+        },
+        resetContext: {
+          type: "boolean",
+          description: "When true, archives the prior persistent session for this lane/employee and starts a fresh thread (retaining private role memory).",
+        },
+        handoffFromWorkerId: {
+          type: "string",
+          description: "Optional source workerId or sessionId to generate a structured handoff packet from (branch, changed files, concise summary) without copying full chat history.",
         },
         lane: {
           type: "string",
-          description: "Optional parallel task lane name (e.g. 'auth', 'tests'). Defaults to 'default'.",
+          description: "Optional parallel task lane name (e.g. 'auth', 'tests'). Defaults to 'emp-<slug>' when employee is specified, else 'default'.",
         },
         strategy: {
           type: "string",
@@ -178,6 +292,7 @@ export interface FoxCoordinatorDeps {
   waitForSessionTurn?: (sessionId: string, timeoutMs: number) => Promise<string | null>;
   syncWorkspace?: () => Promise<void>;
   isGitRepo?: (projectRoot: string) => Promise<boolean>;
+  probeGitHead?: typeof probeGitHeadInfo;
 }
 
 const MAX_WAIT_TIMEOUT_MS = 180_000;
@@ -217,8 +332,8 @@ function projectLabel(project: ManagedProject): string {
   return project.alias?.trim() || project.name?.trim() || basename(project.path) || project.path;
 }
 
-function parseModel(args: Record<string, unknown>): { provider?: string; modelId?: string } {
-  const model = optionalString(args, "model");
+function parseModel(args: Record<string, unknown>, fallbackModel?: string): { provider?: string; modelId?: string } {
+  const model = optionalString(args, "model") ?? (fallbackModel?.trim() || undefined);
   if (!model) return {};
   const slash = model.indexOf("/");
   if (slash <= 0 || slash === model.length - 1) {
@@ -439,7 +554,67 @@ export async function executeFoxCoordinatorTool(
     return {
       workspaces,
       workers,
+      employees: state.roster.profiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        slug: p.persona.slug,
+        role: p.role,
+        enabled: p.enabled,
+        defaultReadOnly: p.defaultReadOnly,
+      })),
       unreadInboxCount: state.inbox.filter((ev) => !ev.read).length,
+    };
+  }
+
+  if (toolName === "fox_roster") {
+    ctx.guard.checkRate(ctx.sourceSessionId);
+    const state = loadFoxPersistedState();
+    const employees = summarizeEmployeesLive(
+      state,
+      listFoxProjectWorkers().map((w) => ({
+        ...w,
+        hostLabel: w.hostId,
+        running: deps.isSessionRunning(w.sessionId),
+        awaitingInput: deps.isSessionAwaitingInput?.(w.sessionId) ?? false,
+        errored: w.status === "error",
+        stalled: false,
+        unreadCount: state.inbox.filter(
+          (ev) => !ev.read && (ev.workerId === w.workerId || ev.sessionId === w.sessionId),
+        ).length,
+      })),
+    );
+    return {
+      multiPersonaEnabled: state.roster.multiPersonaEnabled,
+      employees,
+      templates: listFoxEmployeeTemplates(),
+    };
+  }
+
+  if (toolName === "fox_hire_employee") {
+    ctx.guard.checkRate(ctx.sourceSessionId);
+    const allowedStrings = (field: string): string[] | undefined => {
+      const raw = record[field];
+      if (raw === undefined) return undefined;
+      if (!Array.isArray(raw) || !raw.every((x) => typeof x === "string")) {
+        throw new Error(`Argument "${field}" must be an array of strings.`);
+      }
+      return raw;
+    };
+    const hired = hireFoxEmployee({
+      templateId: optionalString(record, "templateId"),
+      name: optionalString(record, "name"),
+      slug: optionalString(record, "slug"),
+      role: optionalString(record, "role"),
+      instructions: optionalString(record, "instructions"),
+      ...(typeof record.defaultReadOnly === "boolean" ? { defaultReadOnly: record.defaultReadOnly } : {}),
+      defaultModel: optionalString(record, "defaultModel"),
+      boundSkills: allowedStrings("boundSkills"),
+      allowedProjects: allowedStrings("allowedProjects"),
+    });
+    void deps.syncWorkspace?.().catch(() => {});
+    return {
+      hired: true,
+      employee: hired.employee,
     };
   }
 
@@ -482,12 +657,20 @@ export async function executeFoxCoordinatorTool(
       throw new Error('Argument "strategy" must be "reuse", "new_worktree", or "direct".');
     }
 
-    const readOnly = record.readOnly === true;
+    const explicitReadOnly = typeof record.readOnly === "boolean" ? record.readOnly : undefined;
     const explicitLane = optionalString(record, "lane");
-    const requestedLane = sanitizeSlug(explicitLane ?? "default", "default");
+    const employeeQuery = optionalString(record, "employee");
+    const customEmpName = optionalString(record, "employeeName");
+    const customEmpRole = optionalString(record, "employeeRole");
+    const customEmpInstructions = optionalString(record, "employeeInstructions");
+    const customEmpSkills = Array.isArray(record.employeeSkills)
+      ? record.employeeSkills.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      : undefined;
+    const autoHire = record.autoHire !== false;
+    const resetContext = record.resetContext === true;
+    const handoffFromWorkerId = optionalString(record, "handoffFromWorkerId");
     const explicitBranch = optionalString(record, "branch");
     const requestedHost = optionalString(record, "host");
-    const { provider, modelId } = parseModel(record);
 
     const wait = record.wait === true;
     const rawTimeout = record.waitTimeoutMs;
@@ -509,6 +692,137 @@ export async function executeFoxCoordinatorTool(
 
     const state = loadFoxPersistedState();
     const activeWorkers = listFoxProjectWorkers();
+
+    const reuseExistingWhenOmitted =
+      !employeeQuery
+      && !explicitLane
+      && strategyRaw === "reuse"
+      && !resetContext
+      ? (() => {
+          const candidates = activeWorkers.filter(
+            (w) =>
+              w.status !== "archived"
+              && comparableProjectPath(w.projectRoot) === comparableProjectPath(targetProject.projectRoot)
+              && w.hostId === hostId
+              && (hostId !== LOCAL_HOST_ID || existsSync(w.cwd)),
+          );
+          return (
+            candidates.find((w) => w.lane === "default")
+            ?? [...candidates].sort((a, b) => b.updatedAt - a.updatedAt)[0]
+            ?? null
+          );
+        })()
+      : null;
+
+    type PendingAutoHireSpec = Parameters<typeof hireFoxEmployee>[0];
+    let targetEmployee: FoxRosterProfile | null = null;
+    let pendingAutoHire: PendingAutoHireSpec | null = null;
+    let autoHired = false;
+
+    if (reuseExistingWhenOmitted) {
+      if (reuseExistingWhenOmitted.employeeId) {
+        const mapped = state.roster.profiles.find((p) => p.id === reuseExistingWhenOmitted.employeeId && p.enabled);
+        if (mapped) targetEmployee = mapped;
+      }
+    } else if (employeeQuery) {
+      const resolved = resolveFoxEmployee(employeeQuery, state.roster.profiles);
+      if (resolved) {
+        if (resolved.enabled) {
+          targetEmployee = resolved;
+        } else if (resolved.builtIn && !resolved.hiredAt && autoHire) {
+          pendingAutoHire = {
+            templateId: resolved.persona.slug,
+            hiredBy: "auto",
+          };
+        } else {
+          throw new Error(`AI employee "${resolved.name}" (@${resolved.persona.slug}) is currently paused/disabled.`);
+        }
+      } else if (!autoHire) {
+        throw new Error(`AI employee "${employeeQuery}" not found. Call fox_roster or fox_hire_employee first.`);
+      } else {
+        const tpl = getFoxEmployeeTemplate(employeeQuery);
+        if (tpl) {
+          pendingAutoHire = {
+            templateId: tpl.templateId,
+            hiredBy: "auto",
+          };
+        } else {
+          const slug = sanitizeEmployeeSlug(employeeQuery);
+          const display = humanizeEmployeeSlug(slug);
+          const role = customEmpRole || `${display} specialist`;
+          pendingAutoHire = {
+            slug,
+            name: customEmpName || display,
+            role,
+            category: "custom",
+            instructions:
+              customEmpInstructions
+              || `Act as @${slug} (${role}). Focus on this domain within the assigned workspace, keep edits minimal, and report observed verification clearly.`,
+            defaultReadOnly: explicitReadOnly ?? false,
+            ...(customEmpSkills && customEmpSkills.length > 0 ? { boundSkills: customEmpSkills } : {}),
+            hiredBy: "auto",
+          };
+        }
+      }
+    } else if (!explicitLane && autoHire) {
+      const inferred = inferFoxEmployeeTemplateForTask(task, explicitReadOnly);
+      const existing = resolveFoxEmployee(inferred.slug, state.roster.profiles);
+      if (existing) {
+        if (existing.enabled) {
+          if (isProjectAllowedForEmployee(existing, targetProject.projectRoot)) {
+            targetEmployee = existing;
+          }
+        } else if (existing.builtIn && !existing.hiredAt) {
+          pendingAutoHire = {
+            templateId: inferred.templateId,
+            hiredBy: "auto",
+          };
+        }
+      } else {
+        pendingAutoHire = {
+          templateId: inferred.templateId,
+          hiredBy: "auto",
+        };
+      }
+    }
+
+    if (targetEmployee && !isProjectAllowedForEmployee(targetEmployee, targetProject.projectRoot)) {
+      throw new Error(
+        `AI employee "${targetEmployee.name}" (@${targetEmployee.persona.slug}) is not authorized for workspace ${targetProject.projectName} (${targetProject.projectRoot}).`,
+      );
+    }
+
+    const candidateTpl = pendingAutoHire?.templateId
+      ? getFoxEmployeeTemplate(pendingAutoHire.templateId)
+      : null;
+    const candidateDefaultReadOnly = targetEmployee?.defaultReadOnly ?? candidateTpl?.defaultReadOnly ?? pendingAutoHire?.defaultReadOnly;
+    const readOnly = explicitReadOnly ?? candidateDefaultReadOnly ?? false;
+    const candidateSlug = targetEmployee
+      ? targetEmployee.persona.slug
+      : pendingAutoHire
+        ? (candidateTpl?.slug ?? sanitizeEmployeeSlug(pendingAutoHire.slug ?? "employee"))
+        : null;
+    const requestedLane = reuseExistingWhenOmitted
+      ? sanitizeSlug(reuseExistingWhenOmitted.lane, "default")
+      : sanitizeSlug(
+          explicitLane ?? (candidateSlug ? `emp-${candidateSlug}` : "default"),
+          "default",
+        );
+    const { provider, modelId } = parseModel(record, targetEmployee?.defaultModel);
+
+    let handoffBlock: string | undefined;
+    let handoffSourceLabel: string | undefined;
+    if (handoffFromWorkerId) {
+      const sourceWorker = findFoxProjectWorkerBySession(handoffFromWorkerId);
+      if (!sourceWorker) {
+        throw new Error(`Handoff source worker not found: ${handoffFromWorkerId}`);
+      }
+      handoffBlock = formatEmployeeHandoffPacket(sourceWorker);
+      handoffSourceLabel = sourceWorker.employeeSlug
+        ? `@${sourceWorker.employeeSlug}`
+        : `${sourceWorker.projectName}/${sourceWorker.lane}`;
+    }
+
     const activeMutatingWriters: ActiveMutatingWriter[] = activeWorkers
       .filter((worker) => !worker.readOnly && deps.isSessionRunning(worker.sessionId))
       .map((worker) => ({
@@ -517,13 +831,19 @@ export async function executeFoxCoordinatorTool(
         canonicalDir: canonicalizePhysicalPath(worker.cwd),
       }));
 
-    // Reuse active worker in (projectRoot, hostId, lane) unless caller asked for new_worktree or direct without binding.
+    const probeHead = deps.probeGitHead ?? probeGitHeadInfo;
+
+    // If resetContext is requested on reuse, archive any active binding in this (project, host, lane) first.
     const existingWorker =
-      strategyRaw === "reuse"
+      reuseExistingWhenOmitted
+      ?? (strategyRaw === "reuse"
         ? findActiveFoxProjectWorker({ projectRoot: targetProject.projectRoot, hostId, lane: requestedLane })
-        : null;
+        : null);
+    if (existingWorker && resetContext) {
+      archiveFoxProjectWorker(existingWorker.workerId);
+    }
     const reusable =
-      existingWorker && (hostId !== LOCAL_HOST_ID || existsSync(existingWorker.cwd))
+      existingWorker && !resetContext && (hostId !== LOCAL_HOST_ID || existsSync(existingWorker.cwd))
         ? existingWorker
         : null;
 
@@ -561,12 +881,36 @@ export async function executeFoxCoordinatorTool(
         }
       }
 
+      if (pendingAutoHire) {
+        targetEmployee = hireFoxEmployee(pendingAutoHire).employee;
+        autoHired = true;
+        void deps.syncWorkspace?.().catch(() => {});
+      }
+
+      const headInfo = hostId === LOCAL_HOST_ID
+        ? await probeHead(reusable.cwd, reusable.lastHeadSha)
+        : { headSha: null, recentCommits: [], dirtyCount: 0 };
+      const employeeForWorker =
+        targetEmployee ??
+        (reusable.employeeId
+          ? state.roster.profiles.find((p) => p.id === reusable.employeeId)
+          : undefined);
+      const wakeupDelta = buildEmployeeWakeupDeltaEnvelope({
+        employee: employeeForWorker,
+        worker: reusable,
+        currentHeadSha: headInfo.headSha,
+        recentCommits: headInfo.recentCommits,
+        dirtyCount: headInfo.dirtyCount,
+        handoffBlock,
+      });
+
       const isTargetRunning = deps.isSessionRunning(reusable.sessionId);
       const delivery: "prompt" | "followUp" = isTargetRunning ? "followUp" : "prompt";
       const origin = buildFoxOrigin(ctx, "send_to_session", delivery);
+      const bodyParts = [formatSessionOriginHeader(origin), ...(wakeupDelta ? [wakeupDelta] : []), task];
       const result = await deps.ops.deliver({
         sessionId: reusable.sessionId,
-        message: `${formatSessionOriginHeader(origin)}\n\n${task}`,
+        message: bodyParts.join("\n\n"),
         clientMessageId: randomUUID(),
         origin,
         delivery,
@@ -577,13 +921,35 @@ export async function executeFoxCoordinatorTool(
       const updated = updateFoxProjectWorker(reusable.workerId, {
         taskSummary: task,
         status: "running",
+        ...(headInfo.headSha !== null ? { lastHeadSha: headInfo.headSha } : {}),
+        ...(targetEmployee
+          ? {
+              employeeId: targetEmployee.id,
+              employeeName: targetEmployee.name,
+              employeeSlug: targetEmployee.persona.slug,
+            }
+          : {}),
+        ...(handoffSourceLabel ? { handoffFrom: handoffSourceLabel } : {}),
       });
+      const finalEmployee = employeeForWorker ?? targetEmployee;
       return {
         action: "reused",
         nonBlocking: !wait,
         delivery: result.delivery,
         waited: result.waited,
         responseText: result.responseText,
+        ...(finalEmployee
+          ? {
+              autoHired,
+              employee: {
+                id: finalEmployee.id,
+                name: finalEmployee.name,
+                slug: finalEmployee.persona.slug,
+                role: finalEmployee.role,
+                autoHired,
+              },
+            }
+          : {}),
         worker: updated ?? reusable,
       };
     }
@@ -604,7 +970,7 @@ export async function executeFoxCoordinatorTool(
       useWorktree = false;
     }
 
-    // Policy check BEFORE spawning or adding a worktree:
+    // Policy check BEFORE auto-hiring, spawning, or adding a worktree:
     // 1) Always check `dispatch_worker` (enforces `agent_tools_disabled` and dispatch locks even when readOnly=false)
     // 2) Whenever `!readOnly`, also check `file_write` so rules scoped to `file_write` and `single_writer_conflict` apply
     const spawnDispatchGate = evaluateFoxActionPolicy({
@@ -642,6 +1008,12 @@ export async function executeFoxCoordinatorTool(
       }
     }
 
+    if (pendingAutoHire) {
+      targetEmployee = hireFoxEmployee(pendingAutoHire).employee;
+      autoHired = true;
+      void deps.syncWorkspace?.().catch(() => {});
+    }
+
     // Compute distinct lane if creating an extra parallel worktree without explicit lane name
     let effectiveLane = requestedLane;
     if (
@@ -656,19 +1028,41 @@ export async function executeFoxCoordinatorTool(
     const worktreeBranch = useWorktree
       ? explicitBranch || `fox/${projectSlug}${effectiveLane !== "default" ? `-${laneSlug}` : ""}-${randomUUID().slice(0, 6)}`
       : undefined;
-    const workerName = `${targetProject.projectName}${effectiveLane !== "default" ? ` (${effectiveLane})` : ""}`;
+    const workerName = targetEmployee
+      ? `@${targetEmployee.persona.slug} · ${targetProject.projectName}${effectiveLane !== `emp-${targetEmployee.persona.slug}` ? ` (${effectiveLane})` : ""}`
+      : `${targetProject.projectName}${effectiveLane !== "default" ? ` (${effectiveLane})` : ""}`;
 
-    const headerLines = [
-      `[FOX Project Worker · Project: ${targetProject.projectName} · Root: ${targetProject.projectRoot}${worktreeBranch ? ` · Isolated Worktree Branch: ${worktreeBranch}` : ""}${readOnly ? " · Mode: READ-ONLY" : ""}]`,
-      readOnly
-        ? "Work strictly read-only in this turn; do not modify repository files or run mutating commands."
-        : useWorktree
-          ? "You are operating inside an isolated Git worktree branch. Implement carefully, run targeted tests/checks, and report changed files and verification output clearly."
-          : "Report findings, changed files (if any), and verification results clearly.",
-    ].join("\n");
+    let headerLines: string;
+    if (targetEmployee) {
+      const empMem = ensureEmployeeMemoryFile(targetEmployee);
+      headerLines = buildEmployeeSpawnEnvelope({
+        employee: targetEmployee,
+        projectName: targetProject.projectName,
+        projectRoot: targetProject.projectRoot,
+        worktreeBranch,
+        readOnly,
+        memoryPath: empMem.path,
+        memoryContent: empMem.content,
+        handoffBlock,
+      });
+    } else {
+      headerLines = [
+        `[FOX Project Worker · Project: ${targetProject.projectName} · Root: ${targetProject.projectRoot}${worktreeBranch ? ` · Isolated Worktree Branch: ${worktreeBranch}` : ""}${readOnly ? " · Mode: READ-ONLY" : ""}]`,
+        readOnly
+          ? "Work strictly read-only in this turn; do not modify repository files or run mutating commands."
+          : useWorktree
+            ? "You are operating inside an isolated Git worktree branch. Implement carefully, run targeted tests/checks, and report changed files and verification output clearly."
+            : "Report findings, changed files (if any), and verification results clearly.",
+        ...(handoffBlock ? ["", handoffBlock] : []),
+      ].join("\n");
+    }
 
     const origin = buildFoxOrigin(ctx, "new_session", "prompt");
     const wrappedPrompt = `${formatSessionOriginHeader(origin)}\n\n${headerLines}\n\n${task}`;
+
+    const initialHead = hostId === LOCAL_HOST_ID
+      ? await probeHead(targetProject.projectRoot)
+      : { headSha: null, recentCommits: [], dirtyCount: 0 };
 
     const created = await deps.ops.createSession(
       {
@@ -721,6 +1115,15 @@ export async function executeFoxCoordinatorTool(
       readOnly,
       taskSummary: task,
       status: "running",
+      ...(targetEmployee
+        ? {
+            employeeId: targetEmployee.id,
+            employeeName: targetEmployee.name,
+            employeeSlug: targetEmployee.persona.slug,
+          }
+        : {}),
+      ...(initialHead.headSha !== null ? { lastHeadSha: initialHead.headSha } : {}),
+      ...(handoffSourceLabel ? { handoffFrom: handoffSourceLabel } : {}),
     });
 
     void deps.syncWorkspace?.().catch(() => {});
@@ -736,6 +1139,18 @@ export async function executeFoxCoordinatorTool(
       nonBlocking: !wait,
       ...waitedResult,
       worktreeBranch: binding.branch,
+      ...(targetEmployee
+        ? {
+            autoHired,
+            employee: {
+              id: targetEmployee.id,
+              name: targetEmployee.name,
+              slug: targetEmployee.persona.slug,
+              role: targetEmployee.role,
+              autoHired,
+            },
+          }
+        : {}),
       worker: binding,
     };
   }

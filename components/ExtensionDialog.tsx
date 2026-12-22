@@ -5,6 +5,7 @@ import { Eye, EyeOff } from "lucide-react";
 import type { HtmlFormData } from "@/lib/pi-types";
 import type { AgentConfirmPayload, UiApprovalAnswer, UiDialogRequest, UiDialogValue } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { isImeConfirmEnter } from "@/lib/ime-enter";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { matchMobileViewport } from "@/hooks/useIsMobile";
@@ -694,7 +695,9 @@ export function ExtensionDialog({
         <div className="extension-dialog-content" style={{ minWidth: 0, minHeight: 0, overflowY: "auto", overflowX: "hidden", overflowWrap: "anywhere" }}>
         <div className="extension-dialog-header">
           <div style={{ color: "var(--text)", fontSize: 14, lineHeight: "20px", fontWeight: 650, whiteSpace: "pre-wrap" }}>{title}</div>
-          <div style={{ marginTop: 2, color: "var(--text-dim)", fontSize: 11, lineHeight: "16px", fontFamily: "var(--font-mono)" }}>{t("chatWindow.extensionRequest")}</div>
+          <div style={{ marginTop: 2, color: "var(--text-dim)", fontSize: 11, lineHeight: "16px", fontFamily: "var(--font-mono)" }}>
+            {t(request.method === "approve" ? "chatWindow.approvalRequest" : "chatWindow.extensionRequest")}
+          </div>
         </div>
 
         <div className="extension-dialog-body">
@@ -708,7 +711,7 @@ export function ExtensionDialog({
               <div style={{ marginBottom: 6, padding: "8px 12px", borderRadius: 8, background: "var(--tool-bg)", color: "var(--text-muted)", fontSize: 12, lineHeight: "18px", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)" }}>
                 {request.args[0].full.split("\n").slice(1).join("\n")}
               </div>
-              {approvalChoices(request, t("settingsConfig.allow"), t("settingsConfig.deny")).map((choice) => (
+              {approvalChoices(request, t(isEmbeddedCore() ? "fox.approval.allowOnce" : "settingsConfig.allow"), t("settingsConfig.deny")).map((choice) => (
                 <button key={choice.label} className="extension-choice" onClick={() => respond(choice.value)}>
                   {choice.label}
                 </button>

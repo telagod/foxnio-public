@@ -79,6 +79,9 @@ export function FoxInboxStrip({
               <div className="fox-inbox-item-main">
                 <div className="fox-inbox-item-top">
                   <span className="fox-inbox-item-title">{item.title}</span>
+                  {item.employeeSlug && (
+                    <span className="fox-emp-slug-badge">@{item.employeeSlug}</span>
+                  )}
                   {item.branch && (
                     <span className="fox-fleet-chip-branch">
                       <GitBranch size={10} aria-hidden="true" />

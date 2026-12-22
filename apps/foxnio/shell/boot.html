@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>FOXNIO — Starting</title>
+    <script src="/_foxnio/preferences.js"></script>
     <link rel="stylesheet" href="/_foxnio/shell.css" />
     <style>
       body {
@@ -67,7 +68,7 @@
         padding: 3px 9px;
         border-radius: 999px;
         border: 1px solid var(--border);
-        background: var(--bg-elevated);
+        background: var(--bg-subtle);
         color: var(--text-muted);
       }
       .boot-progress {
@@ -75,7 +76,7 @@
         max-width: 220px;
         height: 3px;
         border-radius: 999px;
-        background: var(--bg-elevated);
+        background: var(--bg-subtle);
         overflow: hidden;
         position: relative;
         margin-top: 4px;
@@ -189,7 +190,7 @@
 
     <script>
       (function () {
-        const isZh = /^zh/i.test(navigator.language || "");
+        const isZh = document.documentElement.lang === "zh-CN";
         const copy = {
           starting: isZh ? "正在启动本机内置 OMP 运行时…" : "Starting built-in local OMP runtime…",
           ready: isZh ? "内置 OMP 运行时就绪，正在进入工作台…" : "Local OMP runtime ready, opening workspace…",

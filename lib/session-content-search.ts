@@ -1,6 +1,7 @@
 import { createReadStream, promises as fs } from "fs";
 import { createInterface } from "readline";
 import { listAllSessions } from "./session-reader";
+import { getLeafEntryId } from "./omp/session-files";
 import {
   compileSearchQuery,
   CONTENT_WEIGHT,
@@ -26,6 +27,7 @@ const PARSE_CONCURRENCY = 4;
 interface SearchEntry {
   id: string;
   parentId: string | null;
+  activeLeafId?: string | null;
   type: string;
   texts?: string[];
   firstKeptEntryId?: string;
@@ -121,14 +123,17 @@ async function directValue(source: string, objectStart: number, wanted: string):
   return -1;
 }
 
-async function directString(source: string, objectStart: number, key: string): Promise<string | null> {
+/** Distinguish a missing field from an explicit null (no active leaf). */
+async function directString(source: string, objectStart: number, key: string): Promise<string | null | undefined> {
   const start = await directValue(source, objectStart, key);
-  const end = start >= 0 ? await stringEnd(source, start) : -1;
-  if (end < 0) return null;
+  if (start < 0) return undefined;
+  if (source.startsWith("null", start) && /[,}\s]/.test(source[start + 4])) return null;
+  const end = await stringEnd(source, start);
+  if (end < 0) return undefined;
   try {
     return JSON.parse(source.slice(start, end)) as string;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -146,14 +151,16 @@ async function parseSearchRecord(line: string, legacy: boolean): Promise<Record<
   }
   if (legacy) return { type, ...(role ? { message: { role } } : {}) };
   const id = await directString(line, objectStart, "id");
-  const parentStart = await directValue(line, objectStart, "parentId");
-  const parentId = parentStart >= 0 && line.startsWith("null", parentStart)
-    ? null
-    : await directString(line, objectStart, "parentId");
-  if (!id || parentStart < 0 || (parentId === null && !line.startsWith("null", parentStart))) {
-    return JSON.parse(line) as Record<string, unknown>;
-  }
-  return { type, id, parentId, ...(role ? { message: { role } } : {}) };
+  const parentId = await directString(line, objectStart, "parentId");
+  if (!id || parentId === undefined) return JSON.parse(line) as Record<string, unknown>;
+  const activeLeafId = await directString(line, objectStart, "activeLeafId");
+  return {
+    type,
+    id,
+    parentId,
+    ...(activeLeafId !== undefined ? { activeLeafId } : {}),
+    ...(role ? { message: { role } } : {}),
+  };
 }
 
 function textBlocks(content: unknown): string[] {
@@ -171,7 +178,8 @@ function activeText(entries: SearchEntry[]): string {
   for (const entry of entries) byId.set(entry.id, entry);
   const path: SearchEntry[] = [];
   const seen = new Set<string>();
-  let current = entries.at(-1);
+  const leafId = getLeafEntryId(entries, byId);
+  let current = leafId ? byId.get(leafId) : undefined;
   while (current && !seen.has(current.id)) {
     seen.add(current.id);
     path.push(current);
@@ -223,9 +231,13 @@ async function extractTranscriptText(filePath: string): Promise<string> {
       if (legacy && record.type === "compaction" && typeof record.firstKeptEntryIndex === "number") {
         firstKeptEntryId = entries[record.firstKeptEntryIndex - 1]?.id;
       }
+      const activeLeafId = !legacy && (typeof record.activeLeafId === "string" || record.activeLeafId === null)
+        ? record.activeLeafId
+        : undefined;
       entries.push({
         id,
         parentId,
+        ...(activeLeafId !== undefined ? { activeLeafId } : {}),
         type: record.type,
         ...(role === "user" || role === "assistant" ? { texts: textBlocks(message?.content) } : {}),
         ...(firstKeptEntryId ? { firstKeptEntryId } : {}),

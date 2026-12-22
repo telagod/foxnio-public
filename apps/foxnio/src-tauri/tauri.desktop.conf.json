@@ -1,5 +1,10 @@
 {
   "bundle": {
+    "linux": {
+      "rpm": {
+        "compression": { "type": "zstd", "level": 9 }
+      }
+    },
     "externalBin": [
       "binaries/foxnio-server",
       "binaries/omp-core"

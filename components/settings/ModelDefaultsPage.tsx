@@ -1,6 +1,7 @@
 "use client";
 
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
 import {
   SettingsGroup,
@@ -39,7 +40,8 @@ export function ModelDefaultsPage({
   embedded?: boolean;
 }) {
   const { t } = useI18n();
-  const thinkingLevel: ThinkingLevel = nativeSettings?.defaultThinkingLevel ?? "high";
+  const onDevice = isEmbeddedCore();
+  const thinkingLevel: ThinkingLevel = nativeSettings?.defaultThinkingLevel ?? (onDevice ? "auto" : "high");
   const autoThinkingSource: AutoThinkingSource = nativeSettings?.providers?.autoThinkingSource ?? "classifier";
   const verbosity: TextVerbosity = nativeSettings?.textVerbosity ?? "medium";
   const personality: Personality = nativeSettings?.personality ?? "default";
@@ -69,7 +71,7 @@ export function ModelDefaultsPage({
           />
         </SettingsRow>
 
-        {thinkingLevel === "auto" && (
+        {!onDevice && thinkingLevel === "auto" && (
           <SettingsRow
             searchId="auto-thinking-source"
             label={t("settingsConfig.autoThinkingSource")}
@@ -103,7 +105,7 @@ export function ModelDefaultsPage({
           />
         </SettingsRow>
 
-        <SettingsRow
+        {!onDevice && <SettingsRow
           searchId="external-thinking"
           label={t("settingsConfig.externalThinking")}
           description={t("settingsConfig.externalThinkingDesc")}
@@ -113,10 +115,10 @@ export function ModelDefaultsPage({
             checked={nativeSettings?.externalThinking ?? false}
             onChange={(checked) => patchSettings({ externalThinking: checked })}
           />
-        </SettingsRow>
+        </SettingsRow>}
       </SettingsGroup>
 
-      <SettingsGroup title={t("settingsConfig.groupResponseStyle")}>
+      {!onDevice && <SettingsGroup title={t("settingsConfig.groupResponseStyle")}>
         <SettingsRow
           searchId="verbosity"
           label={t("settingsConfig.verbosity")}
@@ -154,7 +156,7 @@ export function ModelDefaultsPage({
             ]}
           />
         </SettingsRow>
-      </SettingsGroup>
+      </SettingsGroup>}
     </>
   );
 }

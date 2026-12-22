@@ -1,5 +1,6 @@
 "use client";
 
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useState, useRef, useCallback, useEffect } from "react";
 import { isSttAfter, type SttAfter } from "@/lib/stt";
 
@@ -454,7 +455,7 @@ export function useDictation({ onTranscript, onError, scope, identityMove }: Use
     idleRef.current = !isRecording && !isPaused && !isReviewing && !isTranscribing && !transcribeError;
   });
   useEffect(() => {
-    if (!scope) return;
+    if (!scope || isEmbeddedCore()) return;
     let disposed = false;
     const canAdopt = () => !disposed && idleRef.current && !isStartingRef.current && !jobIdRef.current && !uploadRef.current;
     const adopt = async (retry = false) => {
@@ -819,7 +820,7 @@ export function useDictation({ onTranscript, onError, scope, identityMove }: Use
     } finally {
       isStartingRef.current = false;
     }
-  }, [isRecording, isTranscribing, cleanup, clearMaxTimeout, runTranscription, onError, finishCapture]);
+  }, [isRecording, isTranscribing, cleanup, clearMaxTimeout, runTranscription, onError, finishCapture, setupPreviewAudio, teardownPreviewAudio]);
 
   const togglePause = useCallback(() => {
     const recorder = mediaRecorderRef.current;

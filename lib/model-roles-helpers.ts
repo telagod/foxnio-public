@@ -107,6 +107,34 @@ export function findRuntimeModelBySelector(
   return undefined;
 }
 
+/**
+ * Resolves OMP's `modelRoles.default` selector (including comma fallbacks and `:effort` suffixes)
+ * against the runtime model catalog.
+ */
+export function resolveDefaultModelFromRole(
+  models: ReadonlyArray<Pick<RuntimeModelEntry, "provider" | "id">>,
+  rawSelector: string | undefined,
+): { provider: string; modelId: string } | null {
+  const candidates = (rawSelector ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  for (const entry of candidates) {
+    const { modelId } = parseRoleSelector(entry);
+    if (!modelId) continue;
+    const lowerTarget = modelId.toLowerCase();
+    const match =
+      models.find((m) => `${m.provider}/${m.id}` === modelId)
+      ?? models.find((m) => `${m.provider}/${m.id}`.toLowerCase() === lowerTarget)
+      ?? models.find((m) => m.id === modelId)
+      ?? models.find((m) => m.id.toLowerCase() === lowerTarget);
+    if (match) {
+      return { provider: match.provider, modelId: match.id };
+    }
+  }
+  return null;
+}
+
 export function resolveAdvisorSlowLink(roles: Record<string, string>): {
   advisorRaw: string;
   slowRaw: string;

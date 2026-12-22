@@ -1,3 +1,5 @@
+import { isEmbeddedCore, pairedServerId } from "./foxnio-runtime";
+
 export interface ChatDraftImage {
   data: string;
   mimeType: string;
@@ -71,9 +73,11 @@ declare global {
 }
 
 const MAX_DRAFTS = 50;
-const STORAGE_PREFIX = "omp-draft-";
-const UPLOADS_STORAGE_PREFIX = "omp-uploads-draft-";
-const PROMPT_STORAGE_PREFIX = "omp-prompt-draft-";
+const pairedId = pairedServerId();
+const scope = pairedId ? `foxnio:${pairedId}:` : "";
+const STORAGE_PREFIX = scope + "omp-draft-";
+const UPLOADS_STORAGE_PREFIX = scope + "omp-uploads-draft-";
+const PROMPT_STORAGE_PREFIX = scope + "omp-prompt-draft-";
 
 function isDraftUpload(value: unknown): value is ChatDraftUpload {
   if (!value || typeof value !== "object") return false;
@@ -83,28 +87,37 @@ function isDraftUpload(value: unknown): value is ChatDraftUpload {
     && (upload.proof === undefined || typeof upload.proof === "string");
 }
 
+// Android and iOS can discard the entire WebView in the background. Only the
+// embedded workspace owns its origin's persistent drafts. Paired hosts and
+// ordinary browser tabs keep their existing per-tab isolation.
+function textStorage(): Storage {
+  return isEmbeddedCore() ? localStorage : sessionStorage;
+}
+
 const drafts: Map<string, ChatDraft> = (globalThis.__ompChatDrafts ??= readStoredDrafts());
 
 function readStoredDrafts(): Map<string, ChatDraft> {
   const stored = new Map<string, ChatDraft>();
   try {
+    const storage = textStorage();
     // Snapshot keys: removing overflow can change Storage's enumeration order.
-    const storageKeys = Array.from({ length: sessionStorage.length }, (_, i) => sessionStorage.key(i));
+    const storageKeys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
     for (const storageKey of storageKeys) {
       if (!storageKey?.startsWith(STORAGE_PREFIX)) continue;
       if (stored.size >= MAX_DRAFTS) {
-        sessionStorage.removeItem(storageKey);
-        sessionStorage.removeItem(PROMPT_STORAGE_PREFIX + storageKey.slice(STORAGE_PREFIX.length));
+        storage.removeItem(storageKey);
+        storage.removeItem(PROMPT_STORAGE_PREFIX + storageKey.slice(STORAGE_PREFIX.length));
         continue;
       }
-      const value = sessionStorage.getItem(storageKey);
+      const value = storage.getItem(storageKey);
       if (value) {
         const key = storageKey.slice(STORAGE_PREFIX.length);
-        stored.set(key, { value, images: [], files: [], ...(sessionStorage.getItem(PROMPT_STORAGE_PREFIX + key) === "1" ? { promptOnly: true } : {}) });
+        stored.set(key, { value, images: [], files: [], ...(storage.getItem(PROMPT_STORAGE_PREFIX + key) === "1" ? { promptOnly: true } : {}) });
       } else {
-        sessionStorage.removeItem(storageKey);
+        storage.removeItem(storageKey);
       }
     }
+    if (isEmbeddedCore()) return stored;
     // A draft's uploads, under their own key: with its text, or alone.
     for (const storageKey of storageKeys) {
       if (!storageKey?.startsWith(UPLOADS_STORAGE_PREFIX)) continue;
@@ -197,7 +210,7 @@ export function moveDraftSubmissions(from: string, to: string): void {
 
 /** Edit generation of a key's draft: bumps on every content change (not on a same-content rewrite such as hydration or
  *  a navigation save), so a clear-and-retype of equal text is a different revision. -1 when there is no draft; a draft
- *  restored from sessionStorage and never edited since is 0. */
+ *  restored from browser storage and never edited since is 0. */
 export function getDraftRevision(key: string): number {
   return drafts.has(key) ? revisions.byKey.get(key) ?? 0 : -1;
 }
@@ -294,14 +307,17 @@ export function setDraft(key: string, draft: ChatDraft): void {
   }
   drafts.set(key, next);
   try {
+    const storage = textStorage();
     // Persist only text: attachment payloads can exhaust the tab's storage quota.
     // Mark prompt provenance before publishing its text; never restore that text as a shell command after reload.
-    if (next.promptOnly) sessionStorage.setItem(PROMPT_STORAGE_PREFIX + key, "1");
-    if (draft.value) sessionStorage.setItem(STORAGE_PREFIX + key, draft.value);
-    else sessionStorage.removeItem(STORAGE_PREFIX + key);
-    if (!next.promptOnly) sessionStorage.removeItem(PROMPT_STORAGE_PREFIX + key);
-    if (draft.uploads?.length) sessionStorage.setItem(UPLOADS_STORAGE_PREFIX + key, JSON.stringify(draft.uploads));
-    else sessionStorage.removeItem(UPLOADS_STORAGE_PREFIX + key);
+    if (next.promptOnly) storage.setItem(PROMPT_STORAGE_PREFIX + key, "1");
+    if (draft.value) storage.setItem(STORAGE_PREFIX + key, draft.value);
+    else storage.removeItem(STORAGE_PREFIX + key);
+    if (!next.promptOnly) storage.removeItem(PROMPT_STORAGE_PREFIX + key);
+    if (!isEmbeddedCore()) {
+      if (draft.uploads?.length) storage.setItem(UPLOADS_STORAGE_PREFIX + key, JSON.stringify(draft.uploads));
+      else storage.removeItem(UPLOADS_STORAGE_PREFIX + key);
+    }
   } catch {
     // Preserve the in-memory draft if storage is unavailable or full.
   }
@@ -312,9 +328,10 @@ export function clearDraft(key: string): void {
   const deleted = drafts.delete(key);
   revisions.byKey.delete(key);
   try {
-    sessionStorage.removeItem(STORAGE_PREFIX + key);
-    sessionStorage.removeItem(UPLOADS_STORAGE_PREFIX + key);
-    sessionStorage.removeItem(PROMPT_STORAGE_PREFIX + key);
+    const storage = textStorage();
+    storage.removeItem(STORAGE_PREFIX + key);
+    storage.removeItem(PROMPT_STORAGE_PREFIX + key);
+    if (!isEmbeddedCore()) storage.removeItem(UPLOADS_STORAGE_PREFIX + key);
   } catch {
     // Storage may be unavailable.
   }

@@ -1,5 +1,6 @@
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { readModelRoles, writeModelRoles } from "@/lib/omp/model-roles";
+import { disposeUtilityRpc } from "@/lib/omp/rpc-utility";
 
 export function GET() {
   try {
@@ -20,6 +21,7 @@ export async function PUT(request: Request) {
     ));
     writeModelRoles(roles);
     invalidateModelsCache();
+    disposeUtilityRpc();
     return Response.json({ success: true, roles });
   } catch (error) {
     return Response.json({ error: String(error) }, { status: 400 });

@@ -9,6 +9,7 @@ import {
   CircleDot,
   FileDiff,
   FileText,
+  Folder,
   GitBranch,
   GitMerge,
   MessageSquarePlus,
@@ -207,19 +208,23 @@ export interface FoxWorkerControlActionOutcome {
 export function FoxProjectsPanel({
   workers,
   inbox = [],
+  workspaces = [],
   onInspectWorker,
   onTakeOver,
   onArchiveWorker,
   onMarkInboxRead,
   onAskFox,
+  onDispatchWorkspace,
 }: {
   workers: readonly FoxWorkerLiveSummary[];
   inbox?: readonly FoxInboxEvent[];
+  workspaces?: ReadonlyArray<{ path: string; name: string }>;
   onInspectWorker: (workerSessionId: string) => void;
   onTakeOver: (worker: { sessionId: string; hostId: string; name: string }) => void;
   onArchiveWorker?: (sessionId: string) => Promise<void> | void;
   onMarkInboxRead?: () => void;
   onAskFox?: (item: FoxInboxEvent) => void;
+  onDispatchWorkspace?: (workspace: { path: string; name: string }) => void;
 }) {
   const { t } = useI18n();
   const [archivingId, setArchivingId] = useState<string | null>(null);
@@ -252,6 +257,9 @@ export function FoxProjectsPanel({
                     <div className="fox-project-card-ident">
                       <StateDot state={dotState} size={11} />
                       <span className="fox-wb-worker-name">{worker.name}</span>
+                      {worker.employeeSlug && (
+                        <span className="fox-emp-slug-badge">@{worker.employeeSlug}</span>
+                      )}
                       <span className="fox-briefing-item-host">{worker.hostLabel}</span>
                       {worker.isWorktree && worker.branch && (
                         <span className="fox-fleet-chip-branch">
@@ -339,6 +347,9 @@ export function FoxProjectsPanel({
                 <div className="fox-inbox-item-main">
                   <div className="fox-inbox-item-top">
                     <span className="fox-inbox-item-title">{item.title}</span>
+                    {item.employeeSlug && (
+                      <span className="fox-emp-slug-badge">@{item.employeeSlug}</span>
+                    )}
                   </div>
                   <div className="fox-inbox-item-summary">{item.summary}</div>
                 </div>
@@ -351,6 +362,36 @@ export function FoxProjectsPanel({
                     aria-label={t("fox.inbox.askFox")}
                   >
                     <MessageSquarePlus size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {workspaces.length > 0 && (
+        <div className="fox-wb-section">
+          <div className="fox-wb-header">
+            <div className="fox-wb-title">{t("fox.projects.workspacesTitle")}</div>
+          </div>
+          <ul className="fox-project-list">
+            {workspaces.map((ws) => (
+              <li key={ws.path} className="fox-ws-dispatch-row" data-testid={`fox-project-ws-${ws.name}`}>
+                <Folder size={13} strokeWidth={1.8} style={{ color: "var(--accent)", flexShrink: 0 }} aria-hidden="true" />
+                <div className="fox-ws-dispatch-info">
+                  <div className="fox-ws-dispatch-name">{ws.name}</div>
+                  <div className="fox-project-card-path">{ws.path}</div>
+                </div>
+                {onDispatchWorkspace && (
+                  <button
+                    type="button"
+                    className="fox-approval-btn fox-approval-btn-secondary ui-focus-ring"
+                    data-testid={`fox-project-dispatch-${ws.name}`}
+                    onClick={() => onDispatchWorkspace(ws)}
+                  >
+                    <MessageSquarePlus size={11} aria-hidden="true" />
+                    <span>{t("fox.projects.dispatchWorkspace")}</span>
                   </button>
                 )}
               </li>
@@ -494,6 +535,9 @@ export function FoxLivePanel({
                 onClick={() => onSelectWorker(worker.sessionId)}
               >
                 <span>{worker.name}</span>
+                {worker.employeeSlug && (
+                  <span className="fox-emp-slug-badge">@{worker.employeeSlug}</span>
+                )}
                 {worker.isWorktree && worker.branch && (
                   <span className="fox-fleet-chip-branch">{worker.branch}</span>
                 )}
@@ -508,6 +552,11 @@ export function FoxLivePanel({
                 <div>
                   <div className="fox-wb-title">
                     <span>{workerLive.name}</span>
+                    {workerLive.employeeSlug && (
+                      <span className="fox-emp-slug-badge" style={{ marginLeft: 6 }}>
+                        @{workerLive.employeeSlug}
+                      </span>
+                    )}
                     {isWorktree && branch && (
                       <span className="fox-fleet-chip-branch" style={{ marginLeft: 6 }}>
                         <GitBranch size={10} aria-hidden="true" />

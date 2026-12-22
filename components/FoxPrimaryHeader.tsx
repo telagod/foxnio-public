@@ -1,5 +1,6 @@
 "use client";
 
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { Sparkles } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { FoxDotVisualState } from "@/lib/fox/types";
@@ -37,12 +38,16 @@ export function FoxPrimaryHeader({
     return null;
   }
 
-  const starters = [
+  const local = isEmbeddedCore();
+  const starters = local ? [
+    t("fox.primary.localStarter"),
+    t("fox.primary.starterPrompt3"),
+  ] : [
     t("fox.primary.starterPrompt1"),
     t("fox.primary.starterPrompt2"),
     t("fox.primary.starterPrompt3"),
   ];
-  const fullStatusLine = workspaceCount !== undefined && workspaceCount > 0
+  const fullStatusLine = !local && workspaceCount !== undefined && workspaceCount > 0
     ? `${statusLine} · ${t("fox.primary.workspaceScope", { count: workspaceCount })}`
     : statusLine;
 
@@ -53,7 +58,7 @@ export function FoxPrimaryHeader({
         <div className="fox-primary-titles">
           <div className="fox-primary-title-row">
             <span className="fox-primary-title">{t("fox.primaryTitle")}</span>
-            <span className="fox-companion-badge">{t("fox.primary.badge")}</span>
+            <span className="fox-companion-badge">{local ? t("fox.primary.local") : t("fox.primary.badge")}</span>
           </div>
           <div className="fox-primary-status">{fullStatusLine}</div>
         </div>
@@ -63,7 +68,7 @@ export function FoxPrimaryHeader({
         <div className="fox-starter-strip" data-testid="fox-starter-chips">
           <span className="fox-starter-hint">
             <Sparkles size={11} aria-hidden="true" />
-            <span>{t("fox.primary.starterHint")}</span>
+            <span>{local ? t("fox.primary.localHint") : t("fox.primary.starterHint")}</span>
           </span>
           <div className="fox-starter-chips">
             {starters.map((prompt) => (

@@ -96,6 +96,22 @@ export async function PUT(req: Request) {
     patch.uploadRetentionDays = payload.uploadRetentionDays;
   }
 
+  if (payload.composerVisibleModels !== undefined) {
+    if (payload.composerVisibleModels === null) {
+      patch.composerVisibleModels = null;
+    } else if (
+      Array.isArray(payload.composerVisibleModels)
+      && payload.composerVisibleModels.every((item): item is string => typeof item === "string" && item.trim().length > 0)
+    ) {
+      patch.composerVisibleModels = [...new Set(payload.composerVisibleModels)];
+    } else {
+      return Response.json(
+        { error: "composerVisibleModels must be an array of model keys or null", code: "invalid_settings" },
+        { status: 400 },
+      );
+    }
+  }
+
   if (payload.agentEnv !== undefined) {
     // Either raw KEY=VALUE text (what the settings textarea holds) or a record.
     let parsed: AgentEnvParseResult;

@@ -9,7 +9,10 @@ import {
   type FoxApprovalDecision,
   type FoxApprovalRequest,
   type FoxCustomRule,
+  type FoxEmployeeCategory,
   type FoxMissionStatus,
+  type FoxProjectWorkerBinding,
+  type FoxRosterProfile,
   type FoxRuleScope,
   type FoxStateSnapshot,
   type FoxWorkspaceInfo,
@@ -34,6 +37,59 @@ export interface WorkerActionOutcome {
   data?: Record<string, unknown>;
 }
 
+export interface HireFoxEmployeeInput {
+  templateId?: string;
+  name?: string;
+  slug?: string;
+  role?: string;
+  category?: FoxEmployeeCategory;
+  instructions?: string;
+  defaultReadOnly?: boolean;
+  defaultModel?: string;
+  ompAgentName?: string;
+  boundSkills?: string[];
+  allowedProjects?: string[];
+  accentToken?: string;
+  avatarVariant?: string;
+}
+
+export interface UpdateFoxEmployeeInput {
+  name?: string;
+  role?: string;
+  category?: FoxEmployeeCategory;
+  instructions?: string;
+  defaultReadOnly?: boolean;
+  defaultModel?: string | null;
+  ompAgentName?: string | null;
+  boundSkills?: string[];
+  allowedProjects?: string[];
+  enabled?: boolean;
+  accentToken?: string;
+  avatarVariant?: string;
+  memoryContent?: string;
+}
+
+export interface FoxEmployeeDetailResult {
+  ok: boolean;
+  error?: string;
+  employee?: FoxRosterProfile;
+  memory?: { path: string; content: string; preview: string };
+  activeWorkers?: FoxProjectWorkerBinding[];
+}
+
+export interface FoxEmployeeMutationOutcome {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  employee?: FoxRosterProfile;
+}
+
+export interface ResetEmployeeContextOutcome {
+  ok: boolean;
+  error?: string;
+  archivedCount?: number;
+}
+
 export interface UseFoxStateResult {
   state: FoxStateSnapshot | null;
   loading: boolean;
@@ -51,6 +107,11 @@ export interface UseFoxStateResult {
   markInboxRead: (ids?: string[] | "all") => Promise<boolean>;
   dismissInboxEvent: (id: string) => Promise<boolean>;
   runWorkerAction: (sessionId: string, body: Record<string, unknown>) => Promise<WorkerActionOutcome>;
+  getEmployeeDetail: (id: string) => Promise<FoxEmployeeDetailResult>;
+  hireEmployee: (input: HireFoxEmployeeInput) => Promise<FoxEmployeeMutationOutcome>;
+  updateEmployee: (id: string, patch: UpdateFoxEmployeeInput) => Promise<FoxEmployeeMutationOutcome>;
+  fireEmployee: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  resetEmployeeContext: (id: string, options?: { workerId?: string; projectRoot?: string }) => Promise<ResetEmployeeContextOutcome>;
 }
 
 function broadcastFoxStateChange(): void {
@@ -398,6 +459,132 @@ export function useFoxState({
     }
   }, [fetchState]);
 
+  const getEmployeeDetail = useCallback(async (id: string): Promise<FoxEmployeeDetailResult> => {
+    try {
+      const response = await fetch(`/api/fox/employees/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: typeof data.error === "string" ? data.error : `HTTP ${response.status}`,
+        };
+      }
+      return {
+        ok: true,
+        employee: data.employee as FoxRosterProfile | undefined,
+        memory: data.memory as { path: string; content: string; preview: string } | undefined,
+        activeWorkers: Array.isArray(data.activeWorkers)
+          ? (data.activeWorkers as FoxProjectWorkerBinding[])
+          : undefined,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, []);
+
+  const hireEmployee = useCallback(async (input: HireFoxEmployeeInput): Promise<FoxEmployeeMutationOutcome> => {
+    try {
+      const response = await fetch("/api/fox/employees", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: typeof data.error === "string" ? data.error : `HTTP ${response.status}`,
+          ...(typeof data.code === "string" ? { code: data.code } : {}),
+        };
+      }
+      await fetchState();
+      broadcastFoxStateChange();
+      return { ok: true, employee: data.employee as FoxRosterProfile | undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [fetchState]);
+
+  const updateEmployee = useCallback(async (
+    id: string,
+    patch: UpdateFoxEmployeeInput,
+  ): Promise<FoxEmployeeMutationOutcome> => {
+    try {
+      const response = await fetch(`/api/fox/employees/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: typeof data.error === "string" ? data.error : `HTTP ${response.status}`,
+          ...(typeof data.code === "string" ? { code: data.code } : {}),
+        };
+      }
+      await fetchState();
+      broadcastFoxStateChange();
+      return { ok: true, employee: data.employee as FoxRosterProfile | undefined };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [fetchState]);
+
+  const fireEmployee = useCallback(async (id: string): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const response = await fetch(`/api/fox/employees/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: typeof data.error === "string" ? data.error : `HTTP ${response.status}`,
+        };
+      }
+      await fetchState();
+      broadcastFoxStateChange();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [fetchState]);
+
+  const resetEmployeeContext = useCallback(async (
+    id: string,
+    options?: { workerId?: string; projectRoot?: string },
+  ): Promise<ResetEmployeeContextOutcome> => {
+    try {
+      const response = await fetch(`/api/fox/employees/${encodeURIComponent(id)}/dispatch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reset_context",
+          ...(options?.workerId ? { workerId: options.workerId } : {}),
+          ...(options?.projectRoot ? { projectRoot: options.projectRoot } : {}),
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: typeof data.error === "string" ? data.error : `HTTP ${response.status}`,
+        };
+      }
+      await fetchState();
+      broadcastFoxStateChange();
+      return {
+        ok: true,
+        archivedCount: typeof data.archivedWorkers === "number" ? data.archivedWorkers : 0,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [fetchState]);
+
   return {
     state,
     loading,
@@ -415,5 +602,10 @@ export function useFoxState({
     markInboxRead,
     dismissInboxEvent,
     runWorkerAction,
+    getEmployeeDetail,
+    hireEmployee,
+    updateEmployee,
+    fireEmployee,
+    resetEmployeeContext,
   };
 }
