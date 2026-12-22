@@ -60,6 +60,8 @@ jobs:
         env:
           OMP_WEB_RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: sh scripts/build-release-binaries.sh
+      - name: Allow isolated native fixture scopes
+        run: sh .github/allow-fixture-scopes.sh
       - run: npm run smoke -- --binary release/ompweb-linux-x64/ompweb
 
       - name: Publish the prerelease
