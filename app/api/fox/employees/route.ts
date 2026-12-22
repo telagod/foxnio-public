@@ -54,7 +54,7 @@ export async function POST(request: Request) {
       avatarVariant: asOptionalString(body.avatarVariant),
     });
 
-    void syncFoxWorkspaceContext().catch(() => {});
+    await syncFoxWorkspaceContext();
     return Response.json(result, { status: 201, headers: FOX_NO_STORE_HEADERS });
   } catch (error) {
     return foxErrorResponse(error);

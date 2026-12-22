@@ -48,7 +48,7 @@ export async function POST(
         if (res) archivedIds.push(w.workerId);
       }
 
-      void syncFoxWorkspaceContext().catch(() => {});
+      await syncFoxWorkspaceContext();
       return Response.json(
         { reset: true, archivedWorkers: archivedIds.length, workerIds: archivedIds },
         { headers: FOX_NO_STORE_HEADERS },

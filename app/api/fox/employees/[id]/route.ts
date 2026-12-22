@@ -76,7 +76,7 @@ export async function PATCH(
         ? writeEmployeeMemory(updated.employee.persona.slug, body.memoryContent)
         : readEmployeeMemory(updated.employee.persona.slug);
 
-    void syncFoxWorkspaceContext().catch(() => {});
+    await syncFoxWorkspaceContext();
     return Response.json(
       { ...updated, memory },
       { headers: FOX_NO_STORE_HEADERS },
@@ -94,7 +94,7 @@ export async function DELETE(
     const { id } = await params;
     const decoded = decodeURIComponent(id);
     const outcome = fireFoxEmployee(decoded);
-    void syncFoxWorkspaceContext().catch(() => {});
+    await syncFoxWorkspaceContext();
     return Response.json(outcome, { headers: FOX_NO_STORE_HEADERS });
   } catch (error) {
     return foxErrorResponse(error);
