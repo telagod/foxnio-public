@@ -2195,5 +2195,7 @@
   "errors.discovery_url": "Zadejte základní adresu HTTP nebo HTTPS bez přihlašovacích údajů, parametrů či fragmentů.",
   "errors.discovery_protocol": "Vyberte podporovaný protokol API.",
   "errors.discovery_unavailable": "Modely se nepodařilo načíst. Zkontrolujte adresu a připojení nebo přidejte model ručně.",
-  "errors.discovery_invalid_response": "Služba nevrátila použitelný seznam modelů. Zkontrolujte protokol nebo přidejte model ručně."
+  "errors.discovery_invalid_response": "Služba nevrátila použitelný seznam modelů. Zkontrolujte protokol nebo přidejte model ručně.",
+  "imagePreview.exportFailed": "Obrázek se nepodařilo uložit. Zkuste jiný formát nebo umístění.",
+  "imagePreview.exportTooLarge": "V aplikaci lze uložit obrázky do 5 MB."
 }

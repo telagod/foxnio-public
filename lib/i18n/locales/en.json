@@ -3151,5 +3151,7 @@
   "errors.discovery_url": "Enter an HTTP or HTTPS base URL without credentials, query parameters or fragments.",
   "errors.discovery_protocol": "Select a supported API protocol.",
   "errors.discovery_unavailable": "Could not fetch models. Check the service address and connection, or add a model manually.",
-  "errors.discovery_invalid_response": "The service did not return a usable model list. Check the protocol or add a model manually."
+  "errors.discovery_invalid_response": "The service did not return a usable model list. Check the protocol or add a model manually.",
+  "imagePreview.exportFailed": "Couldn’t save this image. Try another format or location.",
+  "imagePreview.exportTooLarge": "The app can save images up to 5 MB."
 }

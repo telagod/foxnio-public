@@ -3103,5 +3103,7 @@
   "errors.discovery_url": "認証情報、クエリ、フラグメントを含まない HTTP または HTTPS の URL を入力してください。",
   "errors.discovery_protocol": "対応する API プロトコルを選択してください。",
   "errors.discovery_unavailable": "モデルを取得できません。接続先とネットワークを確認するか、手動で追加してください。",
-  "errors.discovery_invalid_response": "有効なモデル一覧が返されませんでした。プロトコルを確認するか、手動で追加してください。"
+  "errors.discovery_invalid_response": "有効なモデル一覧が返されませんでした。プロトコルを確認するか、手動で追加してください。",
+  "imagePreview.exportFailed": "画像を保存できません。別の形式か保存先をお試しください。",
+  "imagePreview.exportTooLarge": "アプリで保存できる画像は 5 MB までです。"
 }

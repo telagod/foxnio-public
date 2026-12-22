@@ -15,6 +15,7 @@ import type { SearchMatchTarget } from "./SessionSearchMatches";
 import type { WorktreeContext } from "./SessionSidebar-helpers";
 import { WorktreePicker } from "./WorktreesPanel";
 import { ToastProvider } from "./ui/toast";
+import { ImagePreviewBackContext } from "./ImageLightbox";
 import { toast } from "./ui/toast";
 import { notificationHistory, useUnreadNotificationCount } from "@/lib/notification-history";
 import { ConfirmDialog } from "./ui/field";
@@ -2532,14 +2533,17 @@ export function AppShell({ appName }: { appName: string }) {
 
   const [closePalette, setClosePalette] = useState<(() => void) | null>(null);
   const registerPaletteBack = useCallback((close: (() => void) | null) => setClosePalette(() => close), []);
+  const [closeImage, setCloseImage] = useState<(() => void) | null>(null);
+  const registerImageBack = useCallback((close: (() => void) | null) => setCloseImage(() => close), []);
   const sidebarHistory = useSidebarHistory({
     active: isMobile && (showChat || Boolean(initialSessionId)),
     ready: mobileSidebarReady,
     sidebarOpen,
     setSidebarOpen,
-    panelOpen: rightPanelIsModal || Boolean(closePalette || settingsTab || childId),
+    panelOpen: rightPanelIsModal || Boolean(closeImage || closePalette || settingsTab || childId),
     closePanel: () => {
-      if (closePalette) closePalette();
+      if (closeImage) closeImage();
+      else if (closePalette) closePalette();
       else if (settingsTab) {
         if (!settingsSearchClearRef.current?.()) setSettingsTab(null);
       } else if (rightPanelIsModal) closeRightPanel();
@@ -3626,7 +3630,7 @@ export function AppShell({ appName }: { appName: string }) {
   );
 
   return (
-    <>
+    <ImagePreviewBackContext.Provider value={isMobile ? registerImageBack : null}>
     <ToastProvider>
       <ConfirmDialog
         open={sidebarHistory.exitConfirmationOpen}
@@ -4641,6 +4645,6 @@ export function AppShell({ appName }: { appName: string }) {
     />
     <AppUpdateDialog open={appUpdateDialogOpen} update={appUpdate} phase={appUpdatePhase} visibleStage={appUpdateVisibleStage} error={appUpdateError} plan={appUpdatePlan} planStatus={appUpdatePlanStatus} onRefreshPlan={refreshAppUpdatePlan} onCheckStatus={checkStalledAppUpdate} onProceed={(approval) => void proceedWithAppUpdate(approval)} onNotNow={dismissAppUpdate} />
     </ToastProvider>
-    </>
+    </ImagePreviewBackContext.Provider>
   );
 }

@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
-import { Download, Maximize } from "lucide-react";
+import { Check, Download, Loader2, Maximize } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { nativeImageSaver } from "./ImageLightbox-export";
 
 const ZOOM_MAX = 8;
 /** Lowest zoom when the fitted size is larger; big images can go below it down to their fit. */
 const ZOOM_FLOOR = 0.1;
 const ZOOM_FACTOR = 1.25;
+
+export const ImagePreviewBackContext = createContext<((close: (() => void) | null) => void) | null>(null);
 
 interface Size { width: number; height: number }
 
@@ -43,6 +46,7 @@ interface ClickableImageProps extends Omit<ImgHTMLAttributes<HTMLImageElement>, 
 export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImageProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -84,7 +88,7 @@ export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImag
         renders when `open`, which is strictly client-side — the short-circuit
         keeps `document.body` off the SSR path.
       */}
-      {open && createPortal(<ImageLightbox src={fullSrc ?? resolvedSrc} alt={alt ?? ""} onClose={() => setOpen(false)} />, document.body)}
+      {open && createPortal(<ImageLightbox src={fullSrc ?? resolvedSrc} alt={alt ?? ""} onClose={close} />, document.body)}
     </>
   );
 }
@@ -92,6 +96,10 @@ export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImag
 function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const registerBack = useContext(ImagePreviewBackContext);
+  const saveImage = nativeImageSaver(src);
+  const saving = useRef<AbortController | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "failed" | "tooLarge">("idle");
   // "fit" follows the window as it resizes; a number is a zoom the user chose.
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [natural, setNatural] = useState<Size | null>(null);
@@ -150,12 +158,15 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     dialog.showModal();
+    registerBack?.(onClose);
 
     return () => {
+      registerBack?.(null);
+      saving.current?.abort();
       document.body.style.overflow = previousOverflow;
       if (dialog.open) dialog.close();
     };
-  }, []);
+  }, [registerBack, onClose]);
 
   return (
     <dialog
@@ -234,13 +245,31 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
             <a
               href={src}
               download
+              onClick={saveImage ? async (event) => {
+                event.preventDefault();
+                if (saving.current) return;
+                const controller = new AbortController();
+                saving.current = controller;
+                setSaveState("saving");
+                try {
+                  const result = await saveImage(controller.signal);
+                  setSaveState(result === "cancelled" ? "idle" : result);
+                } catch {
+                  if (!controller.signal.aborted) setSaveState("failed");
+                } finally {
+                  saving.current = null;
+                }
+              } : undefined}
+              aria-busy={saveState === "saving"}
               target="_blank"
               rel="noopener noreferrer"
               className="image-lightbox-icon-button"
               title={t("fileViewer.downloadFile")}
               aria-label={t("fileViewer.downloadFile")}
             >
-              <Download size={13} aria-hidden="true" />
+              {saveState === "saving" ? <Loader2 className="animate-spin" size={13} aria-hidden="true" />
+                : saveState === "saved" ? <Check size={13} aria-hidden="true" />
+                : <Download size={13} aria-hidden="true" />}
             </a>
             <button
               type="button"
@@ -254,6 +283,11 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
               </svg>
             </button>
           </div>
+          {(saveState === "failed" || saveState === "tooLarge") && (
+            <span role="alert" className="image-lightbox-save-error">
+              {t(saveState === "tooLarge" ? "imagePreview.exportTooLarge" : "imagePreview.exportFailed")}
+            </span>
+          )}
         </div>
         <div
           ref={viewportRef}

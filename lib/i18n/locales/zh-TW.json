@@ -3151,5 +3151,7 @@
   "errors.discovery_url": "請填寫 HTTP 或 HTTPS 服務位址，移除帳號、密碼、查詢參數與片段。",
   "errors.discovery_protocol": "請選擇支援的 API 通訊協定。",
   "errors.discovery_unavailable": "無法取得模型，請檢查服務位址與網路連線，也可以手動新增。",
-  "errors.discovery_invalid_response": "服務未傳回可用的模型清單。請檢查通訊協定或手動新增模型。"
+  "errors.discovery_invalid_response": "服務未傳回可用的模型清單。請檢查通訊協定或手動新增模型。",
+  "imagePreview.exportFailed": "無法儲存圖片，請嘗試其他格式或位置。",
+  "imagePreview.exportTooLarge": "應用程式內可儲存最大 5 MB 的圖片。"
 }

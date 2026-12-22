@@ -3103,5 +3103,7 @@
   "errors.discovery_url": "请填写 HTTP 或 HTTPS 服务地址，去掉账号、密码、查询参数和片段。",
   "errors.discovery_protocol": "请选择支持的 API 协议。",
   "errors.discovery_unavailable": "无法获取模型，请检查服务地址和网络连接，也可以手动添加。",
-  "errors.discovery_invalid_response": "服务没有返回可用的模型列表。请检查协议或手动添加模型。"
+  "errors.discovery_invalid_response": "服务没有返回可用的模型列表。请检查协议或手动添加模型。",
+  "imagePreview.exportFailed": "无法保存图片，请尝试其他格式或位置。",
+  "imagePreview.exportTooLarge": "应用内可保存最大 5 MB 的图片。"
 }

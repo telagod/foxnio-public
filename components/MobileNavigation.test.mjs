@@ -33,12 +33,14 @@ test("the web tabs are available before UIKit attaches and share the same select
     window.dispatchEvent(new CustomEvent("foxnio:navigate", { detail: 4 }));
   });
   assert.deepEqual(taps, ["workspaces", "tools"]);
-  const dialog = document.createElement("div");
-  dialog.className = "cmdp-dialog";
-  document.body.append(dialog);
-  await waitFor(() => assert.equal(states.at(-1).visible, false));
-  dialog.remove();
-  await waitFor(() => assert.equal(states.at(-1).visible, true));
+  for (const name of ["cmdp-dialog", "image-lightbox-dialog"]) {
+    const dialog = document.createElement("dialog");
+    dialog.className = name;
+    document.body.append(dialog);
+    await waitFor(() => assert.equal(states.at(-1).visible, false));
+    dialog.remove();
+    await waitFor(() => assert.equal(states.at(-1).visible, true));
+  }
   view.unmount();
   assert.equal(root.dataset.mobileNav, undefined);
   assert.equal(states.at(-1).visible, false);

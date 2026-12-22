@@ -19,6 +19,16 @@ export const MAX_TOTAL_ATTACHED_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_ATTACHED_IMAGE_BYTES = MAX_TOTAL_ATTACHED_IMAGE_BYTES;
 export const MAX_ATTACHED_IMAGES = 10;
 
+/** A file's original bytes, without the data URL's prefix. */
+export function readBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 /** `{"type":"image","data":"","mimeType":""},` plus slack for the mime type. */
 const IMAGE_ENTRY_OVERHEAD_BYTES = 96;
 /** Command type, streaming behavior, and the surrounding JSON object. */

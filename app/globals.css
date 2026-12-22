@@ -1374,9 +1374,14 @@ pre, code {
   align-items: center;
   gap: 6px 10px;
   min-height: 40px;
-  padding: 7px 10px;
+  padding: calc(7px + env(safe-area-inset-top)) 10px 7px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
+}
+.image-lightbox-save-error {
+  flex-basis: 100%;
+  color: var(--status-error);
+  font-size: 14px;
 }
 .image-lightbox-title {
   min-width: 0;
@@ -1485,15 +1490,34 @@ pre, code {
   max-height: none;
 }
 
-@media (max-width: 480px) {
-  .image-lightbox-toolbar {
-    padding-inline: 8px;
+@media (max-width: 640px) {
+  .image-lightbox-toolbar { padding-inline: 8px; }
+  .image-lightbox-title { display: none; }
+  .image-lightbox-actions {
+    --image-control: clamp(40px, 12vw, 44px);
+    width: 100%;
+    gap: 4px;
   }
-
-  .image-lightbox-title {
-    font-size: 10px;
+  .image-lightbox-stepper,
+  .image-lightbox-icon-button {
+    height: var(--image-control);
+    border-radius: 12px;
   }
-
+  .image-lightbox-stepper { margin-right: auto; }
+  .image-lightbox-stepper button,
+  .image-lightbox-icon-button {
+    width: var(--image-control);
+    flex-basis: var(--image-control);
+    font-size: 13px;
+  }
+  .image-lightbox-stepper button { height: 100%; }
+  .image-lightbox-zoom-value { min-width: 44px; }
+  .image-lightbox-actions svg { width: 18px; height: 18px; }
+  .composer-attachment-menu [role="menuitem"] {
+    min-height: 44px;
+    font-size: 14px !important;
+  }
+  .composer-attachment-menu [role="menuitem"] > svg:first-child { width: 17px; height: 17px; }
   .image-lightbox-viewport {
     padding: 12px;
   }
@@ -17972,10 +17996,8 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
   html[data-foxnio-ime] .chat-window-layout:has(.chat-input-shell:focus-within) { justify-content: end; }
   html[data-foxnio-ime] .chat-input-shell { padding-block: 4px !important; }
   html[data-foxnio-ime] .composer-toolbar { margin-top: 0 !important; }
-  html[data-foxnio-ime] .composer-primary-action.composer-send-btn {
-    width: 40px;
+  html[data-foxnio-ime]:not([data-touch-targets="compact"]):not([data-touch-targets="accessible"]) .composer-send-btn {
     min-width: 40px;
-    height: 40px;
     min-height: 40px;
   }
   html[data-foxnio-ime] .composer-textarea {

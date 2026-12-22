@@ -74,6 +74,7 @@ import {
   attachedImageBytes,
   MAX_ATTACHED_IMAGES,
   MAX_TOTAL_ATTACHED_IMAGE_BYTES,
+  readBase64,
   validateOutgoingPrompt,
 } from "@/lib/image-attachments";
 import {
@@ -146,17 +147,6 @@ function formatUsageLimitLabel(
   if (state.extraUsage) return t("chatInput.slowMode.wrapUpExtraUsage");
   if (time === null) return t("chatInput.slowMode.wrapUp");
   return t("chatInput.slowMode.wrapUpReset", { time });
-}
-
-/** A file's bytes as base64, without the data URL's prefix. */
-function readBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    // result is "data:<mime>;base64,<data>"
-    reader.onload = () => resolve((reader.result as string).split(",")[1]);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
 }
 
 export type { AttachedImage, AttachedTextFile } from "./ChatInput-draft-attachments";
@@ -3531,7 +3521,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <div
                   id={plusMenuId}
                   aria-orientation="vertical"
-                  className="picker-panel"
+                  className="picker-panel composer-attachment-menu"
                   role="menu"
                   aria-label={t("chatInput.plusMenu")}
                   onKeyDown={(event) => {
@@ -4264,13 +4254,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   : isRecording || isPaused || isReviewing ? t("chatInput.sendDictation") : t("chatInput.send")}
                 style={{
                   display: "flex", alignItems: "center", justifyContent: "center", gap: 0,
-                  width: 28,
-                  minWidth: 28,
-                  height: 28,
-                  padding: 0,
                   background: sendReady ? "var(--accent-strong)" : "var(--bg-hover)",
                   border: "none",
-                  borderRadius: 999,
                   color: sendReady ? "var(--on-accent)" : "var(--text-dim)",
                   cursor: submissionBlocked || (!btwMode && uploadsBlockSend) ? "not-allowed" : isTranscribing ? "wait" : sendReady ? "pointer" : "not-allowed",
                   fontSize: 12,

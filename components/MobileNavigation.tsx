@@ -54,7 +54,7 @@ export function MobileNavigation({ selected, onSelect }: {
         ? root.hasAttribute("data-foxnio-ime")
         : viewport && viewport.scale === 1 && Math.ceil(viewport.height) < window.innerHeight
           && document.activeElement?.matches("textarea, input, [contenteditable=true]");
-      const visible = !keyboard && !document.hidden && !document.querySelector("[data-base-ui-inert], .composer-editor-overlay, .cmdp-dialog");
+      const visible = !keyboard && !document.hidden && !document.querySelector("[data-base-ui-inert], .composer-editor-overlay, .cmdp-dialog, .image-lightbox-dialog");
       if (visible) root.dataset.mobileNav = native?.platform ?? "web";
       else delete root.dataset.mobileNav;
       if (!native) return;
