@@ -2,11 +2,12 @@
 
 import { StateDot } from "./SessionSidebar-hovercard";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Popover } from "@base-ui/react/popover";
 import { useI18n } from "@/lib/i18n";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { MobileOverlayBackContext } from "@/hooks/useSidebarHistory";
 import { AlertTriangle, Check } from "lucide-react";
 import FoxnioLogo from "./FoxnioLogo";
 /**
@@ -127,22 +128,29 @@ function SidebarPortalMenu({
 }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const registerBack = useContext(MobileOverlayBackContext);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const closeAndRestore = useCallback(() => {
-    onClose();
+    onCloseRef.current();
     requestAnimationFrame(() => {
       const active = document.activeElement;
       if (active instanceof HTMLElement && active !== document.body && !menuRef.current?.contains(active)) return;
       anchor.current?.focus();
     });
-  }, [anchor, onClose]);
+  }, [anchor]);
+
+  useLayoutEffect(() => {
+    if (!open || !registerBack) return;
+    registerBack(closeAndRestore);
+    return () => registerBack(null);
+  }, [open, registerBack, closeAndRestore]);
 
   // Refs are passed as arguments so the callback stays dependency-clean
   // (no ref.current access inside) for the React Compiler.
   const computePos = useCallback((el: HTMLElement | null, menu: HTMLDivElement | null) => {
     if (!el || !menu) return;
     const r = el.getBoundingClientRect();
-    const width = menu.offsetWidth;
-    const height = menu.offsetHeight;
     // --ui-scale / zoom makes getBoundingClientRect() scaled while offsetWidth is unscaled.
     // Convert the anchor rect to unscaled CSS pixels so the fixed menu (also zoomed) lands correctly.
     let scale = 1;
@@ -152,28 +160,25 @@ function SidebarPortalMenu({
       if (Number.isFinite(v) && v > 0) scale = v;
     }
     const ru = scale !== 1 ? { top: r.top / scale, right: r.right / scale, bottom: r.bottom / scale, left: r.left / scale } : r;
-    // The viewport in the same unscaled CSS pixels as the menu's position.
+    // The drawer already excludes the phone's safe area and bottom navigation.
+    // Constrain the portal before measuring it, including after a rotation.
+    const bounds = el.closest(".sidebar-shell")?.getBoundingClientRect();
+    const minTop = (bounds?.top ?? 0) / scale + MENU_VIEWPORT_PAD;
+    const maxBottom = (bounds?.bottom ?? window.innerHeight) / scale - MENU_VIEWPORT_PAD;
+    menu.style.maxHeight = `${maxBottom - minTop}px`;
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
     const vw = window.innerWidth / scale;
-    const vh = window.innerHeight / scale;
-    let top: number;
-    if (placement === "above") {
-      top = ru.top - height - MENU_MARGIN;
-      if (top < MENU_VIEWPORT_PAD) {
-        top = Math.min(ru.bottom + MENU_MARGIN, vh - height - MENU_VIEWPORT_PAD);
-      }
-    } else {
-      top = ru.bottom + MENU_MARGIN;
-      if (top + height > vh - MENU_VIEWPORT_PAD) {
-        top = ru.top - height - MENU_MARGIN;
-      }
-    }
-    if (top < MENU_VIEWPORT_PAD) top = MENU_VIEWPORT_PAD;
+    const above = ru.top - height - MENU_MARGIN;
+    const below = ru.bottom + MENU_MARGIN;
+    const useAbove = placement === "above" ? above >= minTop : below + height > maxBottom;
+    const preferredTop = point ? point.y / scale : useAbove ? above : below;
+    const top = Math.max(minTop, Math.min(preferredTop, maxBottom - height));
     const left = point
       ? Math.max(MENU_VIEWPORT_PAD, Math.min(point.x / scale, vw - width - MENU_VIEWPORT_PAD))
       : align === "start"
         ? Math.max(MENU_VIEWPORT_PAD, Math.min(ru.left, vw - width - MENU_VIEWPORT_PAD))
         : Math.max(MENU_VIEWPORT_PAD, Math.min(ru.right - width, vw - width - MENU_VIEWPORT_PAD));
-    if (point) top = Math.max(MENU_VIEWPORT_PAD, Math.min(point.y / scale, vh - height - MENU_VIEWPORT_PAD));
     setPos({ top, left });
   }, [placement, align, point]);
 
@@ -187,7 +192,9 @@ function SidebarPortalMenu({
   // Reposition while open — the sidebar is resizable and the list scrolls.
   useEffect(() => {
     if (!open) return;
-    const update = () => computePos(anchor.current, menuRef.current);
+    const update = (event: Event) => {
+      if (event.target !== menuRef.current) computePos(anchor.current, menuRef.current);
+    };
     window.addEventListener("scroll", update, true);
     window.addEventListener("resize", update);
     return () => {
@@ -209,7 +216,7 @@ function SidebarPortalMenu({
       const target = e.target as Node;
       if (anchor.current?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing
@@ -249,7 +256,7 @@ function SidebarPortalMenu({
       document.removeEventListener("touchstart", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, onClose, anchor, closeAndRestore]);
+  }, [open, anchor, closeAndRestore]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -273,6 +280,8 @@ function SidebarPortalMenu({
         // Long labels (worktree branches) ellipsize instead of pushing the menu
         // off-screen. Viewport units are not zoomed, so divide by the interface scale.
         maxWidth: `calc(100vw / var(--ui-scale, 1) - ${2 * MENU_VIEWPORT_PAD}px)`,
+        overflowY: "auto",
+        overscrollBehavior: "contain",
         padding: 4,
         border: "1px solid var(--border)",
         borderRadius: "var(--radius-control)",

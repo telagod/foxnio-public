@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { hasUnsentDrafts, subscribeDrafts } from "@/lib/draft-store";
+
+export const MobileOverlayBackContext = createContext<((close: (() => void) | null) => void) | null>(null);
 
 const HISTORY_KEY = "__ompSidebarHistory";
 type SidebarEntry = {

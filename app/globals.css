@@ -1832,6 +1832,11 @@ html[data-touch-targets="accessible"] :is(.image-lightbox-stepper button, .image
   .session-item-row .session-item-button {
     align-self: stretch;
   }
+  html:not([data-touch-targets="compact"]) .sidebar-menu-item {
+    min-height: 44px;
+    font-size: 14px !important;
+  }
+  .sidebar-menu-item kbd { display: none; }
 }
 
 .sidebar-project-header > button:focus-visible,

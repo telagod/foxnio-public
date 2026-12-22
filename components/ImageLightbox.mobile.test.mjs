@@ -4,7 +4,8 @@ import test, { afterEach } from "node:test";
 import { act, createElement as h } from "react";
 
 const { cleanup, fireEvent, render, waitFor } = await import("@testing-library/react/pure.js");
-const { ClickableImage, ImagePreviewBackContext } = await import("./ImageLightbox");
+const { ClickableImage } = await import("./ImageLightbox");
+const { MobileOverlayBackContext } = await import("@/hooks/useSidebarHistory");
 const { nativeImageSaver } = await import("./ImageLightbox-export");
 
 afterEach(() => {
@@ -20,7 +21,7 @@ test("the native picker receives the full image, can cancel or retry and leaves 
   const sent = [];
   window.foxnioSaveImage = { postMessage: (data) => sent.push(data) };
   let back;
-  const view = render(h(ImagePreviewBackContext.Provider, { value: (handler) => { back = handler; } },
+  const view = render(h(MobileOverlayBackContext.Provider, { value: (handler) => { back = handler; } },
     h(ClickableImage, { src: "data:image/png;base64,AA==", fullSrc: "data:image/png;base64,AQID" })));
   fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
   const save = view.getByRole("link", { name: "Download file" });

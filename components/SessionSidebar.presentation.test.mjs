@@ -4,9 +4,62 @@ import React from "react";
 import test from "node:test";
 const { act, render, cleanup, fireEvent, screen, waitFor } = await import("@testing-library/react/pure.js");
 const { SessionSidebar } = await import("./SessionSidebar.tsx");
+const { SidebarPortalMenu } = await import("./SessionSidebar-chrome.tsx");
+const { MobileOverlayBackContext } = await import("../hooks/useSidebarHistory.ts");
 const { ProjectRow } = await import("./SessionSidebar-rows.tsx");
 const { toast } = await import("./ui/toast.tsx");
 const { translate } = await import("../lib/i18n/index.tsx");
+
+test("mobile Back dismisses the sidebar menu and restores focus to its trigger", async () => {
+  let back;
+  function Sidebar() {
+    const anchor = React.useRef(null);
+    const [open, setOpen] = React.useState(true);
+    return React.createElement("div", null,
+      React.createElement("button", { ref: anchor }, "Options"),
+      React.createElement(SidebarPortalMenu, { open, anchor, onClose: () => setOpen(false) },
+        React.createElement("button", null, "Sort")));
+  }
+  try {
+    render(React.createElement(MobileOverlayBackContext.Provider, { value: (handler) => { back = handler; } },
+      React.createElement(Sidebar)));
+    await waitFor(() => assert.equal(document.activeElement, screen.getByText("Sort")));
+    act(() => back());
+    assert.equal(screen.queryByRole("menu"), null);
+    assert.equal(back, null);
+    await waitFor(() => assert.equal(document.activeElement, screen.getByText("Options")));
+  } finally {
+    cleanup();
+  }
+});
+
+test("sidebar menus fit between the safe area and bottom navigation at the selected zoom", () => {
+  const root = document.documentElement;
+  const previous = root.style.getPropertyValue("--ui-scale");
+  try {
+    root.style.setProperty("--ui-scale", "1.2");
+    const { container } = render(React.createElement("div", { className: "sidebar-shell" }, React.createElement("button")));
+    const sidebar = container.firstElementChild;
+    let bottom = 240;
+    sidebar.getBoundingClientRect = () => ({ top: 24, bottom });
+    const button = sidebar.firstElementChild;
+    button.getBoundingClientRect = () => ({ top: 84, bottom: 132, left: 120, right: 168 });
+    render(React.createElement(SidebarPortalMenu, { open: true, anchor: { current: button }, onClose() {} }));
+    const menu = screen.getByRole("menu");
+    assert.equal(menu.style.overflowY, "auto");
+    assert.equal(menu.style.maxHeight, "164px");
+    Object.defineProperty(menu, "offsetHeight", { get: () => parseFloat(menu.style.maxHeight) });
+    fireEvent(window, new window.Event("resize"));
+    assert.equal(menu.style.top, "28px");
+    bottom = 384;
+    fireEvent(window, new window.Event("resize"));
+    assert.equal(menu.style.maxHeight, "284px");
+    assert.equal(menu.style.top, "28px");
+  } finally {
+    cleanup();
+    root.style.setProperty("--ui-scale", previous);
+  }
+});
 
 // The event-stream transport keeps the first worker it was given for the whole file.
 const workers = [];

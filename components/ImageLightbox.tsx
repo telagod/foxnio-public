@@ -1,17 +1,16 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Check, Download, Loader2, Maximize } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { MobileOverlayBackContext } from "@/hooks/useSidebarHistory";
 import { nativeImageSaver } from "./ImageLightbox-export";
 
 const ZOOM_MAX = 8;
 /** Lowest zoom when the fitted size is larger; big images can go below it down to their fit. */
 const ZOOM_FLOOR = 0.1;
 const ZOOM_FACTOR = 1.25;
-
-export const ImagePreviewBackContext = createContext<((close: (() => void) | null) => void) | null>(null);
 
 interface Size { width: number; height: number }
 
@@ -96,7 +95,7 @@ export function ClickableImage({ src, fullSrc, alt, ...imgProps }: ClickableImag
 function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
-  const registerBack = useContext(ImagePreviewBackContext);
+  const registerBack = useContext(MobileOverlayBackContext);
   const saveImage = nativeImageSaver(src);
   const saving = useRef<AbortController | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "failed" | "tooLarge">("idle");

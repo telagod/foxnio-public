@@ -5,7 +5,7 @@ import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } fr
 import dynamic from "@/lib/dynamic";
 import { useRouter, useSearchParams } from "@/lib/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
-import { useSidebarHistory } from "@/hooks/useSidebarHistory";
+import { MobileOverlayBackContext, useSidebarHistory } from "@/hooks/useSidebarHistory";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { useNavigationHistory } from "@/hooks/useNavigationHistory";
 import { NAVIGATION_HISTORY_MAX_ENTRIES } from "@/lib/navigation-history";
@@ -15,7 +15,6 @@ import type { SearchMatchTarget } from "./SessionSearchMatches";
 import type { WorktreeContext } from "./SessionSidebar-helpers";
 import { WorktreePicker } from "./WorktreesPanel";
 import { ToastProvider } from "./ui/toast";
-import { ImagePreviewBackContext } from "./ImageLightbox";
 import { toast } from "./ui/toast";
 import { notificationHistory, useUnreadNotificationCount } from "@/lib/notification-history";
 import { ConfirmDialog } from "./ui/field";
@@ -447,9 +446,11 @@ export function AppShell({ appName }: { appName: string }) {
   const [sidebarResizing, setSidebarResizing] = useState(false);
   // Active drag handlers so an unmount mid-drag can detach them.
   const sidebarResizeHandlersRef = useRef<{ onMove: (ev: MouseEvent) => void; onUp: () => void } | null>(null);
+  const [closeOverlay, setCloseOverlay] = useState<(() => void) | null>(null);
+  const registerOverlayBack = useCallback((close: (() => void) | null) => setCloseOverlay(() => close), []);
   // DOM element + live width during a drag (see handleSidebarResizeStart).
   const sidebarContainerRef = useModalDialog<HTMLElement>({
-    onClose: () => setSidebarOpen(false),
+    onClose: closeOverlay ?? (() => setSidebarOpen(false)),
     active: isMobile && mobileSidebarReady && sidebarOpen && !settingsTab,
   });
   const pendingSidebarWidthRef = useRef<number>(SIDEBAR_DEFAULT_WIDTH);
@@ -2540,16 +2541,14 @@ export function AppShell({ appName }: { appName: string }) {
 
   const [closePalette, setClosePalette] = useState<(() => void) | null>(null);
   const registerPaletteBack = useCallback((close: (() => void) | null) => setClosePalette(() => close), []);
-  const [closeImage, setCloseImage] = useState<(() => void) | null>(null);
-  const registerImageBack = useCallback((close: (() => void) | null) => setCloseImage(() => close), []);
   const sidebarHistory = useSidebarHistory({
     active: isMobile && (showChat || Boolean(initialSessionId)),
     ready: mobileSidebarReady,
     sidebarOpen,
     setSidebarOpen,
-    panelOpen: rightPanelIsModal || Boolean(closeImage || closePalette || settingsTab || childId),
+    panelOpen: rightPanelIsModal || Boolean(closeOverlay || closePalette || settingsTab || childId),
     closePanel: () => {
-      if (closeImage) closeImage();
+      if (closeOverlay) closeOverlay();
       else if (closePalette) closePalette();
       else if (settingsTab) {
         if (!settingsSearchClearRef.current?.()) setSettingsTab(null);
@@ -3642,7 +3641,7 @@ export function AppShell({ appName }: { appName: string }) {
   );
 
   return (
-    <ImagePreviewBackContext.Provider value={isMobile ? registerImageBack : null}>
+    <MobileOverlayBackContext.Provider value={isMobile ? registerOverlayBack : null}>
     <ToastProvider>
       <ConfirmDialog
         open={sidebarHistory.exitConfirmationOpen}
@@ -4660,6 +4659,6 @@ export function AppShell({ appName }: { appName: string }) {
     />
     <AppUpdateDialog open={appUpdateDialogOpen} update={appUpdate} phase={appUpdatePhase} visibleStage={appUpdateVisibleStage} error={appUpdateError} plan={appUpdatePlan} planStatus={appUpdatePlanStatus} onRefreshPlan={refreshAppUpdatePlan} onCheckStatus={checkStalledAppUpdate} onProceed={(approval) => void proceedWithAppUpdate(approval)} onNotNow={dismissAppUpdate} />
     </ToastProvider>
-    </ImagePreviewBackContext.Provider>
+    </MobileOverlayBackContext.Provider>
   );
 }
