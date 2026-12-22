@@ -53,6 +53,17 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
     }
 
+    override fun onWebViewHistoryChanged(webView: WebView) {
+        super.onWebViewHistoryChanged(webView)
+        // Android can recreate the WebView with its original single-use launch URL.
+        // Only a failed exchange commits that URL. Let the gateway check the
+        // existing session at the normal entry point without adding a Back entry.
+        val page = Uri.parse(webView.url ?: return)
+        if (page.scheme == "http" && page.host == "127.0.0.1" && page.path == "/_foxnio/bootstrap") {
+            webView.evaluateJavascript("location.replace('/')", null)
+        }
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         // Older system WebViews keep the full layout viewport when the IME opens.
