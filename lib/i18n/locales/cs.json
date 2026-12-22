@@ -2189,5 +2189,11 @@
   "commandPalette.searchBusy": "Vyhledávání je vytížené. Zkuste to za chvíli.",
   "commandPalette.messageLimit": "Zadejte nejvýše 200 znaků.",
   "commandPalette.notOnBranch": "V aktuální větvi konverzace tato zpráva není.",
-  "commandPalette.sessionGone": "Tato relace již není dostupná."
+  "commandPalette.sessionGone": "Tato relace již není dostupná.",
+  "errors.discovery_auth": "Poskytovatel požadavek odmítl. Zkontrolujte klíč API.",
+  "errors.discovery_key_required": "Zadejte klíč API pro tuto adresu.",
+  "errors.discovery_url": "Zadejte základní adresu HTTP nebo HTTPS bez přihlašovacích údajů, parametrů či fragmentů.",
+  "errors.discovery_protocol": "Vyberte podporovaný protokol API.",
+  "errors.discovery_unavailable": "Modely se nepodařilo načíst. Zkontrolujte adresu a připojení nebo přidejte model ručně.",
+  "errors.discovery_invalid_response": "Služba nevrátila použitelný seznam modelů. Zkontrolujte protokol nebo přidejte model ručně."
 }

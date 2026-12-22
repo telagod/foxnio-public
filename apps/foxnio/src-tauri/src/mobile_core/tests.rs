@@ -1,8 +1,8 @@
 use super::{storage::build_tree, EmbeddedOmpCore};
 use axum::{
     body::{to_bytes, Body},
-    http::Request,
-    routing::post,
+    http::{HeaderMap, Request, StatusCode},
+    routing::{get, post},
     Json, Router,
 };
 use serde_json::{json, Value};
@@ -780,6 +780,130 @@ async fn catalog_matches_picker_shape_and_new_presets_keep_the_runner_input_mode
         .unwrap()
         .iter()
         .any(|m| m["id"] == "gpt-4.1" && m["contextWindow"] == 1_047_576));
+}
+
+#[tokio::test]
+async fn device_discovers_models_with_the_draft_protocol_and_the_matching_provider_key() {
+    let app = App::new();
+    let (tx, mut calls) = mpsc::unbounded_channel();
+    let provider = Router::new()
+        .route("/v1/models", get(move |h: HeaderMap| {
+            let tx = tx.clone();
+            async move {
+                tx.send((
+                    h.get("authorization").is_some_and(|v| v == "Bearer test-only"),
+                    h.get("x-api-key").is_some_and(|v| v == "test-only") && h.contains_key("anthropic-version"),
+                )).unwrap();
+                Json(json!({"data":[
+                    {"id":" demo ","display_name":"Demo","context_length":32768,"max_output_tokens":900},
+                    {"id":"demo"},{"name":"second","context_window":-5},{"id":" "},null
+                ]}))
+            }
+        }))
+        .route("/v1beta/models", get(|h: HeaderMap| async move {
+            assert!(h.get("x-goog-api-key").is_some_and(|v| v == "test-only"));
+            Json(json!({"models":[
+                {"name":"models/flash","displayName":"Flash","inputTokenLimit":8000,"outputTokenLimit":1024,
+                 "supportedGenerationMethods":["generateContent"]},
+                {"name":"models/embed","supportedGenerationMethods":["embedContent"]}
+            ]}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let base = format!("{root}/v1");
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let path = "models-config/discover";
+    let draft = json!({"baseUrl":base,"api":"openai-completions","auth":"none","apiKey":"ignored"});
+    let listing = app.request("POST", path, draft, 200).await;
+    assert_eq!(
+        listing["models"],
+        json!([
+            {"id":"demo","name":"Demo","contextWindow":32768,"maxTokens":900},{"id":"second"}
+        ])
+    );
+    assert_eq!(calls.recv().await, Some((false, false)));
+    assert!(app.get("models-config").await["providers"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+    let config = json!({"providers":{"demo":{"baseUrl":base,"api":"openai-responses","apiKey":"test-only","models":[{"id":"demo"}]}}});
+    app.request("PUT", "models-config", config, 200).await;
+    let saved = app.get("models-config").await;
+    let mut body =
+        json!({"providerName":"demo","api":"openai-responses","baseUrl":format!("{base}/")});
+    app.request("POST", path, body.clone(), 200).await;
+    assert_eq!(calls.recv().await, Some((true, false)));
+    body["baseUrl"] = json!(format!("{root}/changed"));
+    assert_eq!(
+        app.request("POST", path, body, 400).await["code"],
+        "discovery_key_required"
+    );
+    for api in ["anthropic-messages", "google-generative-ai"] {
+        let result = app
+            .request(
+                "POST",
+                path,
+                json!({"baseUrl":root,"api":api,"apiKey":"test-only"}),
+                200,
+            )
+            .await;
+        if api == "anthropic-messages" {
+            assert_eq!(calls.recv().await, Some((false, true)));
+        } else {
+            assert_eq!(
+                result["models"],
+                json!([{"id":"flash","name":"Flash","contextWindow":8000,"maxTokens":1024}])
+            );
+        }
+    }
+    assert_eq!(saved, app.get("models-config").await);
+    server.abort();
+}
+
+#[tokio::test]
+async fn discovery_bounds_responses_and_keeps_endpoint_error_bodies_private() {
+    let provider = Router::new()
+        .route(
+            "/private/models",
+            get(|| async { (StatusCode::UNAUTHORIZED, "sensitive response") }),
+        )
+        .route(
+            "/oversize/models",
+            get(|| async { format!(r#"{{"data":[],"extra":"{}"}}"#, "x".repeat(4 * 1024 * 1024)) }),
+        )
+        .route(
+            "/invalid/models",
+            get(|| async { Json(json!({"data":null})) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let app = App::new();
+    let path = "models-config/discover";
+    for (suffix, code) in [
+        ("private", "discovery_auth"),
+        ("oversize", "discovery_invalid_response"),
+        ("invalid", "discovery_invalid_response"),
+    ] {
+        let response = app
+            .request(
+                "POST",
+                path,
+                json!({"baseUrl":format!("{root}/{suffix}")}),
+                502,
+            )
+            .await;
+        assert_eq!(response["code"], code);
+        assert!(!response.to_string().contains("sensitive response"));
+    }
+    for body in [
+        json!({"baseUrl":"file:///tmp/example"}),
+        json!({"baseUrl":root,"api":"unknown"}),
+        json!({"baseUrl":root,"apiKey":"bad\nvalue"}),
+    ] {
+        app.request("POST", path, body, 400).await;
+    }
+    server.abort();
 }
 
 async fn responses_app(

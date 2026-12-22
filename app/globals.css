@@ -17884,6 +17884,45 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
     justify-content: center;
   }
   .settings-mobile-view .providers-btn:not(.providers-btn--sm) { min-height: 44px; }
+  .dsh-add-card, .dsh-editor { padding: 14px; border-radius: 16px; gap: 16px; }
+  .dsh-editor-title { font-size: 15px; }
+  .dsh-editor-header, .dsh-field { gap: 8px; }
+  .dsh-presets-row, .dsh-model-head-actions { width: 100%; gap: 8px; }
+  .dsh-preset-chip, .dsh-model-head-actions .dsh-link-btn { flex: 1 auto; }
+  .dsh-preset-chip[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+    color: var(--text);
+    font-weight: 600;
+  }
+  .dsh-field-label, .dsh-hint, .dsh-error { font-size: 13px; line-height: 1.45; }
+  .dsh-input, .dsh-field input:not([type="checkbox"]), .dsh-themed-select {
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px !important;
+    border-radius: 11px;
+  }
+  .dsh-field input + button[aria-label] { min-width: 40px; min-height: 40px; }
+  .dsh-add-card > label:has(> input[type="checkbox"]),
+  .dsh-editor > label:has(> input[type="checkbox"]) { min-height: 44px; font-size: 14px !important; }
+  .dsh-preset-chip, .dsh-link-btn, .dsh-add-model-btn, .dsh-add-dashed-btn,
+  .dsh-btn-primary, .dsh-btn-secondary, .dsh-btn-danger, .dsh-candidate-row {
+    justify-content: center;
+    min-height: 44px;
+    height: auto;
+    padding: 8px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+  }
+  .dsh-candidate-row { justify-content: flex-start; border-radius: 0; }
+  .dsh-candidate-id { min-width: 0; overflow-wrap: anywhere; }
+  .dsh-editor-actions > button { flex: 1 auto; font-size: 14px; }
+  .dsh-model-entry { padding: 10px; border-radius: 14px; }
+  .dsh-model-row { grid-template-columns: minmax(0, 1fr) 44px; gap: 8px; }
+  .dsh-model-row input { grid-column: 1; }
+  .dsh-model-row .dsh-icon-btn { width: 44px; height: 44px; grid-column: 2; }
+  .dsh-model-row .dsh-icon-btn[aria-expanded] { grid-row: 1; }
+  .dsh-model-row .dsh-icon-btn svg, .dsh-link-btn svg { width: 16px; height: 16px; }
   .fox-sidebar-mode-bar { margin: 6px 14px 8px; border-radius: 14px; }
   .fox-sidebar-mode-btn { height: 38px; font-size: 14px; border-radius: 11px; }
   .fox-sidebar-panel { padding: 6px 14px 18px; gap: 20px; }

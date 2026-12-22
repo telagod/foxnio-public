@@ -166,11 +166,11 @@ export type EndpointPreset = {
 };
 
 export const ENDPOINT_PRESETS: EndpointPreset[] = [
-  { label: "🦙 Ollama", baseUrl: "http://localhost:11434/v1", auth: "none" },
-  { label: "⚡ LM Studio / vLLM", baseUrl: "http://localhost:1234/v1", auth: "none" },
-  { label: "🌐 OpenRouter", baseUrl: "https://openrouter.ai/api/v1", auth: "apiKey" },
-  { label: "🤖 Local Proxy (:2455)", baseUrl: "http://127.0.0.1:2455/v1", auth: "keep" },
-  { label: "⚡ TypeSafe AI (Jev)", baseUrl: "https://api.typesafe.ai", auth: "apiKey", api: "typesafe" },
+  { label: "Ollama", baseUrl: "http://localhost:11434/v1", auth: "none" },
+  { label: "LM Studio / vLLM", baseUrl: "http://localhost:1234/v1", auth: "none" },
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", auth: "apiKey" },
+  { label: "Local Proxy (:2455)", baseUrl: "http://127.0.0.1:2455/v1", auth: "keep" },
+  { label: "TypeSafe AI (Jev)", baseUrl: "https://api.typesafe.ai", auth: "apiKey", api: "typesafe" },
 ];
 
 export const presetButtonStyle = {

@@ -191,6 +191,29 @@ test("inline edit accordion saves shorthand capacity and discards changes on Can
   assert.equal(within(view.container).queryByLabelText("Base URL"), null);
 });
 
+test("Ollama preset offers manual entry when discovery is unavailable, without exposing parser errors", async () => {
+  const originalFetch = globalThis.fetch;
+  const persisted = [];
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  try {
+    const view = render(createElement(Harness, { initialConfig: { providers: {} }, onPersistSpy: persisted }));
+    const form = within(view.container);
+    fireEvent.click(form.getByRole("button", { name: "Add custom provider" }));
+    const preset = form.getByRole("button", { name: "Ollama" });
+    fireEvent.click(preset);
+    assert.equal(preset.getAttribute("aria-pressed"), "true");
+    assert.equal(form.getByLabelText("Provider ID").value, "ollama");
+    assert.equal(form.getByLabelText("Base URL").value, "http://localhost:11434/v1");
+    assert.equal(form.queryByLabelText("API key"), null);
+    fireEvent.click(form.getByRole("button", { name: "Fetch available models" }));
+    assert.match((await form.findByRole("alert")).textContent, /add a model manually/i);
+    assert.equal(form.getByRole("button", { name: "Add Model" }).disabled, false);
+    assert.deepEqual(persisted, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("inline create card fetches models via discover endpoint, adopts candidates, and creates provider", async () => {
   const originalFetch = globalThis.fetch;
   const discoverCalls = [];

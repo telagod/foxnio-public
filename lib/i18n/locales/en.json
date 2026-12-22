@@ -3145,5 +3145,11 @@
   "commandPalette.searchBusy": "Search is busy. Try again shortly.",
   "commandPalette.messageLimit": "Use up to 200 characters.",
   "commandPalette.notOnBranch": "This message isn't in the active conversation branch.",
-  "commandPalette.sessionGone": "This session is no longer available."
+  "commandPalette.sessionGone": "This session is no longer available.",
+  "errors.discovery_auth": "The provider rejected the request. Check the API key.",
+  "errors.discovery_key_required": "Enter the API key for this endpoint.",
+  "errors.discovery_url": "Enter an HTTP or HTTPS base URL without credentials, query parameters or fragments.",
+  "errors.discovery_protocol": "Select a supported API protocol.",
+  "errors.discovery_unavailable": "Could not fetch models. Check the service address and connection, or add a model manually.",
+  "errors.discovery_invalid_response": "The service did not return a usable model list. Check the protocol or add a model manually."
 }

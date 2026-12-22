@@ -1097,7 +1097,7 @@
   "modelsConfig.name": "名前",
   "modelsConfig.networkError": "ネットワークエラー",
   "modelsConfig.newModel": "新しいモデル",
-  "modelsConfig.noApiKeyRequired": "APIキーは不要です（auth: none）",
+  "modelsConfig.noApiKeyRequired": "API キーは不要です",
   "modelsConfig.noProvidersMatch": "一致するプロバイダーがありません",
   "modelsConfig.notConfigured": "未設定",
   "modelsConfig.notConnected": "未接続",
@@ -2734,7 +2734,7 @@
   "modelsConfig.customTag": "カスタム",
   "modelsConfig.addCustomProvider": "カスタムプロバイダーを追加",
   "modelsConfig.customProviderTitle": "カスタムプロバイダー",
-  "modelsConfig.providerId": "Provider ID",
+  "modelsConfig.providerId": "プロバイダー ID",
   "modelsConfig.providerIdHint": "小文字の英字で始まる識別子（英小文字・数字・ハイフン・アンダースコア）。",
   "modelsConfig.providerIdInvalid": "英小文字で始め、英小文字・数字・ハイフン・アンダースコアのみを使用してください。",
   "modelsConfig.providerIdTaken": "この ID はすでに別のプロバイダーで使用されています。",
@@ -3097,5 +3097,11 @@
   "commandPalette.searchBusy": "検索が混み合っています。少し待ってから再試行してください。",
   "commandPalette.messageLimit": "200 文字以内で入力してください。",
   "commandPalette.notOnBranch": "このメッセージは現在の会話ブランチにありません。",
-  "commandPalette.sessionGone": "このセッションは利用できません。"
+  "commandPalette.sessionGone": "このセッションは利用できません。",
+  "errors.discovery_auth": "リクエストが拒否されました。API キーを確認してください。",
+  "errors.discovery_key_required": "この接続先の API キーを入力してください。",
+  "errors.discovery_url": "認証情報、クエリ、フラグメントを含まない HTTP または HTTPS の URL を入力してください。",
+  "errors.discovery_protocol": "対応する API プロトコルを選択してください。",
+  "errors.discovery_unavailable": "モデルを取得できません。接続先とネットワークを確認するか、手動で追加してください。",
+  "errors.discovery_invalid_response": "有効なモデル一覧が返されませんでした。プロトコルを確認するか、手動で追加してください。"
 }

@@ -79,8 +79,31 @@ function apiOptions(): readonly string[] {
   return isEmbeddedCore() ? ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] : API_OPTIONS;
 }
 
-function endpointPresets() {
-  return isEmbeddedCore() ? ENDPOINT_PRESETS.filter((preset) => !preset.api || apiOptions().includes(preset.api)) : ENDPOINT_PRESETS;
+function EndpointPresets({ baseUrl, disabled, onSelect }: {
+  baseUrl: string;
+  disabled: boolean;
+  onSelect: (preset: EndpointPreset) => void;
+}) {
+  const url = baseUrl.trim().replace(/\/+$/, "");
+  return (
+    <div className="dsh-presets-row">
+      {ENDPOINT_PRESETS.map((preset) => {
+        if (isEmbeddedCore() && preset.api && !apiOptions().includes(preset.api)) return null;
+        return (
+          <button
+            key={preset.baseUrl}
+            type="button"
+            className="dsh-preset-chip ui-focus-ring"
+            disabled={disabled}
+            aria-pressed={url === preset.baseUrl}
+            onClick={() => onSelect(preset)}
+          >
+            {preset.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function presetRouteSuggestion(preset: EndpointPreset): string {
@@ -428,9 +451,10 @@ function CustomModelListEditor({
           auth: providerDraft.auth,
         }),
       });
-      const data = (await res.json()) as { models?: DiscoveredCandidate[]; error?: string };
-      if (!res.ok || !Array.isArray(data.models)) {
-        throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await res.json().catch(() => null) as { models?: DiscoveredCandidate[]; code?: string; error?: string } | null;
+      if (!res.ok || !Array.isArray(data?.models)) {
+        setFetchError(formatApiError(data, "errors.discovery_invalid_response"));
+        return;
       }
       if (data.models.length === 0) {
         setFetchError(t("modelsConfig.fetchEmpty"));
@@ -440,8 +464,8 @@ function CustomModelListEditor({
       setCandidates(data.models);
       setCandidateFilter("");
       setPicked(new Set(data.models.filter((c) => !existingIds.has(c.id)).map((c) => c.id)));
-    } catch (err) {
-      setFetchError(err instanceof Error ? err.message : String(err));
+    } catch {
+      setFetchError(t("errors.discovery_unavailable"));
     } finally {
       setFetching(false);
     }
@@ -534,7 +558,7 @@ function CustomModelListEditor({
         </div>
       </div>
 
-      {fetchError && <p className="dsh-error">{fetchError}</p>}
+      {fetchError && <p className="dsh-error" role="alert">{fetchError}</p>}
 
       {models.length === 0 ? (
         <p className="dsh-model-empty">{t("modelsConfig.modelsListEmpty")}</p>
@@ -562,6 +586,9 @@ function CustomModelListEditor({
                   <input
                     className="dsh-input dsh-input--mono"
                     type="text"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={model.id}
                     placeholder={t("modelsConfig.modelIdPlaceholder")}
                     aria-label={`${t("modelsConfig.modelIdPlaceholder")} ${index + 1}`}
@@ -980,29 +1007,31 @@ function CustomProviderEditorCard({
         </div>
       </div>
 
-      <div className="dsh-field">
-        <label className="dsh-field-label" htmlFor={keyInputId}>{t("modelsConfig.apiKey")}</label>
-        <SecretInput
-          id={keyInputId}
-          value={keyDraft}
-          onChange={setKeyDraft}
-          placeholder={
-            hadStoredKey && !noAuth
-              ? t("modelsConfig.keyStoredPlaceholder")
-              : t(isEmbeddedCore() ? "modelsConfig.apiKey" : "modelsConfig.apiKeyPlaceholder")
-          }
-          invalid={keyFailure !== undefined}
-          disabled={disabled || busy || noAuth}
-          showLabel={t("modelsConfig.showApiKey")}
-          hideLabel={t("modelsConfig.hideApiKey")}
-          selectAllOnFocus
-        />
-        {keyFailure ? (
-          <p className="dsh-error">{t(`modelsConfig.${keyFailure}`)}</p>
-        ) : (
-          <p className="dsh-hint"><CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceKeyHint" : "modelsConfig.apiKeyHint")} /></p>
-        )}
-      </div>
+      {!noAuth && (
+        <div className="dsh-field">
+          <label className="dsh-field-label" htmlFor={keyInputId}>{t("modelsConfig.apiKey")}</label>
+          <SecretInput
+            id={keyInputId}
+            value={keyDraft}
+            onChange={setKeyDraft}
+            placeholder={
+              hadStoredKey
+                ? t("modelsConfig.keyStoredPlaceholder")
+                : t(isEmbeddedCore() ? "modelsConfig.apiKey" : "modelsConfig.apiKeyPlaceholder")
+            }
+            invalid={keyFailure !== undefined}
+            disabled={disabled || busy}
+            showLabel={t("modelsConfig.showApiKey")}
+            hideLabel={t("modelsConfig.hideApiKey")}
+            selectAllOnFocus
+          />
+          {keyFailure ? (
+            <p className="dsh-error">{t(`modelsConfig.${keyFailure}`)}</p>
+          ) : (
+            <p className="dsh-hint"><CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceKeyHint" : "modelsConfig.apiKeyHint")} /></p>
+          )}
+        </div>
+      )}
 
       <FormCheck
         label={t("modelsConfig.noApiKeyRequired")}
@@ -1014,19 +1043,7 @@ function CustomProviderEditorCard({
       <details className="dsh-customized" open>
         <summary className="dsh-customized-summary">{t("modelsConfig.customizedSettings")}</summary>
         <div className="dsh-customized-body">
-          <div className="dsh-presets-row">
-            {endpointPresets().map((preset) => (
-              <button
-                key={preset.baseUrl}
-                type="button"
-                className="dsh-preset-chip ui-focus-ring"
-                disabled={disabled || busy}
-                onClick={() => applyPreset(preset)}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
+          <EndpointPresets baseUrl={baseUrl} disabled={disabled || busy} onSelect={applyPreset} />
 
           <div className="dsh-field">
             <label className="dsh-field-label" htmlFor={routeInputId}>{t("modelsConfig.providerId")}</label>
@@ -1034,6 +1051,9 @@ function CustomProviderEditorCard({
               id={routeInputId}
               type="text"
               className="dsh-input dsh-input--mono"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={route}
               placeholder="acme-gateway"
               disabled={disabled || busy}
@@ -1053,6 +1073,10 @@ function CustomProviderEditorCard({
             <input
               type="text"
               className="dsh-input dsh-input--mono"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={baseUrl}
               placeholder="https://gateway.example/v1"
               disabled={disabled || busy}
@@ -1213,19 +1237,7 @@ function CustomProviderCreateCard({
     <div className="dsh-add-card">
       <div className="dsh-editor-header">
         <span className="dsh-editor-title">{t("modelsConfig.customProviderTitle")}</span>
-        <div className="dsh-presets-row">
-          {endpointPresets().map((preset) => (
-            <button
-              key={preset.baseUrl}
-              type="button"
-              className="dsh-preset-chip ui-focus-ring"
-              disabled={disabled || busy}
-              onClick={() => applyPreset(preset)}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
+        <EndpointPresets baseUrl={baseUrl} disabled={disabled || busy} onSelect={applyPreset} />
       </div>
 
       <div className="dsh-field">
@@ -1234,6 +1246,9 @@ function CustomProviderCreateCard({
           id={routeInputId}
           type="text"
           className="dsh-input dsh-input--mono"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           value={route}
           placeholder="acme-gateway"
           disabled={disabled || busy}
@@ -1253,6 +1268,10 @@ function CustomProviderCreateCard({
         <input
           type="text"
           className="dsh-input dsh-input--mono"
+          inputMode="url"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           value={baseUrl}
           placeholder="https://gateway.example/v1"
           disabled={disabled || busy}
@@ -1272,25 +1291,27 @@ function CustomProviderCreateCard({
         />
       </label>
 
-      <div className="dsh-field">
-        <label className="dsh-field-label" htmlFor={keyInputId}>{t("modelsConfig.apiKey")}</label>
-        <SecretInput
-          id={keyInputId}
-          value={keyDraft}
-          onChange={setKeyDraft}
-          placeholder={t(isEmbeddedCore() ? "modelsConfig.apiKey" : "modelsConfig.apiKeyPlaceholder")}
-          invalid={keyFailure !== undefined}
-          disabled={disabled || busy || noAuth}
-          showLabel={t("modelsConfig.showApiKey")}
-          hideLabel={t("modelsConfig.hideApiKey")}
-          selectAllOnFocus
-        />
-        {keyFailure ? (
-          <p className="dsh-error">{t(`modelsConfig.${keyFailure}`)}</p>
-        ) : (
-          <p className="dsh-hint"><CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceKeyHint" : "modelsConfig.apiKeyHint")} /></p>
-        )}
-      </div>
+      {!noAuth && (
+        <div className="dsh-field">
+          <label className="dsh-field-label" htmlFor={keyInputId}>{t("modelsConfig.apiKey")}</label>
+          <SecretInput
+            id={keyInputId}
+            value={keyDraft}
+            onChange={setKeyDraft}
+            placeholder={t(isEmbeddedCore() ? "modelsConfig.apiKey" : "modelsConfig.apiKeyPlaceholder")}
+            invalid={keyFailure !== undefined}
+            disabled={disabled || busy}
+            showLabel={t("modelsConfig.showApiKey")}
+            hideLabel={t("modelsConfig.hideApiKey")}
+            selectAllOnFocus
+          />
+          {keyFailure ? (
+            <p className="dsh-error">{t(`modelsConfig.${keyFailure}`)}</p>
+          ) : (
+            <p className="dsh-hint"><CodeText text={t(isEmbeddedCore() ? "modelsConfig.deviceKeyHint" : "modelsConfig.apiKeyHint")} /></p>
+          )}
+        </div>
+      )}
 
       <FormCheck
         label={t("modelsConfig.noApiKeyRequired")}

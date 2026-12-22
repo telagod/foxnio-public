@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+mod discover;
+
 pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
     Router::new()
         .route("/api/app-info", get(get_app_info))
@@ -36,6 +38,7 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
         .route("/api/models", get(get_models))
         .route("/api/models-config", get(get_models_config).put(put_models_config))
         .route("/api/models-config/catalog", get(get_models_catalog))
+        .route("/api/models-config/discover", post(discover::models))
         .route("/api/models-config/test", post(post_models_test))
         .route("/api/auth/providers", get(get_auth_providers))
         .route("/api/auth/all-providers", get(get_all_auth_providers))

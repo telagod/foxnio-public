@@ -621,8 +621,7 @@ export function ModelsConfig({
     await loadRuntimeModels();
     loadApiKeyProviders();
     onSaved?.();
-    toast.success(t("modelsConfig.saveSuccessTitle"));
-  }, [loadApiKeyProviders, loadConfig, loadRuntimeModels, onSaved, t]);
+  }, [loadApiKeyProviders, loadConfig, loadRuntimeModels, onSaved]);
 
   const persistCustomConfig = useCallback(async (nextConfig: ModelsFileData): Promise<CustomProvidersPersistResult> => {
     if (parseError) return { ok: false, error: parseError.message };
@@ -1040,6 +1039,7 @@ export function ModelsConfig({
           onSaved={() => {
             setKeyProvider(null);
             void refreshSavedProviders();
+            toast.success(t("modelsConfig.saveSuccessTitle"));
           }}
         />
       )}
