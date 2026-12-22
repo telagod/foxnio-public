@@ -100,7 +100,7 @@ test("CommandPaletteMount unifies session search, NDJSON transcript search, and 
   const searchHighlights = [];
   const restoredIds = [];
 
-  render(
+  const view = render(
     React.createElement(CommandPaletteMount, {
       onSelectSession: (s) => selectedSessions.push(s.id),
       onNewSession: () => {},
@@ -114,9 +114,9 @@ test("CommandPaletteMount unifies session search, NDJSON transcript search, and 
     window.dispatchEvent(new CustomEvent("omp:open-command-palette", { detail: { tab: "all" } }));
   });
 
-  await waitFor(() => {
-    assert.ok(document.body.querySelector("[data-testid='command-palette-dialog']"));
-  });
+  // First open also imports the palette chunk.
+  await view.findByRole("dialog", {}, { timeout: 4000 });
+  assert.equal(view.queryByTestId("command-palette-tab-messages"), null);
 
   const inputEl = document.body.querySelector("[data-testid='command-palette-input']");
   assert.ok(inputEl);
@@ -180,4 +180,43 @@ test("SessionSidebarRail and expanded unifiedTopBar sidebar omit duplicate Searc
 
   assert.equal(sidebarHtml.includes("sidebar-session-search"), false);
   assert.equal(sidebarHtml.includes('aria-label="Archived Sessions"'), false);
+});
+
+test("message search keeps the local scope, pages empty slices and opens the matched entry", async () => {
+  const queries = [];
+  const selected = [];
+  const highlights = [];
+  globalThis.fetch = async (path) => {
+    const url = new URL(path, "http://localhost");
+    if (url.pathname === "/api/app-info") return Response.json({ capabilities: { messageSearch: true } });
+    if (url.pathname === "/api/sessions") return Response.json({ sessions: [
+      { id: "s1", hostId: "remote", name: "Other host", modified: new Date().toISOString() },
+      { id: "s1", hostId: "local", name: "Project", modified: new Date().toISOString() },
+    ] });
+    if (url.pathname === "/api/sessions/archive") return Response.json({ archives: [] });
+    if (url.pathname === "/api/sessions/messages/search") {
+      queries.push([url.searchParams.get("q"), url.searchParams.get("cursor")]);
+      const more = !url.searchParams.has("cursor");
+      return Response.json({ scope: "local", partial: more, cursor: more ? "next" : null, skippedFiles: 0,
+        results: more ? [] : [{ sessionId: "s1", entryId: "e2", snippet: "👋 a+b result", matchStart: 3, matchEnd: 6, role: "user" }] });
+    }
+    throw new Error("Unexpected request " + url.pathname);
+  };
+  const view = render(React.createElement(CommandPaletteMount, {
+    onNewSession: () => {}, onSelectSession: (s) => selected.push(s.hostId),
+    onSearchHighlight: (q, hit) => highlights.push([q, hit]),
+  }));
+  act(() => { window.dispatchEvent(new CustomEvent("omp:open-command-palette", { detail: { tab: "messages" } })); });
+  const node = (s) => document.body.querySelector(s);
+  const messages = await view.findByTestId("command-palette-tab-messages", {}, { timeout: 4000 });
+  assert.equal(messages.getAttribute("aria-selected"), "true");
+  fireEvent.change(node('[data-testid="command-palette-input"]'), { target: { value: "a+b" } });
+  await waitFor(() => assert.ok(node(".cmdp-message-more")));
+  assert.equal(node('[data-testid="command-palette-empty"]'), null);
+  fireEvent.click(node(".cmdp-message-more"));
+  await waitFor(() => assert.equal(node(".cmdp-message mark")?.textContent, "a+b"));
+  assert.deepEqual(queries, [["a+b", null], ["a+b", "next"]]);
+  fireEvent.click(node(".cmdp-message"));
+  assert.deepEqual(selected, ["local"]);
+  assert.deepEqual(highlights, [['"a+b"', { sessionId: "s1", entryId: "e2", ordinal: 0 }]]);
 });

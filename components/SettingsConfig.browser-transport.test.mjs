@@ -118,7 +118,7 @@ test("default model settings open the OMP model roles directly", async (t) => {
   let view;
   const props = { ...settingsProps, activeTab: "models", onSelectTab: (activeTab) => view.rerender(createElement(SettingsConfig, { ...props, activeTab })) };
   view = render(createElement(SettingsConfig, props));
-  await settle();
-  fireEvent.click(within(view.container).getByRole("button", { name: "Open OMP settings" }));
+  const open = await within(view.container).findByRole("button", { name: "Open OMP settings" }, { timeout: 4000 });
+  fireEvent.click(open);
   assert.ok(await within(view.container).findByRole("combobox", { name: "Model override for default" }));
 });

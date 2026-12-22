@@ -32,6 +32,26 @@ function renderComposer(sendStatus) {
   return calls;
 }
 
+test("unconfigured device prompts open provider setup with their draft intact and shell commands still run", async (t) => {
+  document.documentElement.setAttribute("data-foxnio-embedded", "");
+  t.after(() => document.documentElement.removeAttribute("data-foxnio-embedded"));
+  const user = userEvent.setup();
+  const calls = [];
+  render(React.createElement(ChatInput, {
+    draftKey: "shell-draft", isStreaming: false, modelList: [],
+    onOpenProviders: () => calls.push("setup"),
+    onAbort() {},
+    async onSend(text) { calls.push(text); return { status: "accepted" }; },
+  }));
+  const box = screen.getByRole("textbox");
+  await user.type(box, "Unsent idea{Enter}");
+  assert.deepEqual(calls, ["setup"]);
+  assert.equal(box.value, "Unsent idea");
+  await user.clear(box);
+  await user.type(box, "!git status{Enter}");
+  await waitFor(() => assert.deepEqual(calls, ["setup", "!git status"]));
+});
+
 test("a `!` command typed during a run is sent as a shell command, never queued as text", async () => {
   const user = userEvent.setup();
   const calls = renderComposer("accepted");

@@ -146,7 +146,7 @@ test("SettingsTabs horizontal compact mode renders pill tabs without visible des
   }
 });
 
-test("SettingsConfig mobile layout renders compact horizontal tabs with single back control and omits duplicate close button", async (t) => {
+test("mobile settings drill into a group and Back clears search, returns to categories, then closes", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalMatchMedia = window.matchMedia;
 
@@ -170,12 +170,29 @@ test("SettingsConfig mobile layout renders compact horizontal tabs with single b
     window.matchMedia = originalMatchMedia;
   });
 
-  const { container } = render(createElement(SettingsConfig, modalSettingsProps));
+  const back = { current: null };
+  let closed = 0;
+  const { container } = render(createElement(SettingsConfig, {
+    ...modalSettingsProps, clearSearchRef: back, onClose: () => { closed++; },
+  }));
   await settle();
-
-  assert.ok(container.querySelector(".settings-nav-horizontal.is-compact"), "mobile renders compact horizontal tabs");
-  assert.ok(container.querySelector(".settings-back"), "mobile renders header back button");
-  assert.equal(container.querySelector(".settings-close-btn"), null, "mobile omits redundant close button beside back control");
+  const list = () => container.querySelector(".settings-mobile-list");
+  const search = () => container.querySelector(".settings-mobile-search input");
+  assert.equal(list().querySelectorAll(".settings-nav-group").length, 3);
+  assert.equal(container.querySelector(".settings-close-btn"), null);
+  fireEvent.change(search(), { target: { value: "theme" } });
+  assert.equal(list(), null);
+  act(() => { assert.equal(back.current(), true); });
+  assert.equal(search().value, "");
+  fireEvent.click(within(list()).getByRole("button", { name: /Interface & Behavior/ }));
+  await settle();
+  assert.ok(container.querySelector("#settings-panel-general"));
+  assert.equal(list(), null);
+  act(() => { assert.equal(back.current(), true); });
+  assert.ok(list());
+  assert.equal(closed, 0);
+  fireEvent.click(container.querySelector(".settings-mobile-header button"));
+  assert.equal(closed, 1);
 });
 
 test("AgentsConfig renders responsive master-detail and form grid classes", async (t) => {

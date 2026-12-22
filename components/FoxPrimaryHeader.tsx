@@ -1,7 +1,9 @@
 "use client";
 
 import { isEmbeddedCore } from "@/lib/foxnio-runtime";
-import { Sparkles } from "lucide-react";
+import { ArrowUpRight, Brain, Lightbulb, ListChecks, Sparkles } from "lucide-react";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import FoxnioLogo from "./FoxnioLogo";
 import { useI18n } from "@/lib/i18n";
 import type { FoxDotVisualState } from "@/lib/fox/types";
 import { LivingFoxDot } from "./LivingFoxDot";
@@ -34,18 +36,16 @@ export function FoxPrimaryHeader({
   onInsertStarter,
 }: FoxPrimaryHeaderProps) {
   const { t } = useI18n();
+  const isMobile = useIsMobile();
   if (!isNewConversation) {
     return null;
   }
 
   const local = isEmbeddedCore();
-  const starters = local ? [
-    t("fox.primary.localStarter"),
-    t("fox.primary.starterPrompt3"),
-  ] : [
-    t("fox.primary.starterPrompt1"),
-    t("fox.primary.starterPrompt2"),
-    t("fox.primary.starterPrompt3"),
+  const starters = [
+    ...(local ? [] : [{ prompt: t("fox.primary.starterPrompt1"), Icon: ListChecks }]),
+    { prompt: local ? t("fox.primary.localStarter") : t("fox.primary.starterPrompt2"), Icon: Lightbulb },
+    { prompt: t("fox.primary.starterPrompt3"), Icon: Brain },
   ];
   const fullStatusLine = !local && workspaceCount !== undefined && workspaceCount > 0
     ? `${statusLine} · ${t("fox.primary.workspaceScope", { count: workspaceCount })}`
@@ -54,31 +54,35 @@ export function FoxPrimaryHeader({
   return (
     <div className="fox-primary-header" data-testid="fox-primary-header">
       <div className="fox-primary-identity">
-        <LivingFoxDot state={visualState} size={22} hasError={hasError} />
+        {isMobile && !hasError && visualState === "idle" ? <FoxnioLogo size={58} /> : <LivingFoxDot state={visualState} size={isMobile ? 50 : 22} hasError={hasError} />}
         <div className="fox-primary-titles">
           <div className="fox-primary-title-row">
-            <span className="fox-primary-title">{t("fox.primaryTitle")}</span>
-            <span className="fox-companion-badge">{local ? t("fox.primary.local") : t("fox.primary.badge")}</span>
+            <span className="fox-primary-title">{t(isMobile ? "mobile.welcome" : "fox.primaryTitle")}</span>
+            {!isMobile && <span className="fox-companion-badge">{local ? t("fox.primary.local") : t("fox.primary.badge")}</span>}
           </div>
-          <div className="fox-primary-status">{fullStatusLine}</div>
+          <div className="fox-primary-status">
+            {isMobile && local && visualState === "idle" && !hasError ? t("fox.primary.localHint") : fullStatusLine}
+          </div>
         </div>
       </div>
 
       {onInsertStarter && (
         <div className="fox-starter-strip" data-testid="fox-starter-chips">
-          <span className="fox-starter-hint">
+          {!isMobile && <span className="fox-starter-hint">
             <Sparkles size={11} aria-hidden="true" />
             <span>{local ? t("fox.primary.localHint") : t("fox.primary.starterHint")}</span>
-          </span>
+          </span>}
           <div className="fox-starter-chips">
-            {starters.map((prompt) => (
+            {starters.map(({ prompt, Icon }) => (
               <button
                 key={prompt}
                 type="button"
                 className="fox-starter-chip ui-focus-ring"
                 onClick={() => onInsertStarter(prompt)}
               >
-                {prompt}
+                {isMobile && <Icon size={19} aria-hidden="true" />}
+                <span>{prompt}</span>
+                {isMobile && <ArrowUpRight size={16} aria-hidden="true" />}
               </button>
             ))}
           </div>

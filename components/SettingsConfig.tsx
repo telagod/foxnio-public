@@ -290,6 +290,8 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [modelsSectionOverride, setModelsSectionOverride] = useState<ModelsSection | null>(null);
+  const mobileModal = modal && isMobile;
+  const [showIndex, setShowIndex] = useState(activeTab === "general");
 
   const appUpdateIsAvailable = Boolean(appUpdate?.updateAvailable);
   const systemNeedsAttention = appUpdateIsAvailable;
@@ -444,14 +446,20 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
 
   const openSearchResult = useCallback((result: SearchResult) => {
     setModelsSectionOverride(result.modelsSection ?? null);
-    startTransition(() => onSelectTab(result.tab));
+    startTransition(() => {
+      setShowIndex(false);
+      onSelectTab(result.tab);
+    });
     setHighlightId(result.kind === "setting" ? result.id : null);
     setSearchQuery("");
   }, [onSelectTab]);
 
   const handleSelectTab = useCallback((tab: SettingsTab) => {
     setModelsSectionOverride(null);
-    startTransition(() => onSelectTab(tab));
+    startTransition(() => {
+      setShowIndex(false);
+      onSelectTab(tab);
+    });
   }, [onSelectTab]);
 
   const contentStyle = useMemo(() => ({
@@ -465,18 +473,27 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
     transition: isPending ? "opacity 80ms ease-out" : "opacity 120ms ease-out",
   }), [isPending]);
 
-  useEffect(() => {
-    if (!clearSearchRef) return;
-    clearSearchRef.current = () => {
-      if (!searchQuery) return false;
+  const goBack = useCallback(() => {
+    if (searchQuery) {
       setSearchQuery("");
       setHighlightId(null);
       return true;
-    };
+    }
+    if (mobileModal && !showIndex) {
+      setShowIndex(true);
+      setHighlightId(null);
+      return true;
+    }
+    return false;
+  }, [mobileModal, searchQuery, showIndex]);
+
+  useEffect(() => {
+    if (!clearSearchRef) return;
+    clearSearchRef.current = goBack;
     return () => {
       clearSearchRef.current = null;
     };
-  }, [clearSearchRef, searchQuery]);
+  }, [clearSearchRef, goBack]);
 
   useEffect(() => {
     if (modal) return;
@@ -544,7 +561,7 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
           type="button"
           onClick={() => { setSearchQuery(""); setHighlightId(null); }}
           style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: "var(--text-muted)", cursor: "pointer", padding: 2, display: "flex", alignItems: "center", justifyContent: "center" }}
-          aria-label="Clear search"
+          aria-label={t("sessionSidebar.clearSearch")}
         >
           <X size={12} aria-hidden="true" />
         </button>
@@ -636,9 +653,11 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
     <>
       {searchActive ? (
         <SearchResultsList results={searchResults} query={searchQuery.trim()} onSelect={openSearchResult} />
+      ) : mobileModal && showIndex ? (
+        <SettingsTabs active={currentTab} onSelect={handleSelectTab} workspaceReady={workspaceReady} layout="list" attentionTabs={attentionTabs} />
       ) : (
         <SettingsHighlightContext.Provider value={highlightId}>
-          {!useDesktopModalLayout && (
+          {!modal && (
             <SettingsTabs active={currentTab} onSelect={handleSelectTab} workspaceReady={workspaceReady} layout={isMobile ? "horizontal" : "vertical"} compact={isMobile} attentionTabs={attentionTabs} />
           )}
           <div className="settings-content" style={contentStyle}>
@@ -997,6 +1016,29 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
             {tabsMainContent}
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (mobileModal) {
+    return (
+      <div className="settings-view settings-mobile-view" role="region" aria-label={t("settingsConfig.title")}>
+        <header className="settings-mobile-header">
+          <button
+            type="button"
+            className="ui-focus-ring"
+            onClick={() => { if (!goBack()) onClose(); }}
+            aria-label={t("settingsConfig.back")}
+          >
+            <ArrowLeft size={21} aria-hidden="true" />
+          </button>
+          <h1 id={showIndex ? undefined : `settings-tab-${getNormalizedActive(currentTab)}`}>
+            {showIndex ? t("settingsConfig.title") : t(`settingsTabs.${getNormalizedActive(currentTab)}.label`)}
+          </h1>
+          {!showIndex && saveStatusBadge}
+        </header>
+        {showIndex && <div className="settings-mobile-search">{searchInputNode}</div>}
+        <div className="settings-body">{tabsMainContent}</div>
       </div>
     );
   }

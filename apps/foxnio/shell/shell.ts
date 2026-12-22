@@ -50,7 +50,7 @@ const TEXT = {
     ? "未检测到内置 OMP 二进制，请重新安装桌面端或连接远程 FOXNIO"
     : "Bundled OMP runtime missing — reinstall Desktop or connect to a remote FOXNIO server",
   embeddedTitle: isZh ? "本设备内置核心" : "On-Device OMP Core",
-  embeddedDesc: isZh ? "纯 Rust 内置 OMP 引擎，免外部服务器，支持本地工作区与内置 Git。" : "Pure-Rust built-in OMP engine — zero external server, local workspace & Git.",
+  embeddedDesc: isZh ? "在这台设备上管理会话、文件和 Git。模型请求发送到你选择的服务商。" : "Keep sessions, files and Git on this device. Model requests go to your chosen provider.",
   embeddedUse: isZh ? "切回本设备" : "Use On-Device",
   embeddedOpen: isZh ? "进入工作台" : "Open Workspace",
   embeddedBadge: isZh ? "内置" : "On-Device",
@@ -354,6 +354,7 @@ function renderRuntime(runtime: RuntimeInfo): void {
   const embeddedActive = Boolean(active?.isEmbedded);
   document.querySelector(".shell-footnote")?.classList.toggle("hidden", embeddedActive);
   const remoteActive = Boolean(active && !active.isLocal && !active.isEmbedded);
+  document.getElementById("runtime-section")!.classList.toggle("hidden", runtime.isDesktop ? !runtime.localServer : !runtime.embeddedCore?.available);
 
   runtimeKicker.textContent = runtime.isDesktop ? TEXT.localKicker : TEXT.embeddedKicker;
 

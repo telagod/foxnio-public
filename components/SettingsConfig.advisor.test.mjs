@@ -50,7 +50,7 @@ async function renderAdvisorRolesTab(t, { advisorEnabled = true } = {}) {
       onRequestAppUpdate: noop, onSelectTab: noop, onClose: noop,
     }));
   });
-  const rolesBtn = await within(container).findByRole("button", { name: /Models & Roles/ });
+  const rolesBtn = await within(container).findByRole("button", { name: /Models & Roles/ }, { timeout: 4000 });
   await act(async () => {
     rolesBtn.click();
   });

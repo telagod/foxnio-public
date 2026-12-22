@@ -2,7 +2,7 @@
 
 import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { useI18n } from "@/lib/i18n";
-import { BarChart3, Bell, Bot, Cable, Compass, Cpu, RefreshCw, Settings2, ShieldCheck } from "lucide-react";
+import { BarChart3, Bell, Bot, Cable, ChevronRight, Compass, Cpu, RefreshCw, Settings2, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, type ComponentType, type CSSProperties } from "react";
 
 export type SettingsTab =
@@ -80,7 +80,7 @@ export function SettingsTabs({
   active: SettingsTab;
   onSelect: (tab: SettingsTab) => void;
   workspaceReady?: boolean;
-  layout?: "horizontal" | "vertical";
+  layout?: "horizontal" | "vertical" | "list";
   compact?: boolean;
   attentionTabs?: Partial<Record<SettingsTab, boolean | string>>;
 }) {
@@ -118,14 +118,15 @@ export function SettingsTabs({
     }
   };
 
-  if (layout === "vertical") {
+  if (layout !== "horizontal") {
+    const list = layout === "list";
     const enabledOrdered = orderedCategories.filter((tab) => !(tab.needsWorkspace && !workspaceReady));
     return (
       <nav
         aria-label={t("settingsTabs.ariaLabel")}
-        role="tablist"
-        aria-orientation="vertical"
-        className={`settings-nav${compact ? " settings-nav-compact" : ""}`}
+        role={list ? undefined : "tablist"}
+        aria-orientation={list ? undefined : "vertical"}
+        className={list ? "settings-mobile-list" : `settings-nav${compact ? " settings-nav-compact" : ""}`}
       >
         {SETTINGS_NAV_GROUPS.map((group) => {
           const trGroup = t(group.labelKey);
@@ -148,6 +149,22 @@ export function SettingsTabs({
                 const attention = attentionTabs?.[id];
                 const hasAttention = Boolean(attention);
                 const attentionLabel = typeof attention === "string" ? attention : t("settingsTabs.attentionRequired");
+                if (list) {
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onSelect(id)}
+                      className="ui-focus-ring"
+                    >
+                      <Icon size={19} aria-hidden="true" />
+                      <span>{displayLabel}</span>
+                      {hasAttention && <small>{attentionLabel}</small>}
+                      <ChevronRight size={17} aria-hidden="true" />
+                    </button>
+                  );
+                }
                 const navIndex = enabledOrdered.findIndex((item) => item.id === id);
                 return (
                   <button

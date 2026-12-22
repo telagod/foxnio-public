@@ -3129,5 +3129,21 @@
   "hostResources.loadFailed": "無法載入主機資源。",
   "hostResources.unavailable": "無法使用",
   "hostResources.unknownHost": "此主機已不再連結。",
-  "hostResources.lowWarning": "有主機的記憶體或磁碟空間不足"
+  "hostResources.lowWarning": "有主機的記憶體或磁碟空間不足",
+  "mobile.nav.label": "主導覽",
+  "mobile.nav.chat": "對話",
+  "mobile.nav.workspaces": "工作區",
+  "mobile.nav.tools": "工具",
+  "mobile.nav.settings": "設定",
+  "mobile.welcome": "今天想做點什麼？",
+  "commandPalette.tabMessages": "訊息",
+  "commandPalette.messagePlaceholder": "搜尋訊息內容…",
+  "commandPalette.localScope": "僅搜尋目前伺服器上的訊息",
+  "commandPalette.deviceScope": "僅搜尋此裝置上的訊息",
+  "commandPalette.skipped": "已略過 {count} 個檔案",
+  "commandPalette.searchExpired": "結果已過期，請重新搜尋。",
+  "commandPalette.searchBusy": "搜尋忙碌中，請稍後再試。",
+  "commandPalette.messageLimit": "搜尋內容請限制在 200 個字元內。",
+  "commandPalette.notOnBranch": "目前的對話分支中沒有這則訊息。",
+  "commandPalette.sessionGone": "此工作階段已無法使用。"
 }

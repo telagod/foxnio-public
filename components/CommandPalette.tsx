@@ -24,14 +24,11 @@ import { COLOR_SCHEMES, useTheme } from "@/hooks/useTheme";
 import { useModalDialog } from "@/hooks/useModalDialog";
 import { compileSearchQuery, scoreSearchFields, searchField, TITLE_WEIGHT } from "@/lib/session-search";
 import { toast } from "./ui/toast";
-import type { CommandPaletteTab } from "./CommandPaletteMount";
+import type { CommandPaletteProps, CommandPaletteTab } from "./CommandPaletteMount";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
+import { MessageSearchResults } from "./MessageSearchResults";
 
-type Props = {
-  onSelectSession: (session: SessionInfo) => void;
-  onNewSession: () => void;
-  onArchiveRestored?: (sessionId: string) => void;
-  onSearchHighlight?: (query: string) => void;
-  currentModel?: string | null;
+type Props = CommandPaletteProps & {
   initialOpen?: boolean;
   openRequest?: number;
   requestedTab?: CommandPaletteTab;
@@ -63,6 +60,7 @@ export const CommandPalette = memo(function CommandPalette({
   onNewSession,
   onArchiveRestored,
   onSearchHighlight,
+  registerBack,
   currentModel,
   initialOpen = false,
   openRequest = 0,
@@ -71,12 +69,14 @@ export const CommandPalette = memo(function CommandPalette({
   const { t, locale } = useI18n();
   const { isDark, mode, scheme, setMode, setScheme, toggleMode } = useTheme();
   const [open, setOpen] = useState(initialOpen);
-  const [activeTab, setActiveTab] = useState<CommandPaletteTab>(requestedTab);
+  const [selectedTab, setActiveTab] = useState<CommandPaletteTab>(requestedTab);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const trimmedQuery = deferredQuery.trim();
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [messageSearch, setMessageSearch] = useState(isEmbeddedCore);
+  const activeTab = selectedTab === "messages" && !messageSearch ? "all" : selectedTab;
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [archives, setArchives] = useState<ArchivedSessionInfo[]>([]);
   const [archivesLoading, setArchivesLoading] = useState(false);
@@ -98,6 +98,25 @@ export const CommandPalette = memo(function CommandPalette({
       setOpen(true);
     }
   }, [openRequest, requestedTab]);
+
+  useEffect(() => {
+    if (!open || !registerBack) return;
+    registerBack(() => setOpen(false));
+    return () => registerBack(null);
+  }, [open, registerBack]);
+
+  useEffect(() => {
+    if (!open || messageSearch) return;
+    // Paired OMP servers before 0.9 still support the normal session search.
+    const controller = new AbortController();
+    void fetch("/api/app-info", { signal: controller.signal })
+      .then((res) => res.ok ? res.json() : null)
+      .then((info) => {
+        if (!controller.signal.aborted && info?.capabilities?.messageSearch === true) setMessageSearch(true);
+      })
+      .catch(() => { /* Capability discovery is optional for older servers. */ });
+    return () => controller.abort();
+  }, [open, messageSearch]);
 
   const loadSessions = useCallback(() => {
     const seq = ++sessionsSeqRef.current;
@@ -169,7 +188,7 @@ export const CommandPalette = memo(function CommandPalette({
 
   // Debounced live transcript search via /api/sessions/search?q=
   useEffect(() => {
-    if (!open || !trimmedQuery) return;
+    if (!open || !trimmedQuery || activeTab === "archived" || activeTab === "messages") return;
     const activeQuery = trimmedQuery;
     const controller = new AbortController();
     let superseded = false;
@@ -223,7 +242,7 @@ export const CommandPalette = memo(function CommandPalette({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, trimmedQuery]);
+  }, [open, trimmedQuery, activeTab]);
 
   const currentTranscriptSearch = transcriptSearch?.query === trimmedQuery ? transcriptSearch : null;
 
@@ -354,7 +373,14 @@ export const CommandPalette = memo(function CommandPalette({
     || filteredThemes.matchedSchemes.length > 0
     || showModelSection
   );
-  const nothingFound = !hasVisibleSessions && !hasVisibleArchives && !hasVisibleCommands;
+  const nothingFound = activeTab !== "messages" && !hasVisibleSessions && !hasVisibleArchives && !hasVisibleCommands;
+
+  const tabLabels = {
+    all: "commandPalette.tabAll",
+    sessions: "commandPalette.tabSessions",
+    messages: "commandPalette.tabMessages",
+    archived: "commandPalette.tabArchived",
+  };
 
   return createPortal(
     <div
@@ -377,7 +403,7 @@ export const CommandPalette = memo(function CommandPalette({
             autoFocus
             value={query}
             onValueChange={setQuery}
-            placeholder={t("commandPalette.unifiedPlaceholder")}
+            placeholder={t(activeTab === "messages" ? "commandPalette.messagePlaceholder" : "commandPalette.unifiedPlaceholder")}
             data-testid="command-palette-input"
             className="cmdp-input"
           />
@@ -394,17 +420,16 @@ export const CommandPalette = memo(function CommandPalette({
               <X size={14} strokeWidth={2} aria-hidden="true" />
             </button>
           )}
+          <button type="button" className="cmdp-cancel ui-focus-ring" onClick={() => setOpen(false)}>
+            {t("chatInput.cancel")}
+          </button>
         </div>
 
         <div className="cmdp-tabs-bar">
           <div className="cmdp-tabs" role="tablist">
-            {(["all", "sessions", "archived"] as const).map((tabKey) => {
-              const labelKey =
-                tabKey === "all"
-                  ? "commandPalette.tabAll"
-                  : tabKey === "sessions"
-                    ? "commandPalette.tabSessions"
-                    : "commandPalette.tabArchived";
+            {(Object.keys(tabLabels) as CommandPaletteTab[]).map((tabKey) => {
+              if (tabKey === "messages" && !messageSearch) return null;
+              const labelKey = tabLabels[tabKey];
               return (
                 <button
                   key={tabKey}
@@ -440,7 +465,7 @@ export const CommandPalette = memo(function CommandPalette({
           )}
         </div>
 
-        {trimmedQuery.length > 0 && currentTranscriptSearch?.status === "running" && activeTab !== "archived" && (
+        {trimmedQuery.length > 0 && currentTranscriptSearch?.status === "running" && showSessions && (
           <div className="cmdp-status-bar" role="status" aria-live="polite">
             <Loader2 size={12} className="animate-spin" aria-hidden="true" />
             <span>{t("commandPalette.searchingMessages")}</span>
@@ -456,6 +481,18 @@ export const CommandPalette = memo(function CommandPalette({
                   ? t("commandPalette.archivedEmpty")
                   : t("commandPalette.empty")}
             </div>
+          )}
+
+          {activeTab === "messages" && (
+            <MessageSearchResults
+              key={trimmedQuery}
+              query={trimmedQuery}
+              sessions={sessions}
+              onPick={(session, entryId) => choose(() => {
+                onSearchHighlight?.(`"${trimmedQuery}"`, { sessionId: session.id, entryId, ordinal: 0 });
+                onSelectSession(session);
+              })}
+            />
           )}
 
           {hasVisibleSessions && (

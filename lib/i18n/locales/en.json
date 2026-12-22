@@ -3129,5 +3129,21 @@
   "hostResources.loadFailed": "Could not load host resources.",
   "hostResources.unavailable": "Unavailable",
   "hostResources.unknownHost": "This host is no longer linked.",
-  "hostResources.lowWarning": "A host is running low on memory or disk space"
+  "hostResources.lowWarning": "A host is running low on memory or disk space",
+  "mobile.nav.label": "Main navigation",
+  "mobile.nav.chat": "Chat",
+  "mobile.nav.workspaces": "Workspaces",
+  "mobile.nav.tools": "Tools",
+  "mobile.nav.settings": "Settings",
+  "mobile.welcome": "How can I help?",
+  "commandPalette.tabMessages": "Messages",
+  "commandPalette.messagePlaceholder": "Find text in messages…",
+  "commandPalette.localScope": "Only messages on this server",
+  "commandPalette.deviceScope": "Only messages on this device",
+  "commandPalette.skipped": "Skipped files: {count}",
+  "commandPalette.searchExpired": "Results expired. Search again.",
+  "commandPalette.searchBusy": "Search is busy. Try again shortly.",
+  "commandPalette.messageLimit": "Use up to 200 characters.",
+  "commandPalette.notOnBranch": "This message isn't in the active conversation branch.",
+  "commandPalette.sessionGone": "This session is no longer available."
 }

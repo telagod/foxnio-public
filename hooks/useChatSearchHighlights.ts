@@ -65,7 +65,7 @@ export function useChatSearchHighlights({ container, query: rawQuery, target, re
   revealMessage: (messageIndex: number) => boolean;
   /** Stops the chat from following new output back to the bottom. */
   holdScrollPosition: () => void;
-  onTargetHandled?: () => void;
+  onTargetHandled?: (found: boolean) => void;
 }) {
   // The hit last jumped to, repainted as current until the query changes.
   const currentRef = useRef<{ query: string; target: SearchMatchTarget } | null>(null);
@@ -112,14 +112,14 @@ export function useChatSearchHighlights({ container, query: rawQuery, target, re
     // Loaded without the entry (another branch is shown): drop the target rather than jump later.
     if (messageIndex < 0) {
       handledRef.current = target;
-      onTargetHandled?.();
+      onTargetHandled?.(false);
       return;
     }
     // Not rendered yet: the effect re-runs once the render window includes it.
     if (!revealMessage(messageIndex)) return;
     handledRef.current = target;
     currentRef.current = { query: rawQuery, target };
-    onTargetHandled?.();
+    onTargetHandled?.(true);
     holdScrollPosition();
     const { range, element: message } = findTarget(element, query, target);
     const registry = highlightRegistry();

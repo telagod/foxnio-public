@@ -1334,6 +1334,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return true;
   }, [onBuiltinCommand, runBuiltinCommand, t]);
 
+  const missingProvider = !modelsLoading && !modelError && modelList?.length === 0;
   const handleSend = useCallback(async (overrideText?: string) => {
     const raw = overrideText ?? value;
     const msg = raw.trim();
@@ -1354,6 +1355,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     }
     if (submissionBlockedRef.current) return;
     if (rejectsOversizedPrompt(composedMessage, attachedImagesRef.current)) return;
+    // Setup must precede creating a session or handing the draft to the outbox.
+    // Device shell commands and built-ins above can run without a model.
+    if (!shellCommand && missingProvider && isEmbeddedCore() && onOpenProviders) {
+      onOpenProviders();
+      return;
+    }
     const key = draftKeyRef.current;
     const images = attachedImagesRef.current.length ? attachedImagesRef.current : undefined;
     const recovery = { text: msg, images: images?.map(imageToDraftImage), files: files.length ? files.map(textFileToDraftFile) : undefined, ...(promptOnlyRef.current ? { promptOnly: true } : {}), ...uploadRecovery(attachedUploadsRef.current) };
@@ -1391,7 +1398,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (key) recoverDraft(key, recovery);
       throw error;
     }
-  }, [value, isStreaming, onBuiltinCommand, onSend, outbox, clearInput, clearOnceStored, onAudioUnlock, rejectsOversizedPrompt, rejectsPendingUploads, runBuiltinCommand, sendSideQuestion]);
+  }, [value, isStreaming, onBuiltinCommand, onSend, outbox, clearInput, clearOnceStored, onAudioUnlock, rejectsOversizedPrompt, rejectsPendingUploads, runBuiltinCommand, sendSideQuestion, missingProvider, onOpenProviders]);
   const {
     isRecording,
     isPaused,
@@ -2495,7 +2502,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       style={{
         flexShrink: 0,
         background: "transparent",
-        padding: "0 16px calc(8px + env(safe-area-inset-bottom))",
+        padding: isMobile ? "0 12px calc(10px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))" : "0 16px calc(8px + env(safe-area-inset-bottom))",
       }}
     >
       <ConfirmDialog
@@ -3395,7 +3402,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               flexDirection: "column",
               background: btwMode ? "color-mix(in srgb, var(--accent) 8%, var(--bg-composer))" : "var(--shell-bg, transparent)",
               border: "none",
-              padding: "12px 14px 10px",
+              padding: isMobile ? "12px 10px 8px" : "12px 14px 10px",
               boxShadow: "none",
             } as React.CSSProperties}
           >
@@ -3652,7 +3659,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               )}
             </div>
             {leadingToolbarSlot}
-            {!modelsLoading && !modelError && !currentName && modelList?.length === 0 && onOpenProviders && (
+            {missingProvider && !currentName && onOpenProviders && (
               <button type="button" onClick={onOpenProviders} className="composer-add-provider ui-focus-ring">
                 <KeyRound size={14} aria-hidden="true" />
                 <span>{t("chatInput.addProviders")}</span>

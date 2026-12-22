@@ -1175,6 +1175,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "cc",
  "chrono",
  "dirs 5.0.1",
  "flate2",

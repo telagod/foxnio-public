@@ -3081,5 +3081,21 @@
   "hostResources.loadFailed": "无法加载主机资源。",
   "hostResources.unavailable": "不可用",
   "hostResources.unknownHost": "此主机已不再关联。",
-  "hostResources.lowWarning": "有主机的内存或磁盘空间不足"
+  "hostResources.lowWarning": "有主机的内存或磁盘空间不足",
+  "mobile.nav.label": "主导航",
+  "mobile.nav.chat": "对话",
+  "mobile.nav.workspaces": "工作区",
+  "mobile.nav.tools": "工具",
+  "mobile.nav.settings": "设置",
+  "mobile.welcome": "今天想做点什么？",
+  "commandPalette.tabMessages": "消息",
+  "commandPalette.messagePlaceholder": "搜索消息正文…",
+  "commandPalette.localScope": "仅搜索当前服务器上的消息",
+  "commandPalette.deviceScope": "仅搜索此设备上的消息",
+  "commandPalette.skipped": "已跳过 {count} 个文件",
+  "commandPalette.searchExpired": "结果已过期，请重新搜索。",
+  "commandPalette.searchBusy": "搜索繁忙，请稍后再试。",
+  "commandPalette.messageLimit": "搜索内容请控制在 200 个字符内。",
+  "commandPalette.notOnBranch": "当前对话分支中没有这条消息。",
+  "commandPalette.sessionGone": "该会话已不可用。"
 }

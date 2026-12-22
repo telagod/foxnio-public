@@ -37,7 +37,7 @@ export function FoxBrainPanel({
     <div className="fox-wb-panel" data-testid="fox-brain-panel">
       <div className="fox-wb-section">
         <div className="fox-wb-header">
-          <div className="fox-wb-title">{t("fox.brain.briefingTitle")}</div>
+          <div className="fox-wb-title">{t(isEmbeddedCore() ? "fox.primary.local" : "fox.brain.briefingTitle")}</div>
           <div className="fox-wb-controls">
             {onRefreshBriefing && (
               <button
@@ -67,7 +67,11 @@ export function FoxBrainPanel({
           </div>
         </div>
 
-        {items.length === 0 ? (
+        {isEmbeddedCore() && briefing ? (
+          <div className="fox-wb-muted">
+            {t("commandPalette.sessions")} {briefing.counts.totalSessions} · {t("fox.metric.running")} {briefing.counts.running}
+          </div>
+        ) : items.length === 0 ? (
           <div className="fox-wb-muted" data-testid="fox-brain-briefing-empty">
             {t("fox.brain.briefingEmpty")}
           </div>
@@ -126,12 +130,12 @@ export function FoxBrainPanel({
         )}
       </div>
 
-      <FoxMemoryEditor onOpenSettings={isEmbeddedCore() ? undefined : onOpenSettings} />
+      <FoxMemoryEditor showScope={isEmbeddedCore()} onOpenSettings={isEmbeddedCore() ? undefined : onOpenSettings} />
     </div>
   );
 }
 
-export function FoxMemoryEditor({ onOpenSettings }: { onOpenSettings?: () => void }) {
+export function FoxMemoryEditor({ onOpenSettings, showScope }: { onOpenSettings?: () => void; showScope?: boolean }) {
   const { t } = useI18n();
   const [memoryContent, setMemoryContent] = useState("");
   const [memoryLoaded, setMemoryLoaded] = useState(false);
@@ -188,6 +192,7 @@ export function FoxMemoryEditor({ onOpenSettings }: { onOpenSettings?: () => voi
         <div className="fox-wb-title">{t("fox.brain.memoryTitle")}</div>
       </div>
       <div className="fox-brain-memory-box">
+        {showScope && <p className="fox-wb-muted">{t("fox.brain.localMemoryDesc")}</p>}
         <textarea
           className="fox-team-textarea fox-team-textarea-mono ui-focus-ring"
           data-testid="fox-brain-memory-input"

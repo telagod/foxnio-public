@@ -313,7 +313,7 @@ export const RightPanel = memo(function RightPanel({
             flexWrap: isMobile ? "wrap" : "nowrap",
           }}
         >
-          <div style={{ flex: isMobile ? "1 0 100%" : "1 1 0%", overflow: "hidden", minWidth: 0 }}>
+          <div style={{ flex: isMobile && !hideWorkspaceTabs ? "1 0 100%" : "1 1 0%", overflow: "hidden", minWidth: 0 }}>
             <TabBar
               tabs={fileTabs}
               activeTabId={effectiveRightView === "file" ? activeFileTabId ?? "" : ""}

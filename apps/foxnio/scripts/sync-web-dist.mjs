@@ -41,6 +41,7 @@ function bundleShellAssets() {
   cpSync(path.join(shellSrc, "index.html"), path.join(outDir, "index.html"));
   cpSync(path.join(shellSrc, "boot.html"), path.join(outDir, "boot.html"));
   cpSync(path.join(shellSrc, "shell.css"), path.join(outDir, "shell.css"));
+  cpSync(path.join(repoRoot, "public", "icon.svg"), path.join(outDir, "icon.svg"));
 
   for (const entry of ["preferences.ts", "shell.ts", "bridge.ts"]) {
     const entrypoint = path.join(shellSrc, entry);

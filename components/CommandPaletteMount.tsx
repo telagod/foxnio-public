@@ -3,25 +3,27 @@
 import dynamic from "@/lib/dynamic";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "@/lib/types";
+import type { SearchMatchTarget } from "./SessionSearchMatches";
 
-export type CommandPaletteTab = "all" | "sessions" | "archived";
+export type CommandPaletteTab = "all" | "sessions" | "messages" | "archived";
 
 const CommandPalette = dynamic(() => import("./CommandPalette").then((module) => module.CommandPalette));
 
-type Props = {
+export type CommandPaletteProps = {
   onSelectSession: (session: SessionInfo) => void;
   onNewSession: () => void;
   onArchiveRestored?: (sessionId: string) => void;
-  onSearchHighlight?: (query: string) => void;
+  onSearchHighlight?: (query: string, target?: SearchMatchTarget) => void;
+  registerBack?: (close: (() => void) | null) => void;
   currentModel?: string | null;
 };
 
 /**
  * Keeps the unified Search & Archive command palette chunk out of the initial shell.
  * The first Ctrl/Cmd+K or explicit toolbar / View-Archived action mounts it on the
- * requested tab ("all" | "sessions" | "archived"); subsequent opens reuse it.
+ * requested tab. Subsequent opens reuse it.
  */
-export function CommandPaletteMount(props: Props) {
+export function CommandPaletteMount(props: CommandPaletteProps) {
   const [loaded, setLoaded] = useState(false);
   const [openRequest, setOpenRequest] = useState(0);
   const [requestedTab, setRequestedTab] = useState<CommandPaletteTab>("all");
@@ -44,9 +46,8 @@ export function CommandPaletteMount(props: Props) {
   useEffect(() => {
     const onOpenRequest = (event: Event) => {
       const detail = (event as CustomEvent<{ tab?: CommandPaletteTab }>).detail;
-      const nextTab: CommandPaletteTab =
-        detail?.tab === "sessions" || detail?.tab === "archived" ? detail.tab : "all";
-      setRequestedTab(nextTab);
+      const tab = detail?.tab;
+      setRequestedTab(tab === "sessions" || tab === "messages" || tab === "archived" ? tab : "all");
       setLoaded(true);
       setOpenRequest((request) => request + 1);
     };

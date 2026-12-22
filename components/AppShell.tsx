@@ -49,7 +49,7 @@ import { BranchNavigator } from "./BranchNavigator";
 import { CommandPaletteMount } from "./CommandPaletteMount";
 import { FoxBrandButton } from "./FoxBrandButton";
 import FoxnioLogo from "./FoxnioLogo";
-import { ArrowLeft, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, FolderGit2, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, Terminal, Users, Wand2 } from "lucide-react";
+import { ArrowLeft, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, FolderGit2, GitBranch, History, Inbox, ListChecks, Menu, PanelRight, Radio, Search, Server, SquarePen, Terminal, Users, Wand2 } from "lucide-react";
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -142,6 +142,7 @@ import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { SettingsTab } from "./SettingsTabs";
 import { SettingsConfig } from "./SettingsConfig";
+import { MobileNavigation } from "./MobileNavigation";
 import {
   AppUpdateDialog,
   getAppUpdateStageIndex,
@@ -1621,10 +1622,7 @@ export function AppShell({ appName }: { appName: string }) {
     setSettingsTab(null);
     // Re-picking the current conversation still closes/rearms the drawer,
     // without remounting the chat or disturbing its draft.
-    if (isMobile && !isRestore) {
-      setSidebarOpen(false);
-      if (!subagentId) requestAnimationFrame(() => chatInputRef.current?.focus());
-    }
+    if (isMobile && !isRestore) setSidebarOpen(false);
     if (!isRestore && selectedSession && sameSessionTarget(session, selectedSession)) {
       if (childId !== subagentId) {
         setActiveTopPanel(null);
@@ -2532,13 +2530,21 @@ export function AppShell({ appName }: { appName: string }) {
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
+  const [closePalette, setClosePalette] = useState<(() => void) | null>(null);
+  const registerPaletteBack = useCallback((close: (() => void) | null) => setClosePalette(() => close), []);
   const sidebarHistory = useSidebarHistory({
     active: isMobile && (showChat || Boolean(initialSessionId)),
     ready: mobileSidebarReady,
     sidebarOpen,
     setSidebarOpen,
-    panelOpen: rightPanelIsModal,
-    closePanel: closeRightPanel,
+    panelOpen: rightPanelIsModal || Boolean(closePalette || settingsTab || childId),
+    closePanel: () => {
+      if (closePalette) closePalette();
+      else if (settingsTab) {
+        if (!settingsSearchClearRef.current?.()) setSettingsTab(null);
+      } else if (rightPanelIsModal) closeRightPanel();
+      else if (childId) selectChild(null);
+    },
     url: searchParams.toString(),
   });
   useEffect(() => {
@@ -2551,11 +2557,14 @@ export function AppShell({ appName }: { appName: string }) {
   const [chatSearchQuery, setChatSearchQuery] = useState("");
   // One jump per click: dropped once the chat used it, so reopening that session later starts at the bottom.
   const [searchMatchTarget, setSearchMatchTarget] = useState<SearchMatchTarget | null>(null);
-  const clearSearchMatchTarget = useCallback(() => setSearchMatchTarget(null), []);
-  // The sidebar reports only changes: a pending target belongs to the query it was picked under.
-  const handleSearchQueryChange = useCallback((query: string) => {
-    setChatSearchQuery(query);
+  const clearSearchMatchTarget = useCallback((found: boolean) => {
     setSearchMatchTarget(null);
+    if (!found) toast.info(t("commandPalette.notOnBranch"));
+  }, [t]);
+  // The sidebar reports only changes: a pending target belongs to the query it was picked under.
+  const handleSearchQueryChange = useCallback((query: string, target?: SearchMatchTarget) => {
+    setChatSearchQuery(query);
+    setSearchMatchTarget(target ?? null);
   }, []);
   // A target still pending when another session opens must not jump when its own session reopens.
   useEffect(() => {
@@ -3647,6 +3656,7 @@ export function AppShell({ appName }: { appName: string }) {
         }}
       />
       <CommandPaletteMount
+        registerBack={isMobile ? registerPaletteBack : undefined}
         onSelectSession={handleSelectSession}
         onArchiveRestored={handleArchiveRestored}
         onSearchHighlight={handleSearchQueryChange}
@@ -3731,6 +3741,22 @@ export function AppShell({ appName }: { appName: string }) {
     `}
     </style>
     <a href="#main-content" className="skip-link">{t("appShell.skipToContent")}</a>
+    {isMobile && mobileSidebarReady && (
+      <MobileNavigation
+        selected={settingsTab ? "settings" : rightPanelIsModal ? "tools" : sidebarOpen ? "workspaces" : "chat"}
+        onSelect={(tab) => {
+          if (tab === "settings" && settingsTab) {
+            settingsSearchClearRef.current?.();
+            return;
+          }
+          setActiveTopPanel(null);
+          setSessionMenuOpen(false);
+          setSettingsTab(tab === "settings" ? "general" : null);
+          setSidebarOpen(tab === "workspaces");
+          setRightPanelOpen(tab === "tools");
+        }}
+      />
+    )}
     <div className="app-shell-frame" style={{ display: "flex", height: "100%", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg-panel)" }}>
       <div
         ref={primaryShellRef}
@@ -3847,9 +3873,9 @@ export function AppShell({ appName }: { appName: string }) {
                   aria-label={t("appShell.showSidebar")}
                   className="shell-toolbar-btn ui-focus-ring"
                 >
-                  <Menu size={16} strokeWidth={1.8} aria-hidden="true" />
+                  <Menu size={21} strokeWidth={1.8} aria-hidden="true" />
                 </button>
-                {foxBrandButton}
+                {!isViewingPrimaryFox && foxBrandButton}
               </>
             ) : (
               <>
@@ -3897,7 +3923,7 @@ export function AppShell({ appName }: { appName: string }) {
                   containerName: "breadcrumb",
                   display: "flex",
                   alignItems: "center",
-                  justifyContent: isMobile ? "center" : "flex-start",
+                  justifyContent: "flex-start",
                 }}
               >
                 {isViewingPrimaryFox && !isMobile && !isEmbeddedCore() ? (
@@ -3918,12 +3944,8 @@ export function AppShell({ appName }: { appName: string }) {
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 6,
-                    height: 26,
-                    padding: "0 8px",
-                    borderRadius: "var(--radius-control)",
-                    background: "var(--bg-subtle)",
-                    border: "1px solid var(--border)",
-                    fontSize: 11,
+                    maxWidth: "100%",
+                    fontSize: 15,
                     color: "var(--text-muted)",
                     whiteSpace: "nowrap",
                     minWidth: 0,
@@ -3948,8 +3970,8 @@ export function AppShell({ appName }: { appName: string }) {
                         style={{
                           fontWeight: isMobile ? 600 : 400,
                           color: isMobile ? "var(--text)" : "var(--text-muted)",
-                          flexShrink: 0,
-                          maxWidth: isMobile ? 120 : 160,
+                          flexShrink: isMobile ? 1 : 0,
+                          maxWidth: isMobile ? "38%" : 160,
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
@@ -3964,7 +3986,7 @@ export function AppShell({ appName }: { appName: string }) {
                   <span
                     style={{
                       color: "var(--text)",
-                      fontWeight: 500,
+                      fontWeight: isMobile ? 600 : 500,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
@@ -4079,7 +4101,7 @@ export function AppShell({ appName }: { appName: string }) {
                 aria-keyshortcuts="Control+K Meta+K"
                 className="shell-toolbar-btn ui-focus-ring"
               >
-                <Search size={15} strokeWidth={1.8} aria-hidden="true" />
+                <Search size={20} strokeWidth={1.8} aria-hidden="true" />
               </button>
             )}
             {showChat && selectedSession !== null && (
@@ -4151,7 +4173,19 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
             )}
             {!isMobile && <NotificationBell open={notificationsOpen} onOpenChange={setNotificationsOpen} />}
-            {(isMobile || !rightPanelOpen || shellColumns.rightDerivedCollapsed) && (
+            {isMobile && selectedSession && !opensNotifications ? (
+              <button
+                type="button"
+                className="shell-toolbar-btn ui-focus-ring"
+                onClick={() => {
+                  if (isViewingPrimaryFox) void handleStartNewFoxThread();
+                  else handleNewSession(randomUUID(), selectedSession.cwd, selectedSession.hostId, activePoolProject ?? undefined);
+                }}
+                aria-label={t(isViewingPrimaryFox ? "fox.primary.newThread" : "appShell.newSession")}
+              >
+                <SquarePen size={20} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            ) : (isMobile || !rightPanelOpen || shellColumns.rightDerivedCollapsed) && (
               <button
                 type="button"
                 className="shell-toolbar-btn shell-panel-opener ui-focus-ring"
@@ -4173,7 +4207,7 @@ export function AppShell({ appName }: { appName: string }) {
                 title={panelOpenerLabel}
                 aria-label={panelOpenerLabel}
               >
-                <PanelRight size={16} strokeWidth={1.8} aria-hidden="true" />
+                <PanelRight size={isMobile ? 20 : 16} strokeWidth={1.8} aria-hidden="true" />
                 {isMobile && unreadNotifications > 0 && (
                   <span aria-hidden="true" className="panel-opener-badge">
                     {unreadNotifications > 99 ? "99+" : unreadNotifications}

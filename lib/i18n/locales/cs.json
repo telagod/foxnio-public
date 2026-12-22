@@ -2173,5 +2173,21 @@
   "hostResources.loadFailed": "Prostředky hostitelů nelze načíst.",
   "hostResources.unavailable": "Nedostupné",
   "hostResources.unknownHost": "Tento hostitel již není propojen.",
-  "hostResources.lowWarning": "Hostiteli dochází paměť nebo místo na disku"
+  "hostResources.lowWarning": "Hostiteli dochází paměť nebo místo na disku",
+  "mobile.nav.label": "Hlavní navigace",
+  "mobile.nav.chat": "Chat",
+  "mobile.nav.workspaces": "Prostory",
+  "mobile.nav.tools": "Nástroje",
+  "mobile.nav.settings": "Nastavení",
+  "mobile.welcome": "S čím můžu pomoci?",
+  "commandPalette.tabMessages": "Zprávy",
+  "commandPalette.messagePlaceholder": "Hledat v obsahu zpráv…",
+  "commandPalette.localScope": "Jen zprávy na tomto serveru",
+  "commandPalette.deviceScope": "Jen zprávy na tomto zařízení",
+  "commandPalette.skipped": "Přeskočeno souborů {count}",
+  "commandPalette.searchExpired": "Platnost výsledků vypršela. Spusťte hledání znovu.",
+  "commandPalette.searchBusy": "Vyhledávání je vytížené. Zkuste to za chvíli.",
+  "commandPalette.messageLimit": "Zadejte nejvýše 200 znaků.",
+  "commandPalette.notOnBranch": "V aktuální větvi konverzace tato zpráva není.",
+  "commandPalette.sessionGone": "Tato relace již není dostupná."
 }

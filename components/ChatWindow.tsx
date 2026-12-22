@@ -116,7 +116,7 @@ interface Props {
   /** A hit picked in the sidebar for this session: scrolled to and marked current. */
   searchTarget?: SearchMatchTarget | null;
   /** The target was used; the owner drops it so a later remount does not jump again. */
-  onSearchTargetHandled?: () => void;
+  onSearchTargetHandled?: (found: boolean) => void;
   /** Optional FOX / briefing extension rendered in hero & active top slot without unmounting composer. */
   topExtension?: ReactNode;
   /** Suppress default "omp web" / new-session hero intro (used by dedicated Primary FOX Talk view). */
@@ -1133,6 +1133,43 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, newS
   // the minimized pill bar (which keeps composerStatusText below), the
   // bar stays so the status is never hidden.
   const hasStatusHostRow = todoPhases.length > 0 || subagents.length > 0;
+  const heroStarters = isEmptyNew && !hideDefaultHeroIntro && (
+    <div className="hero-starter-chips">
+      {[
+        {
+          key: "explore",
+          icon: <Compass size={13} strokeWidth={1.8} aria-hidden="true" />,
+          title: t("chatWindow.starterExploreTitle"),
+          prompt: t("chatWindow.starterExplorePrompt"),
+        },
+        {
+          key: "review",
+          icon: <GitCompareArrows size={13} strokeWidth={1.8} aria-hidden="true" />,
+          title: t("chatWindow.starterReviewTitle"),
+          prompt: t("chatWindow.starterReviewPrompt"),
+        },
+        {
+          key: "debug",
+          icon: <Bug size={13} strokeWidth={1.8} aria-hidden="true" />,
+          title: t("chatWindow.starterDebugTitle"),
+          prompt: t("chatWindow.starterDebugPrompt"),
+        },
+      ].map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          className="hero-starter-chip ui-focus-ring"
+          onClick={() => {
+            composerRef.current?.insertText(item.prompt);
+            composerRef.current?.focus();
+          }}
+        >
+          {item.icon}
+          <span>{item.title}</span>
+        </button>
+      ))}
+    </div>
+  );
   const chatInputElement = (
     <ChatInput
       draftIdentityMove={composerIdentityMove}
@@ -1364,6 +1401,7 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, newS
                 </button>
               </div>
             )}
+            {isMobile && heroStarters}
             {hostBanner}
             <NoticeShelf notices={notices} onDismiss={dismissNotice} align="right" />
             <ComposerPanels todoPhases={[]} subagents={[]} onSelectSubagent={openSubagent} btw={btwPanel} />
@@ -1617,45 +1655,9 @@ export function ChatWindow({ session, selectedSubagentId, onSelectSubagent, newS
         <div key="resident-composer-input" ref={hiddenComposerRef} style={{ display: !isEmptyNew && askOpen ? "none" : "contents" }}>{chatInputElement}</div>
       </div>
 
-      {isEmptyNew && (
+      {isEmptyNew && !isMobile && (
         <div key="hero-bottom-spacer" className="chat-hero-bottom-spacer" style={{ flex: "1 1 0%", minHeight: 0 }}>
-          {!hideDefaultHeroIntro && (
-            <div className="hero-starter-chips">
-              {[
-                {
-                  key: "explore",
-                  icon: <Compass size={13} strokeWidth={1.8} aria-hidden="true" />,
-                  title: t("chatWindow.starterExploreTitle"),
-                  prompt: t("chatWindow.starterExplorePrompt"),
-                },
-                {
-                  key: "review",
-                  icon: <GitCompareArrows size={13} strokeWidth={1.8} aria-hidden="true" />,
-                  title: t("chatWindow.starterReviewTitle"),
-                  prompt: t("chatWindow.starterReviewPrompt"),
-                },
-                {
-                  key: "debug",
-                  icon: <Bug size={13} strokeWidth={1.8} aria-hidden="true" />,
-                  title: t("chatWindow.starterDebugTitle"),
-                  prompt: t("chatWindow.starterDebugPrompt"),
-                },
-              ].map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className="hero-starter-chip ui-focus-ring"
-                  onClick={() => {
-                    composerRef.current?.insertText(item.prompt);
-                    composerRef.current?.focus();
-                  }}
-                >
-                  {item.icon}
-                  <span>{item.title}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {heroStarters}
         </div>
       )}
       </div>

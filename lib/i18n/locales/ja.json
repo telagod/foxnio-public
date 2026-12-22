@@ -3081,5 +3081,21 @@
   "hostResources.loadFailed": "ホストのリソースを読み込めませんでした。",
   "hostResources.unavailable": "利用不可",
   "hostResources.unknownHost": "このホストはリンクされていません。",
-  "hostResources.lowWarning": "ホストのメモリまたはディスク容量が不足しています"
+  "hostResources.lowWarning": "ホストのメモリまたはディスク容量が不足しています",
+  "mobile.nav.label": "メインナビゲーション",
+  "mobile.nav.chat": "チャット",
+  "mobile.nav.workspaces": "ワークスペース",
+  "mobile.nav.tools": "ツール",
+  "mobile.nav.settings": "設定",
+  "mobile.welcome": "何をお手伝いしましょうか？",
+  "commandPalette.tabMessages": "メッセージ",
+  "commandPalette.messagePlaceholder": "メッセージ内を検索…",
+  "commandPalette.localScope": "このサーバーのメッセージのみ",
+  "commandPalette.deviceScope": "このデバイスのメッセージのみ",
+  "commandPalette.skipped": "スキップしたファイル数 {count}",
+  "commandPalette.searchExpired": "結果の有効期限が切れました。再検索してください。",
+  "commandPalette.searchBusy": "検索が混み合っています。少し待ってから再試行してください。",
+  "commandPalette.messageLimit": "200 文字以内で入力してください。",
+  "commandPalette.notOnBranch": "このメッセージは現在の会話ブランチにありません。",
+  "commandPalette.sessionGone": "このセッションは利用できません。"
 }
