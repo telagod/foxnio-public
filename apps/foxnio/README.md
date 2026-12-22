@@ -74,7 +74,8 @@ On Android and iOS, Foxnio runs the Rust engine in `src-tauri/src/mobile_core/` 
 
 - **Models & Providers** supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Gemini. Choose a preset or configure a compatible endpoint. A model role can specify a thinking level, for example `provider/model:high`.
 - **Safety & Permissions** controls approvals for model tool calls. The default YOLO mode automatically approves calls. Choose **Always ask** to review file changes, shell commands and external requests, or **Allow writes** to permit local edits. The Bash override takes priority. The built-in shell and Git commands run in process and support a subset of desktop operations.
-- **Conversations** support text drafts across restarts, queued follow-ups, steering, content search, editing and branching. FOX memory is included only in requests from the FOX workspace.
+- **Conversations** support drafts across restarts, pinned sessions, queues, steering, editing and branching. In Search, select **Messages** to find text on the current device or server. Selecting a result highlights the message on the active branch. FOX memory goes only to the selected model for chats in the FOX workspace.
+- **Navigation** uses Android Material and iOS UIKit tab bars on phones. Chat, Workspaces, Tools and Settings stay available when switching between the on-device core and a paired server.
 - **Usage** counts provider-reported tokens in local sessions. Costs are estimates based on known rates. Copied branch history is counted once.
 - **System & Hosts** opens the connection manager. Pair with a desktop or cloud server to use its OMP runtime, workspaces, extensions and multi-agent features.
 
@@ -93,7 +94,9 @@ npm run build:ios
 
 ## Open-Source CI/CD Release Secrets (Optional Signing)
 
-Push a tag matching `app-v*` (or trigger `.github/workflows/release-apps.yml` manually) to build all 5 platforms automatically. Without signing secrets, CI still produces Linux/Windows/macOS/Android APK and iOS Simulator artifacts; add these GitHub repository secrets when publishing signed store/notarized releases:
+Run `.github/workflows/release-apps.yml` manually to check all five platform builds without publishing. Pushing an `app-v<version>` tag also creates a GitHub release with installers, standalone servers and SHA-256 checksums. Without Android signing credentials, the release remains a draft. Replace the unsigned APK with a signed APK and regenerate `SHA256SUMS.txt` before publishing. Without Apple credentials the iOS package runs on the Apple Silicon simulator only.
+
+The workflow accepts these signing secrets.
 
 - **Android**: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
 - **macOS / iOS**: `APPLE_SIGNING_IDENTITY`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_PROVISIONING_PROFILE`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`

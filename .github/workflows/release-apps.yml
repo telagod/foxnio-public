@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test-core:
@@ -30,11 +30,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
 
+      - name: Verify app release version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$(node -p 'require("./apps/foxnio/package.json").version')" = "$version"
+          test "$(node -p 'require("./apps/foxnio/src-tauri/tauri.conf.json").version')" = "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "app-v$version"
+          fi
+
       - name: Install npm deps & run ompweb checks
         run: |
           npm ci
           npm run typecheck
-          ./node_modules/.bin/bun test --parallel ./lib/app-auth.test.mjs ./lib/web-auth.test.mjs ./lib/app-info-route.test.mjs ./server/routes.test.ts ./lib/i18n.test.mjs
+          ./node_modules/.bin/bun test --parallel ./lib/app-auth.test.mjs ./lib/web-auth.test.mjs ./lib/app-info-route.test.mjs ./server/routes.test.ts ./lib/i18n.test.mjs ./components/CommandPalette.test.mjs ./components/SettingsModal.test.mjs ./components/ChatInput.shell.test.mjs ./components/MobileNavigation.test.mjs
           npm run build
 
       - name: Typecheck shell & sync web-dist
@@ -91,7 +100,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version 2.11.2 --locked
 
       - name: Build ompweb SPA, sync app web-dist, & bundle desktop omp runtime
         run: |
@@ -109,7 +118,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: node scripts/build-desktop.mjs --target ${{ matrix.target }}
+        run: node scripts/build-desktop.mjs --ci --target ${{ matrix.target }}
 
       - name: Check both bundled programs after AppImage packaging
         if: runner.os == 'Linux'
@@ -123,7 +132,21 @@ jobs:
             )
           done
 
-      - name: Upload Desktop Installers
+      - name: Verify desktop installer and server archive
+        shell: bash
+        run: |
+          bundle=apps/foxnio/src-tauri/target/${{ matrix.target }}/release/bundle
+          case "$RUNNER_OS" in
+            Linux) test -s "$bundle"/deb/*.deb; test -s "$bundle"/rpm/*.rpm ;;
+            Windows) test -s "$bundle"/nsis/*.exe; test -s "$bundle"/msi/*.msi ;;
+            macOS) test -s "$bundle"/dmg/*.dmg ;;
+          esac
+          shopt -s nullglob
+          archives=(release/ompweb-*.tar.gz release/ompweb-*.zip)
+          test "${#archives[@]}" -eq 1
+          npx bun scripts/check-host-release-archive.ts "${archives[0]}"
+
+      - name: Upload Desktop Installers & Server
         uses: actions/upload-artifact@v4
         with:
           name: foxnio-desktop-${{ matrix.target }}
@@ -134,6 +157,8 @@ jobs:
             apps/foxnio/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
             apps/foxnio/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             apps/foxnio/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            release/ompweb-*.tar.gz
+            release/ompweb-*.zip
           if-no-files-found: error
 
   build-android:
@@ -168,7 +193,7 @@ jobs:
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version 2.11.2 --locked
 
       - name: Build ompweb SPA & init Android project
         run: |
@@ -220,11 +245,18 @@ jobs:
             done
           done
 
+      - name: Name universal APK
+        run: |
+          version=$(node -p 'require("./apps/foxnio/package.json").version')
+          suffix=-unsigned
+          if [[ "$SIGN_ANDROID" == true ]]; then suffix=; fi
+          mv apps/foxnio/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk "FOXNIO_${version}_universal${suffix}.apk"
+
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: foxnio-android
-          path: apps/foxnio/src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk
+          path: FOXNIO_*_universal*.apk
           if-no-files-found: error
 
   build-ios:
@@ -248,7 +280,7 @@ jobs:
           workspaces: apps/foxnio/src-tauri
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version 2.11.2 --locked
 
       - name: Build ompweb SPA & init iOS project
         run: |
@@ -273,11 +305,20 @@ jobs:
         if: env.SIGN_IOS != 'true'
         working-directory: apps/foxnio
         run: |
-          cargo tauri ios build --ci --target aarch64-sim --no-sign --debug
+          cargo tauri ios build --ci --target aarch64-sim --no-sign
           mkdir -p dist-ios
           APP_PATH="$(find src-tauri/gen/apple/build -type d -iname 'foxnio.app' -print -quit)"
           test -n "$APP_PATH"
-          ditto -c -k --keepParent "$APP_PATH" dist-ios/Foxnio-ios-simulator.app.zip
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$APP_PATH/Info.plist")" = iPhoneSimulator
+          bundle=$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$APP_PATH"
+          started=$(xcrun simctl launch "$device" "$bundle")
+          sleep 8
+          kill -0 "${started##* }"
+          xcrun simctl terminate "$device" "$bundle"
+          ditto -c -k --keepParent "$APP_PATH" dist-ios/FOXNIO_iOS_Simulator_arm64.app.zip
 
       - name: Upload iOS Artifact
         uses: actions/upload-artifact@v4
@@ -289,7 +330,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish Open-Source Multi-Platform Release
+    name: Package Foxnio Release
+    permissions:
+      contents: write
     needs: [build-desktop, build-android, build-ios]
     if: startsWith(github.ref, 'refs/tags/app-v')
     runs-on: ubuntu-24.04
@@ -301,7 +344,10 @@ jobs:
       - name: Flatten artifacts & compute SHA256SUMS
         run: |
           mkdir -p release-upload
-          find release-artifacts -type f -exec mv -t release-upload {} +
+          while IFS= read -r -d '' file; do
+            test ! -e "release-upload/${file##*/}"
+            mv "$file" release-upload/
+          done < <(find release-artifacts -type f -print0)
           cd release-upload
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -311,8 +357,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" release-upload/* \
+          # Hold the release until a maintainer signs and replaces the unsigned APK.
+          draft=false
+          if compgen -G "release-upload/*-unsigned.apk" > /dev/null; then draft=true; fi
+          gh release create "$TAG" release-upload/* --verify-tag \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Foxnio App $TAG" \
+            --title "Foxnio ${TAG#app-v}" \
             --notes "Cross-platform Foxnio App installers and mobile packages (Windows, macOS, Linux, Android, iOS)." \
-            --draft=false
+            --draft="$draft"

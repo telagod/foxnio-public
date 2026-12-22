@@ -1,6 +1,11 @@
 import { execFileSync } from "node:child_process";
 
 const env = { ...process.env };
+// Actions expands unavailable secrets to empty strings. Tauri treats an empty
+// signing identity as a request to sign, including on an unsigned build.
+for (const key of ["APPLE_SIGNING_IDENTITY", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]) {
+  if (env[key] === "") delete env[key];
+}
 if (process.platform === "linux") {
   // linuxdeploy's bundled patchelf corrupts Bun executables when rewriting RPATH.
   // Use the system tool and keep the compiled payloads intact.
