@@ -124,7 +124,14 @@ async function replaceStaleHost(running: HostControlStatus): Promise<boolean> {
   }
   const deadline = Date.now() + 4_000;
   while (Date.now() < deadline) {
-    if (!isProcessAlive(running.pid) && (await probe()) === null) return true;
+    if (!isProcessAlive(running.pid)) {
+      // A terminating Windows pipe may accept a connection and close it before the descriptor disappears.
+      try {
+        return (await probe()) === null;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") throw error;
+      }
+    }
     await sleep(150);
   }
   if ((await probe()) === null) return true;

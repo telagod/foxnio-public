@@ -279,6 +279,7 @@ export async function requestHostControl(value: HostControlCommand, agentDir = g
     });
     socket.once("end", () => {
       try {
+        if (!text) throw Object.assign(new Error("Host control connection closed without a response"), { code: "ECONNRESET" });
         const reply = JSON.parse(text);
         if (!reply?.ok) throw Object.assign(new Error(reply?.error?.message || "Host control failed"), { code: reply?.error?.code });
         const status = reply.status;
