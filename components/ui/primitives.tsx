@@ -74,11 +74,12 @@ export function Dialog({ open, onOpenChange, children }: {
   );
 }
 
-export function DialogContent({ children, className, style, ariaLabel }: {
+export function DialogContent({ children, className, style, ariaLabel, initialFocus }: {
   children: React.ReactNode;
   className?: string;
   style?: React.CSSProperties;
   ariaLabel?: string;
+  initialFocus?: React.RefObject<HTMLElement | null>;
 }) {
   return (
     <BaseDialog.Portal>
@@ -91,6 +92,7 @@ export function DialogContent({ children, className, style, ariaLabel }: {
         }}
       />
       <BaseDialog.Popup
+        initialFocus={initialFocus}
         aria-label={ariaLabel}
         className={className}
         style={{

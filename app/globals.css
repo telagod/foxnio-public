@@ -17915,6 +17915,7 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
     font-size: 13px;
   }
   .dsh-candidate-row { justify-content: flex-start; border-radius: 0; }
+  .dsh-candidate-toolbar .providers-search-input { min-height: 44px; font-size: 16px; }
   .dsh-candidate-id { min-width: 0; overflow-wrap: anywhere; }
   .dsh-editor-actions > button { flex: 1 auto; font-size: 14px; }
   .dsh-model-entry { padding: 10px; border-radius: 14px; }
@@ -17960,4 +17961,26 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
   .fox-wb-header .fox-briefing-icon-btn { min-width: 40px; min-height: 40px; }
   .right-panel-toolbar .tabbar-tab { font-size: 14px !important; gap: 6px !important; }
   .right-panel-toolbar .tabbar-tab > svg { width: 16px; height: 16px; }
+}
+
+/* A landscape Android keyboard can leave only 120px for the entire WebView.
+   Keep the text and send action together until the keyboard closes. */
+@media (orientation: landscape) and (max-height: 240px) {
+  html[data-foxnio-ime] .app-shell-primary:has(.chat-input-shell:focus-within) .shell-topbar,
+  html[data-foxnio-ime] .chat-window-layout:has(.chat-input-shell:focus-within)
+    :is(.chat-hero-stage, .chat-hero-bottom-spacer, .composer-minimize-handle) { display: none !important; }
+  html[data-foxnio-ime] .chat-window-layout:has(.chat-input-shell:focus-within) { justify-content: end; }
+  html[data-foxnio-ime] .chat-input-shell { padding-block: 4px !important; }
+  html[data-foxnio-ime] .composer-toolbar { margin-top: 0 !important; }
+  html[data-foxnio-ime] .composer-primary-action.composer-send-btn {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+  html[data-foxnio-ime] .composer-textarea {
+    display: block;
+    min-height: 24px !important;
+    max-height: clamp(24px, 100dvh - 72px, 96px) !important;
+  }
 }

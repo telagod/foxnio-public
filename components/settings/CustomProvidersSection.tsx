@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Check as CheckIcon,
@@ -16,6 +16,7 @@ import {
 import { Check as FormCheck, ConfirmDialog, SecretInput } from "@/components/ui/field";
 import { Dialog, DialogContent, DialogTitle, ThemedSelect } from "@/components/ui/primitives";
 import { isEmbeddedCore } from "@/lib/foxnio-runtime";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import {
@@ -299,6 +300,8 @@ function CustomModelListEditor({
   const [testStates, setTestStates] = useState<Map<number, ModelTestState>>(() => new Map());
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const mobile = useIsMobile();
+  const listRef = useRef<HTMLUListElement>(null);
   const [candidates, setCandidates] = useState<DiscoveredCandidate[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [candidateFilter, setCandidateFilter] = useState("");
@@ -789,6 +792,7 @@ function CustomModelListEditor({
       <Dialog open={candidates !== null} onOpenChange={(open) => { if (!open) setCandidates(null); }}>
         <DialogContent
           ariaLabel={t("modelsConfig.fetchTitle")}
+          initialFocus={mobile ? listRef : undefined}
           style={{
             width: 520,
             maxWidth: "calc(100vw - 24px)",
@@ -820,7 +824,7 @@ function CustomModelListEditor({
               {t(allVisiblePicked ? "modelsConfig.fetchDeselectAll" : "modelsConfig.fetchSelectAll")}
             </button>
           </div>
-          <ul className="dsh-candidate-list">
+          <ul className="dsh-candidate-list" ref={listRef} tabIndex={-1}>
             {visibleCandidates.map((candidate) => {
               const alreadyAdded = existingIds.has(candidate.id);
               return (
