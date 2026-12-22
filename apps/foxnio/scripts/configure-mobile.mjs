@@ -44,6 +44,12 @@ function configureAndroid() {
     manifest = manifest.replace("<activity", '<activity android:windowSoftInputMode="adjustResize"');
   }
 
+  // Keep the live WebView and its per-tab drafts when display settings change.
+  manifest = manifest.replace(/android:configChanges="([^"]+)"/, (_, changes) => {
+    const flags = new Set([...changes.split("|"), "fontScale", "fontWeightAdjustment", "density"]);
+    return `android:configChanges="${[...flags].join("|")}"`;
+  });
+
   for (const perm of [
     "android.permission.INTERNET",
     "android.permission.POST_NOTIFICATIONS",

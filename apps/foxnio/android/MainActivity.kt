@@ -2,11 +2,13 @@ package dev.foxnio.client
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import android.view.View
+import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,11 +20,13 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.IOException
+import kotlin.math.roundToInt
 import org.json.JSONException
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation = true
+    private var webSettings: WebSettings? = null
 
     // The system grants access to the single document chosen by the user.
     private var pendingImage: Pair<ByteArray, JavaScriptReplyProxy>? = null
@@ -53,6 +57,12 @@ class MainActivity : TauriActivity() {
         super.onCreate(savedInstanceState)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // WebView reads the system font scale only when it is created.
+        webSettings?.textZoom = (newConfig.fontScale * 100).roundToInt()
+    }
+
     override fun onWebViewHistoryChanged(webView: WebView) {
         super.onWebViewHistoryChanged(webView)
         // Android can recreate the WebView with its original single-use launch URL.
@@ -66,6 +76,7 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
+        webSettings = webView.settings
         // Older system WebViews keep the full layout viewport when the IME opens.
         // Size the content once here and pass only unused insets to the WebView.
         val content = findViewById<View>(android.R.id.content)
