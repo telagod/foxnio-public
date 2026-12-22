@@ -107,6 +107,29 @@ test("a toast without an action keeps the default cursor", () => {
   assert.equal(document.querySelector(".toast-card").style.cursor, "");
 });
 
+test("the mobile notification list clears its own toasts and stays unobstructed as entries arrive", () => {
+  render(React.createElement(ToastProvider, null));
+  const hook = renderHook((open) => useNotifications({
+    sessionId: null, locale: "en", onOpenSession() {}, inboxOpen: open,
+  }), { initialProps: false });
+  const deliver = (sessionName) => act(() => {
+    deliverNotification({ kind: "toast", event: { type: "completed", sessionId: "local", sessionName } });
+  });
+  const visible = (text) => Array.from(document.querySelectorAll(".toast-card:not([data-ending-style])"))
+    .some((card) => card.textContent.includes(text));
+  act(() => { toast.error("Keep this save error"); });
+  deliver("First task");
+  assert.equal(visible("First task"), true);
+  hook.rerender(true);
+  assert.equal(visible("First task"), false);
+  deliver("Next task");
+  assert.equal(visible("Next task"), false);
+  assert.equal(visible("Keep this save error"), true);
+  hook.rerender(false);
+  deliver("Final task");
+  assert.equal(visible("Final task"), true);
+});
+
 test("a session notification toast opens its session from a card click; one without a session does not", () => {
   const sessions = [];
   render(React.createElement(ToastProvider, null));

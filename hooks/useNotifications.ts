@@ -41,7 +41,14 @@ export function useNotificationPrefs() {
  * `sessionId` is the session whose chat is on screen (null while Settings or
  * another view covers it).
  */
-export function useNotifications({ sessionId, locale, onOpenSession }: { sessionId: string | null; locale: string; onOpenSession: (sessionId: string, hostId?: string) => void }) {
+export function useNotifications({ sessionId, locale, onOpenSession, inboxOpen = false }: {
+  sessionId: string | null;
+  locale: string;
+  onOpenSession: (sessionId: string, hostId?: string) => void;
+  inboxOpen?: boolean;
+}) {
+  const local = isEmbeddedCore();
+  const reportPresence = useNotificationPrefs().enabled || !local;
   const openRef = useRef(onOpenSession);
   useEffect(() => {
     openRef.current = onOpenSession;
@@ -49,7 +56,7 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
 
   // Presence: visible and recently used. Reported on every change, plus a keep-alive.
   useEffect(() => {
-    if (isEmbeddedCore()) return;
+    if (!reportPresence) return;
     let lastInput = Date.now();
     let reported: boolean | null = null;
     const present = () => document.visibilityState === "visible" && Date.now() - lastInput < IDLE_AFTER_MS;
@@ -83,7 +90,7 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [sessionId]);
+  }, [sessionId, reportPresence]);
 
   // Pushes are written in the device's language.
   useEffect(() => {
@@ -98,10 +105,10 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
   useEffect(() => {
     if (!hasStoredNotificationPrefs()) return;
     void (async () => {
-      const pushActive = getNotificationPrefs().enabled && (await ensurePushSubscription().catch(() => false));
+      const pushActive = !local && getNotificationPrefs().enabled && (await ensurePushSubscription().catch(() => false));
       if (!pushActive) await syncNotificationDevice();
     })().catch(() => {});
-  }, []);
+  }, [local]);
 
   // The persisted Notifications list: loaded now and whenever the tab comes back, which brings read marks and removals from other devices.
   useEffect(() => {
@@ -113,20 +120,33 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
+  // On a phone the toast covers the very entry the user is trying to open.
+  // Leave unrelated toasts (for example a failed save) alone.
+  const viewingInbox = useRef(inboxOpen);
+  const shown = useRef(new Map<string, string | undefined>());
+  useEffect(() => {
+    viewingInbox.current = inboxOpen;
+    if (!inboxOpen) return;
+    for (const tag of shown.current.keys()) toast.close(tag);
+    shown.current.clear();
+  }, [inboxOpen]);
+
   // Delivery to this tab and notification clicks. Every open goes through
   // OPEN_SESSION_EVENT, so listeners such as the bell popover see each one.
   useEffect(() => {
     const openSession = (sessionId: string) => window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: sessionId }));
     // Request id of the toast each tag currently shows. A retraction names the
     // request it closes, so a toast replaced by the next dialog of that tag stays.
-    const toastRequests = new Map<string, string | undefined>();
+    const toastRequests = shown.current;
     const showToast = (rendered: RenderedNotification, type: NotificationEvent["type"], requestId?: string) => {
+      if (viewingInbox.current) return;
       const show = type === "error" ? toast.error : toast.info;
       const target = rendered.sessionId;
       toastRequests.set(rendered.tag, requestId);
       // The whole card opens the session (click, tap, or Enter on the focused card); following it is reading it.
       show(rendered.title, rendered.body, {
         id: rendered.tag,
+        onClose: () => { toastRequests.delete(rendered.tag); },
         onClick: target ? () => {
           notificationHistory.markRead(rendered.tag);
           openSession(target);
@@ -151,7 +171,6 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
     // next dialog for the same tag is already shown, and that one stays.
     const dismiss = async (tag: string, requestId: string) => {
       if (toastRequests.get(tag) === requestId) {
-        toastRequests.delete(tag);
         toast.close(tag);
       }
       try {
@@ -193,6 +212,10 @@ export function useNotifications({ sessionId, locale, onOpenSession }: { session
       try {
         const frame: unknown = JSON.parse(data);
         if (!isRecord(frame)) return;
+        if (frame.type === "notification-history-changed") {
+          void notificationHistory.load();
+          return;
+        }
         if (frame.type === "notification-dismiss") {
           if (typeof frame.tag === "string" && frame.tag && typeof frame.requestId === "string" && frame.requestId) {
             void dismiss(frame.tag, frame.requestId);

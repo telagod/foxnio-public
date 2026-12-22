@@ -1512,6 +1512,20 @@ impl EmbeddedStorage {
         Ok(true)
     }
 
+    pub(super) fn notification_history(&self) -> Result<Vec<Value>, String> {
+        self.read_config(self.web_dir.join("notification-history.json"))
+    }
+
+    pub(super) fn update_notifications(&self, edit: impl FnOnce(&mut Vec<Value>) -> bool) -> Result<(), String> {
+        let _guard = self.io_lock.lock().unwrap();
+        let mut entries = self.notification_history()?;
+        if edit(&mut entries) {
+            let bytes = serde_json::to_vec(&entries).map_err(|e| format!("serialize notifications: {e}"))?;
+            self.write_private_file(&self.web_dir.join("notification-history.json"), &bytes)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn session_pins(&self) -> Result<Vec<String>, String> {
         let path = self.web_dir.join("session-pins.json");
         let bytes = match fs::read(path) {

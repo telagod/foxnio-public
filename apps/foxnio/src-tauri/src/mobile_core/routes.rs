@@ -99,9 +99,7 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
         .route("/api/fox/rules", any(empty_list_wrapper))
         .route("/api/fox/approvals", any(empty_list_wrapper))
         .route("/api/fox/missions", any(empty_list_wrapper))
-        .route("/api/notifications/history", get(empty_notifications))
-        .route("/api/notifications/settings", get(noop_ok).put(noop_ok))
-        .route("/api/notifications/subscriptions", any(noop_ok))
+        .merge(super::notifications::routes())
         .route("/api/skills", get(empty_items))
         .route("/api/plugins", get(empty_plugins))
         .route("/api/mcp", get(empty_mcp))
@@ -115,7 +113,7 @@ pub fn build_embedded_router(core: Arc<EmbeddedOmpCore>) -> Router {
         .with_state(core)
 }
 
-fn err_resp(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(super) fn err_resp(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (
         status,
         Json(json!({ "error": message.into(), "code": code })),
@@ -1662,10 +1660,6 @@ async fn fox_settings_default() -> Json<Value> {
 
 async fn empty_list_wrapper() -> Json<Value> {
     Json(json!({ "items": [], "rules": [], "routines": [], "approvals": [], "missions": [] }))
-}
-
-async fn empty_notifications() -> Json<Value> {
-    Json(json!({ "history": [], "items": [] }))
 }
 
 async fn empty_items() -> Json<Value> {

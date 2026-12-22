@@ -279,6 +279,17 @@ impl EventHub {
         }
     }
 
+    pub(super) fn emit_notification(&self, payload: &Value) {
+        let conns = self.connections.lock().unwrap();
+        for conn in conns.values() {
+            for (sub_id, entry) in &conn.subscriptions {
+                if matches!(entry.channel_kind, ChannelKey::Notifications(_)) {
+                    let _ = conn.tx.send(format_sse_frame(sub_id, payload));
+                }
+            }
+        }
+    }
+
     pub fn emit_hosts_event(&self, payload: &Value) {
         let conns = self.connections.lock().unwrap();
         for conn in conns.values() {

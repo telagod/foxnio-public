@@ -37,6 +37,10 @@ impl App {
         let res = self.core.router().oneshot(req).await.unwrap();
         assert_eq!(res.status(), status, "{method} {path}");
         let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        if status == 204 {
+            assert!(bytes.is_empty());
+            return Value::Null;
+        }
         serde_json::from_slice(&bytes).unwrap()
     }
 
@@ -1013,9 +1017,80 @@ async fn responses_stream_replays_images_reasoning_and_tools_only_after_completi
 }
 
 #[tokio::test]
+async fn local_notifications_follow_visibility_and_keep_read_marks_on_restart() {
+    let mut app = App::new();
+    let history = "notifications/history";
+    let storage = &app.core.storage;
+    let id = storage.create_session(&storage.default_cwd, None, None, None, Some("Work"), None).unwrap();
+    let live = app.core.agent.ensure_live(&id).unwrap();
+    app.core.agent.notify(&live, "completed", None);
+    assert_eq!(app.get(history).await["entries"], json!([]));
+    app.request("PUT", "notifications/devices", json!({
+        "prefs":{"enabled":true,"types":{"completed":true,"input":false,"error":true}}
+    }), 200).await;
+    for (seq, visible) in [(2, true), (1, false)] {
+        app.request("POST", "notifications/presence", json!({
+            "clientId":"local", "seq":seq, "visible":visible, "sessionId":id
+        }), 204).await;
+    }
+    app.core.agent.notify(&live, "completed", None);
+    app.core.agent.notify(&live, "input", Some(&json!({"id":"disabled"})));
+    app.request("POST", "notifications/presence", json!({
+        "clientId":"local", "seq":3, "visible":false, "sessionId":id
+    }), 204).await;
+    app.core.agent.notify(&live, "error", None);
+    app.core.agent.notify(&live, "error", None);
+    let entries = app.get(history).await["entries"].take();
+    assert_eq!(entries.as_array().unwrap().len(), 2);
+    assert_eq!(entries[0]["id"], format!("{id}:error"));
+    assert_eq!(entries[0]["read"], false);
+    assert_eq!(entries[1]["event"]["sessionName"], "Work");
+    assert_eq!(entries[1]["read"], true);
+    for body in [json!({"ids":[42]}), json!({"ids": vec!["x";101]}), json!({"ids":["x".repeat(257)]})] {
+        assert_eq!(app.request("PATCH", history, body, 400).await["code"], "invalid_history_request");
+    }
+    app.request("PATCH", history, json!({"ids":[], "pad":"x".repeat(40_000)}), 413).await;
+    app.request("DELETE", history, json!({"all":1}), 400).await;
+    assert_eq!(app.get(history).await["entries"], entries);
+    app.request("PATCH", history, json!({"ids":[entries[0]["id"]]}), 200).await;
+    app.reopen();
+    assert_eq!(app.get(history).await["entries"][0]["read"], true);
+    app.request("DELETE", &format!("{history}?id={id}%3Aerror"), Value::Null, 200).await;
+    assert_eq!(app.get(history).await["entries"], json!([entries[1]]));
+    app.request("DELETE", "notifications/history?all=1", Value::Null, 200).await;
+    assert_eq!(app.get(history).await["entries"], json!([]));
+}
+
+#[tokio::test]
+async fn local_notifications_keep_the_newest_hundred_and_stop_when_disabled() {
+    let app = App::new();
+    let storage = &app.core.storage;
+    let preferences = |enabled| json!({"prefs":{"enabled":enabled,"types":{"completed":true}}});
+    app.request("PUT", "notifications/devices", preferences(true), 200).await;
+    for index in 0..=100 {
+        let id = storage.create_session(&storage.default_cwd, None, None, None, Some(&index.to_string()), None).unwrap();
+        let live = app.core.agent.ensure_live(&id).unwrap();
+        app.core.agent.notify(&live, "completed", None);
+    }
+    let history = app.get("notifications/history").await["entries"].take();
+    assert_eq!(history.as_array().unwrap().len(), 100);
+    assert_eq!(history[0]["event"]["sessionName"], "100");
+    assert_eq!(history[99]["event"]["sessionName"], "1");
+
+    app.request("PUT", "notifications/devices", preferences(false), 200).await;
+    let last = history[99]["event"]["sessionId"].as_str().unwrap();
+    let live = app.core.agent.ensure_live(last).unwrap();
+    app.core.agent.notify(&live, "completed", None);
+    assert_eq!(app.get("notifications/history").await["entries"], history);
+}
+
+#[tokio::test]
 async fn a_tool_can_run_only_after_its_own_approval_and_cancellation_revokes_it() {
     let ids = ["once", "deny", "cancel"];
     let (app, _rx, server) = responses_app(&ids).await;
+    app.request("PUT", "notifications/devices", json!({
+        "prefs":{"enabled":true,"types":{"input":true,"completed":true}}
+    }), 200).await;
     app.request(
         "PUT",
         "omp-settings",
@@ -1048,6 +1123,10 @@ async fn a_tool_can_run_only_after_its_own_approval_and_cancellation_revokes_it(
         .await
         .unwrap();
         assert_eq!(prompt["method"], "approve");
+        let alert = app.get("notifications/history").await["entries"][0].take();
+        assert_eq!(alert["event"]["requestId"], prompt["id"]);
+        assert_eq!(alert["read"], false);
+        assert!(!alert.to_string().contains(".txt"));
         assert!(prompt["args"][0]["full"]
             .as_str()
             .unwrap()
@@ -1080,6 +1159,11 @@ async fn a_tool_can_run_only_after_its_own_approval_and_cancellation_revokes_it(
         .await
         .unwrap();
         assert!(live.state.lock().unwrap().pending_approval().is_none());
+        let history = app.get("notifications/history").await["entries"].take();
+        let current: Vec<_> = history.as_array().unwrap().iter()
+            .filter(|entry| entry["event"]["sessionId"] == id).collect();
+        assert!(current.iter().any(|entry| entry["id"] == alert["id"] && entry["read"] == true));
+        assert_eq!(current.len(), if decision == "cancel" { 1 } else { 2 });
         app.request("POST", &path, answer, 400).await;
         assert_eq!(file.exists(), decision == "once");
     }

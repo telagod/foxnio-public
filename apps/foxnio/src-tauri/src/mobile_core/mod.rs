@@ -3,6 +3,7 @@ pub mod events;
 pub mod git;
 pub mod llm;
 mod message_search;
+mod notifications;
 mod queue;
 pub mod routes;
 mod search;

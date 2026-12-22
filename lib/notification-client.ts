@@ -3,6 +3,7 @@
  * service worker registration, Web Push subscription, and system notifications.
  * Server routing lives in lib/notification-hub.ts.
  */
+import { isEmbeddedCore } from "./foxnio-runtime";
 import {
   DEFAULT_NOTIFICATION_PREFS,
   isValidNotificationId,
@@ -12,7 +13,9 @@ import {
 } from "./notification-events";
 
 const DEVICE_KEY = "omp-notify-device";
-const PREFS_KEY = "omp-notify-prefs";
+// The local engine and paired hosts share one WebView origin. Enabling the
+// local inbox must never opt a remote server into delivering notifications.
+const PREFS_KEY = isEmbeddedCore() ? "foxnio-local-notify-prefs" : "omp-notify-prefs";
 
 /** crypto.randomUUID exists only in secure contexts; plain-HTTP LAN origins still need ids. */
 function randomId(): string {

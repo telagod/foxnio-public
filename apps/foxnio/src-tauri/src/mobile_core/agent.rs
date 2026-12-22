@@ -179,6 +179,7 @@ impl LiveSession {
 pub struct AgentManager {
     pub storage: Arc<EmbeddedStorage>,
     pub events: Arc<EventHub>,
+    pub(super) notifications: Mutex<super::notifications::Device>,
     pub http_client: reqwest::Client,
     sessions: Mutex<HashMap<String, Arc<LiveSession>>>,
 }
@@ -192,6 +193,7 @@ impl AgentManager {
         Self {
             storage,
             events,
+            notifications: Mutex::default(),
             http_client,
             sessions: Mutex::new(HashMap::new()),
         }
@@ -467,10 +469,7 @@ impl AgentManager {
                     return Err("Approval is no longer pending".into());
                 }
                 let (request, answer) = st.approval.take().unwrap();
-                self.events.emit_session_event(
-                    &live.session_id,
-                    &json!({"type": "ui_end", "id": request["id"]}),
-                );
+                self.end_approval(&live.session_id, &request);
                 answer
                     .send(body["value"] == "once")
                     .map_err(|_| "Approval was cancelled")?;
@@ -880,10 +879,7 @@ impl AgentManager {
             st.streaming_message_id = None;
             st.tool_events.clear();
             if let Some((request, _)) = st.approval.take() {
-                self.events.emit_session_event(
-                    &live.session_id,
-                    &json!({"type": "ui_end", "id": request["id"]}),
-                );
+                self.end_approval(&live.session_id, &request);
             }
             st.sequence += 1;
             self.events.emit_session_event(&live.session_id, &json!({
@@ -909,6 +905,9 @@ impl AgentManager {
                 end["errorMessage"] = json!(detail);
             }
             self.events.emit_session_event(&live.session_id, &end);
+            if !*abort_rx.borrow() {
+                self.notify(&live, if end["errorMessage"].is_string() { "error" } else { "completed" }, None);
+            }
             break;
         }
         self.broadcast_running();
@@ -948,6 +947,7 @@ impl AgentManager {
             let mut st = live.state.lock().unwrap();
             st.approval = Some((request.clone(), answer));
             self.events.emit_session_event(&live.session_id, &request);
+            self.notify(live, "input", Some(&request));
         }
         receive
             .await
