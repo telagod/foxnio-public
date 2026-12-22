@@ -311,10 +311,7 @@ export function isEphemeralTempPath(
   for (const candidate of [...tempRoots]) {
     if (existsSync(candidate)) tempRoots.add(realpathSync(candidate));
   }
-  for (const root of tempRoots) {
-    if (resolved === root || resolved.startsWith(`${root}${path.sep}`)) return true;
-  }
-  return false;
+  return isPathWithinRoots(resolved, tempRoots);
 }
 
 const DAY_MS = 86_400_000;

@@ -576,13 +576,7 @@ export async function auditSkillLibrary(options: {
         continue;
       }
 
-      const resolvedFile = (() => {
-        try {
-          return realpathSync(filePath);
-        } catch {
-          return filePath;
-        }
-      })();
+      const resolvedFile = realpathSyncOrResolve(filePath);
       if (seenFiles.has(resolvedFile)) continue;
       seenFiles.add(resolvedFile);
 
@@ -600,8 +594,9 @@ export async function auditSkillLibrary(options: {
       const audited = auditSkillDocument({
         slug: dirent.name,
         content,
-        filePath,
-        baseDir,
+        // Keep the link itself visible and read-only, but key editable files like the review ledger.
+        filePath: isSymlink ? filePath : resolvedFile,
+        baseDir: isSymlink ? baseDir : path.dirname(resolvedFile),
         rootKind: root.rootKind,
         projectPath: root.projectPath,
         editable: !readOnlyReason,

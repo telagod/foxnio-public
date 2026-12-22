@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { getFoxMemoryPath } from "../fox/workspace-path";
 import { readFoxMemory } from "../fox/workspace";
 import { getAgentDir } from "./paths";
@@ -124,12 +125,20 @@ export function isRealDirectory(dirPath: string): boolean {
 
 export function openReadOnlyDb(dbPath: string): DatabaseSync {
   const db = new DatabaseSync(dbPath, { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 3000");
+  if (process.platform !== "darwin" || typeof Bun === "undefined") return db;
+  // Apple SQLite can fail the first read of a closed WAL bank without sidecars (oven-sh/bun#45171).
   try {
-    db.exec("PRAGMA busy_timeout = 3000");
-  } catch {
-    // Some read-only environments reject pragma writes; ignore.
+    db.exec("PRAGMA schema_version");
+    return db;
+  } catch (error) {
+    db.close();
+    if ((error as { errcode?: number }).errcode !== 14) throw error;
   }
-  return db;
+  // Allow SQLite to coordinate the WAL without creating a missing database or permitting SQL writes.
+  const reader = new DatabaseSync(`${pathToFileURL(dbPath).href}?mode=rw`);
+  reader.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 3000");
+  return reader;
 }
 
 export function openWritableDb(dbPath: string): DatabaseSync {
