@@ -287,8 +287,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      # Cached Swift build scripts embed absolute Xcode library paths.
+      - name: Identify the active Xcode toolchain
+        id: xcode
+        run: |
+          developer_dir=$(xcode-select --print-path)
+          echo "path=$developer_dir" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
         with:
+          key: ${{ steps.xcode.outputs.path }}
           workspaces: apps/foxnio/src-tauri
 
       - name: Install Tauri CLI
