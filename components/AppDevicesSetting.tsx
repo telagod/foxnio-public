@@ -17,7 +17,6 @@ interface FoxnioAppBridge {
     name: string;
     url: string;
     isLocal: boolean;
-    isEmbedded?: boolean;
   } | null;
   openServerManager: () => void;
 }
@@ -171,13 +170,11 @@ export function AppDevicesSetting() {
   };
 
   const activeServer = appBridge?.activeServer ?? null;
-  const isLocalBuiltIn = Boolean(activeServer?.isLocal && !activeServer.isEmbedded);
-  const isEmbedded = Boolean(activeServer?.isEmbedded);
-  const isRemote = Boolean(activeServer && !activeServer.isLocal && !activeServer.isEmbedded);
+  const isLocal = activeServer?.isLocal;
 
-  const switchButtonLabel = isLocalBuiltIn
+  const switchButtonLabel = isLocal
     ? t("settingsConfig.appConnectionSwitchRemote")
-    : isRemote
+    : activeServer
       ? t("settingsConfig.appConnectionSwitchBack")
       : t("settingsConfig.appConnectionSwitch");
 
@@ -191,7 +188,7 @@ export function AppDevicesSetting() {
         >
           <div className="app-conn-row">
             <div className="app-conn-info">
-              {isLocalBuiltIn ? (
+              {isLocal ? (
                 <>
                   <div className="app-conn-title-row">
                     <span className="app-conn-dot is-local" aria-hidden="true" />
@@ -200,16 +197,7 @@ export function AppDevicesSetting() {
                   </div>
                   <p className="app-conn-desc">{t("settingsConfig.appConnectionLocalDesc")}</p>
                 </>
-              ) : isEmbedded ? (
-                <>
-                  <div className="app-conn-title-row">
-                    <span className="app-conn-dot is-local" aria-hidden="true" />
-                    <span className="app-conn-name">{t("settingsConfig.appConnectionEmbeddedTitle")}</span>
-                    <span className="app-conn-badge is-local">{t("settingsConfig.appConnectionLocalBadge")}</span>
-                  </div>
-                  <p className="app-conn-desc">{t("settingsConfig.appConnectionEmbeddedDesc")}</p>
-                </>
-              ) : isRemote && activeServer ? (
+              ) : activeServer ? (
                 <>
                   <div className="app-conn-title-row">
                     <span className="app-conn-dot is-remote" aria-hidden="true" />

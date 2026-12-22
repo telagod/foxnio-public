@@ -2,7 +2,7 @@ import "../tests/setup-dom.mjs";
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 import { act, createElement } from "react";
-const { cleanup, render, screen, waitFor } = await import("@testing-library/react/pure.js");
+const { cleanup, fireEvent, render, screen, waitFor } = await import("@testing-library/react/pure.js");
 const { default: userEvent } = await import("@testing-library/user-event");
 const { SettingsConfig } = await import("./SettingsConfig");
 const { PluginsConfig } = await import("./PluginsConfig");
@@ -58,10 +58,16 @@ test("device settings expose working local panels and restore host controls afte
     const view = render(panel("safety"));
     await settle();
     const hasTab = (name) => Boolean(view.container.querySelector("#settings-tab-" + name));
-    for (const tab of ["safety", "providers", "general", "usage", "fox", "system"]) assert.ok(hasTab(tab), tab);
-    for (const tab of ["agents", "notifications", "mcp"]) assert.equal(hasTab(tab), false, tab);
+    for (const tab of ["safety", "providers", "general", "notifications", "usage", "fox", "system"]) assert.ok(hasTab(tab), tab);
+    for (const tab of ["agents", "mcp"]) assert.equal(hasTab(tab), false, tab);
     assert.ok(view.container.querySelector('[data-search-id="bash-override"]'));
     assert.equal(view.container.querySelector('[data-search-id="extension-tool-requests"]'), null);
+    view.rerender(panel("notifications"));
+    await settle();
+    for (const id of ["enable", "completed", "input", "error"]) {
+      assert.ok(view.container.querySelector(`[data-search-id="notifications-${id}"]`), id);
+    }
+    assert.equal(view.container.querySelector('[data-search-id="notifications-modelSwitch"], [data-search-id="notifications-when-active"]'), null);
     view.rerender(panel("fox"));
     await waitFor(() => assert.equal(screen.getByTestId("fox-brain-memory-input").value, "Personal note"));
     assert.equal(screen.queryByTestId("fox-brain-open-settings"), null);
@@ -77,6 +83,20 @@ test("device settings expose working local panels and restore host controls afte
   } finally {
     document.documentElement.removeAttribute("data-foxnio-embedded");
   }
+});
+
+test("settings search opens the shared connection controls only when a manager is available", async (t) => {
+  recordRequests(t);
+  const selected = [];
+  const view = render(createElement(SettingsConfig, { ...settingsProps, activeTab: "general", onSelectTab: tab => selected.push(tab) }));
+  const search = view.getByRole("textbox", { name: /Search settings/i });
+  fireEvent.change(search, { target: { value: "connect" } });
+  assert.equal(view.queryByText("Current Window Connection"), null);
+  window.__FOXNIO_APP__ = { openServerManager: noop };
+  t.after(() => { delete window.__FOXNIO_APP__; });
+  fireEvent.change(search, { target: { value: "connection" } });
+  await userEvent.setup().click(view.getByText("Current Window Connection"));
+  assert.deepEqual(selected, ["system"]);
 });
 
 // What each panel asks on another member: never the member's workspace; only MCP names its session, to read the

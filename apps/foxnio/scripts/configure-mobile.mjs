@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const appRoot = path.resolve(import.meta.dirname, "..");
@@ -37,7 +37,6 @@ function configureAndroid() {
     path.join(appRoot, "android", "MainActivity.kt"),
     path.join(androidRoot, "app", "src", "main", "java", "dev", "foxnio", "client", "MainActivity.kt"),
   );
-  cpSync(path.join(appRoot, "android", "res"), path.join(androidRoot, "app", "src", "main", "res"), { recursive: true });
   const assets = path.join(androidRoot, "app", "src", "main", "assets");
   mkdirSync(assets, { recursive: true });
   copyFileSync(path.join(appRoot, "../../node_modules/lucide-react/LICENSE"), path.join(assets, "lucide-LICENSE.txt"));

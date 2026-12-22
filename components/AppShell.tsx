@@ -54,6 +54,7 @@ import { ArrowLeft, Brain, Check, ChevronDown, Ellipsis, FileCheck2, Folder, Fol
 import { translate, useI18n } from "@/lib/i18n";
 import { formatApiError } from "@/lib/i18n/api-error";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useTheme } from "@/hooks/useTheme";
 import { useIsCompactOverlay } from "@/hooks/useIsCompactOverlay";
 import { copyText } from "@/lib/clipboard";
 import { getFileApiUrl, getFileName, getRelativeFilePath } from "@/lib/file-paths";
@@ -213,6 +214,8 @@ interface FoxTakeOverReturn {
 const EMPTY_FOX_CUSTOM_TABS: RightPanelCustomTab[] = [];
 
 export function AppShell({ appName }: { appName: string }) {
+  // Keep system colors in sync even before Settings or the command palette mounts.
+  useTheme();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [initialNavigation] = useState(() => getInitialNavigation(searchParams));
@@ -1987,8 +1990,12 @@ export function AppShell({ appName }: { appName: string }) {
       .catch(() => window.location.assign(sessionUrl));
   }, [handleSelectSession, isCompactOverlay, setRightPanelOpen]);
 
-  // Full-page Settings and a subagent view hide the chat, so its session counts as not viewed.
-  useNotifications({ sessionId: settingsTab || childId ? null : selectedSession?.id ?? null, locale, onOpenSession: openSessionById });
+  // Only report a session as viewed while its chat is visible.
+  useNotifications({
+    sessionId: settingsTab || childId || rightPanelIsModal || (isMobile && sidebarOpen) ? null : selectedSession?.id ?? null,
+    inboxOpen: isMobile && viewingNotifications,
+    locale, onOpenSession: openSessionById,
+  });
 
   const handleAutoName = useCallback(async () => {
     if (!activeSelectedSessionId || autoNameStatus.kind === "naming") return;
@@ -3752,6 +3759,7 @@ export function AppShell({ appName }: { appName: string }) {
     <a href="#main-content" className="skip-link">{t("appShell.skipToContent")}</a>
     {isMobile && mobileSidebarReady && (
       <MobileNavigation
+        unread={unreadNotifications}
         selected={settingsTab ? "settings" : rightPanelIsModal ? "tools" : sidebarOpen ? "workspaces" : "chat"}
         onSelect={(tab) => {
           if (tab === "settings" && settingsTab) {
@@ -3763,6 +3771,7 @@ export function AppShell({ appName }: { appName: string }) {
           chatInputRef.current?.dismissOverlay();
           setSettingsTab(tab === "settings" ? "general" : null);
           setSidebarOpen(tab === "workspaces");
+          if (tab === "tools" && opensNotifications) setRightView("notifications");
           setRightPanelOpen(tab === "tools");
         }}
       />
@@ -4183,7 +4192,7 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
             )}
             {!isMobile && <NotificationBell open={notificationsOpen} onOpenChange={setNotificationsOpen} />}
-            {isMobile && selectedSession && !opensNotifications ? (
+            {isMobile && selectedSession ? (
               <button
                 type="button"
                 className="shell-toolbar-btn ui-focus-ring"

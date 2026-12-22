@@ -14,47 +14,33 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test("AppDevicesSetting hides loopback URL in desktop local mode and invokes openServerManager", async () => {
-  let openedManager = 0;
-  window.__FOXNIO_APP__ = {
-    platform: "linux",
-    isDesktop: true,
-    appVersion: "0.7.4",
-    activeServer: {
-      id: "local",
-      name: "This Computer",
-      url: "http://127.0.0.1:30177",
-      isLocal: true,
-      isEmbedded: false,
-    },
-    openServerManager: () => {
-      openedManager += 1;
-    },
-  };
+for (const platform of ["linux", "android", "ios"]) {
+  test(`AppDevicesSetting shares the local connection and manager on ${platform}`, async () => {
+    const isDesktop = platform === "linux";
+    let openedManager = 0;
+    window.__FOXNIO_APP__ = {
+      platform,
+      isDesktop,
+      appVersion: "0.9.0",
+      activeServer: {
+        id: "local",
+        name: "This device",
+        url: "http://127.0.0.1:30177",
+        isLocal: true,
+        isEmbedded: !isDesktop,
+      },
+      openServerManager: () => { openedManager += 1; },
+    };
+    globalThis.fetch = async () => Response.json({ devices: [], unsupportedReason: isDesktop ? null : "unsupported" });
 
-  globalThis.fetch = async (url) => {
-    if (String(url) === "/api/app-auth/devices") {
-      return Response.json({ devices: [] });
-    }
-    return Response.json({});
-  };
-
-  let view;
-  await act(async () => {
-    view = render(createElement(AppDevicesSetting));
+    const view = render(createElement(AppDevicesSetting));
+    await waitFor(() => assert.ok(view.getByText("Local OMP")));
+    assert.equal(view.container.textContent.includes("127.0.0.1:30177"), false);
+    assert.equal(Boolean(view.queryByRole("button", { name: "Generate Pairing Code" })), isDesktop);
+    fireEvent.click(view.getByRole("button", { name: "Connect Remote Server" }));
+    assert.equal(openedManager, 1);
   });
-
-  const queries = within(view.container);
-  await waitFor(() => assert.ok(queries.getByText("Built-in Local OMP Runtime")));
-  assert.ok(queries.getByText("Runs directly on this computer with zero external server dependency."));
-  assert.equal(view.container.textContent?.includes("127.0.0.1:30177"), false);
-
-  const switchBtn = queries.getByRole("button", { name: "Connect Remote Server" });
-  await act(async () => {
-    fireEvent.click(switchBtn);
-  });
-  assert.equal(openedManager, 1);
-});
+}
 
 test("AppDevicesSetting displays remote server name, URL, and switch-back button", async () => {
   let openedManager = 0;

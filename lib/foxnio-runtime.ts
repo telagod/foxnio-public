@@ -7,3 +7,9 @@ export function isEmbeddedCore(): boolean {
 export function pairedServerId(): string | undefined {
   return typeof document === "undefined" ? undefined : document.documentElement.dataset?.foxnioRemote;
 }
+
+/** Match the Android status and gesture areas to the current page. */
+export function syncSystemBars(color: string, dark: boolean): void {
+  const host = window as Window & { foxnioSystemBars?: { postMessage: (value: string) => void } };
+  host.foxnioSystemBars?.postMessage(JSON.stringify({ background: parseInt(color.slice(1), 16), dark }));
+}

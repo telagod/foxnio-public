@@ -2668,11 +2668,9 @@
   "settingsConfig.appConnectionDesc": "选择当前窗口直接使用本机内置 OMP 运行时，或切换到远程 FOXNIO 服务器。",
   "settingsConfig.appConnectionSwitch": "管理连接",
   "settingsConfig.appConnectionActive": "当前连接：",
-  "settingsConfig.appConnectionLocalTitle": "本机内置 OMP 运行时",
-  "settingsConfig.appConnectionLocalDesc": "直接运行在当前电脑，不依赖外部服务器。",
+  "settingsConfig.appConnectionLocalTitle": "本机 OMP",
+  "settingsConfig.appConnectionLocalDesc": "在本机管理会话、文件和 Git。模型请求会发送到你选择的服务商。",
   "settingsConfig.appConnectionLocalBadge": "本地",
-  "settingsConfig.appConnectionEmbeddedTitle": "本设备内置 OMP 核心",
-  "settingsConfig.appConnectionEmbeddedDesc": "纯 Rust 引擎直接运行在当前设备进程内，免外部服务器。",
   "settingsConfig.appConnectionRemoteBadge": "远程",
   "settingsConfig.appConnectionSwitchRemote": "连接远程服务器",
   "settingsConfig.appConnectionSwitchBack": "切换 / 切回本机",
@@ -3105,5 +3103,10 @@
   "errors.discovery_unavailable": "无法获取模型，请检查服务地址和网络连接，也可以手动添加。",
   "errors.discovery_invalid_response": "服务没有返回可用的模型列表。请检查协议或手动添加模型。",
   "imagePreview.exportFailed": "无法保存图片，请尝试其他格式或位置。",
-  "imagePreview.exportTooLarge": "应用内可保存最大 5 MB 的图片。"
+  "imagePreview.exportTooLarge": "应用内可保存最大 5 MB 的图片。",
+  "notifications.localSubtitle": "在应用内查看本机对话的提醒。",
+  "notifications.localDesc": "FOXNIO 运行时可在「工具」查看提醒。本机保留最近 100 条。",
+  "notifications.localCompleted": "本次对话的排队消息已全部处理完毕。",
+  "notifications.localApproval": "工具需要你的批准才能继续。",
+  "notifications.localError": "任务出错停止，打开对话可查看详情。"
 }

@@ -2,15 +2,12 @@ package dev.foxnio.client
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
-import android.view.Gravity
 import android.view.View
 import android.webkit.WebView
-import android.widget.FrameLayout
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
@@ -20,12 +17,9 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.google.android.material.bottomnavigation.BottomNavigationView
-import com.google.android.material.navigation.NavigationBarView
 import java.io.IOException
 import org.json.JSONException
 import org.json.JSONObject
-import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
     override val handleBackNavigation = true
@@ -116,59 +110,18 @@ class MainActivity : TauriActivity() {
             }
         }
 
-        val icons = intArrayOf(R.drawable.nav_chat, R.drawable.nav_workspaces, R.drawable.nav_tools, R.drawable.nav_settings)
-        val navigation = BottomNavigationView(this).apply {
-            visibility = View.GONE
-            labelVisibilityMode = NavigationBarView.LABEL_VISIBILITY_LABELED
-            isItemHorizontalTranslationEnabled = false
-            itemIconSize = dp(22)
-            elevation = 0f
-            icons.forEachIndexed { index, icon -> menu.add(0, index + 1, index, "").setIcon(icon) }
-            setOnItemSelectedListener { item ->
-                val index = item.itemId - 1
-                webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('foxnio:navigate',{detail:$index}))", null)
-                false // AppShell confirms the selected destination on the next render.
-            }
-        }
-        // Wry sets the content view immediately after onWebViewCreate.
-        webView.post {
-            val parent = findViewById<FrameLayout>(android.R.id.content)
-            parent.addView(navigation, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(64), Gravity.BOTTOM))
-        }
-
-        // The gateway chooses its port at launch. Only its top frame may set
-        // labels, colors and selection. No URL, script or app action crosses in.
-        WebViewCompat.addWebMessageListener(webView, "foxnioNavigation", setOf("*")) { view, message, origin, main, _ ->
-            if (!isAppFrame(view, origin, main)) return@addWebMessageListener
-            if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+        // Only the gateway's top frame may change the system bar colors.
+        WebViewCompat.addWebMessageListener(webView, "foxnioSystemBars", setOf("*")) { view, message, origin, main, _ ->
+            if (!isAppFrame(view, origin, main) || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
             val data = message.data ?: return@addWebMessageListener
-            if (data.length > 1024) return@addWebMessageListener
+            if (data.length > 128) return@addWebMessageListener
             val state = try { JSONObject(data) } catch (_: JSONException) { return@addWebMessageListener }
-            if (state.has("background")) {
-                val background = state.optInt("background") or Color.BLACK
-                findViewById<View>(android.R.id.content).setBackgroundColor(background)
-                navigation.setBackgroundColor(background)
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !state.optBoolean("dark")
-                    isAppearanceLightNavigationBars = !state.optBoolean("dark")
-                }
+            if (!state.has("background") || !state.has("dark")) return@addWebMessageListener
+            content.setBackgroundColor(state.optInt("background") or Color.BLACK)
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !state.optBoolean("dark")
+                isAppearanceLightNavigationBars = !state.optBoolean("dark")
             }
-            if (!state.optBoolean("visible")) {
-                navigation.visibility = View.GONE
-                return@addWebMessageListener
-            }
-            val labels = state.optJSONArray("labels") ?: return@addWebMessageListener
-            val selected = state.optInt("selected", -1)
-            if (labels.length() != icons.size || selected !in icons.indices) return@addWebMessageListener
-            val colors = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(state.optInt("accent") or Color.BLACK, state.optInt("foreground") or Color.BLACK)
-            )
-            navigation.itemIconTintList = colors
-            navigation.itemTextColor = colors
-            icons.indices.forEach { i -> navigation.menu.getItem(i).title = labels.optString(i) }
-            navigation.menu.getItem(selected).isChecked = true
-            navigation.visibility = View.VISIBLE
         }
     }
 
@@ -177,6 +130,4 @@ class MainActivity : TauriActivity() {
         val page = Uri.parse(view.url ?: return false)
         return page.scheme == origin.scheme && page.authority == origin.authority
     }
-
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 }

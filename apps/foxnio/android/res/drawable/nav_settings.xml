@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Lucide Settings2, tinted by the active Foxnio theme. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="@android:color/white" android:strokeWidth="1.9"
-        android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M14 17H5 M19 7h-9 M14,17a3,3 0 1,0 6,0a3,3 0 1,0 -6,0Z M4,7a3,3 0 1,0 6,0a3,3 0 1,0 -6,0Z" />
-</vector>

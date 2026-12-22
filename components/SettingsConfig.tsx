@@ -24,7 +24,7 @@ import {
 } from "./settings/SettingsPrimitives";
 import { GeneralSettingsPage } from "./settings/GeneralSettingsPage";
 import { IntelligenceSettingsPage } from "./settings/IntelligenceSettingsPage";
-import { NotificationsSettingsPage } from "./settings/NotificationsSettingsPage";
+import { localNotificationDescriptions, NotificationsSettingsPage } from "./settings/NotificationsSettingsPage";
 import { SafetySettingsPage } from "./settings/SafetySettingsPage";
 import { SystemSettingsPage } from "./settings/SystemSettingsPage";
 import type { ModelsSection } from "./ModelsConfig";
@@ -75,9 +75,10 @@ type SettingIndexEntry = {
 };
 
 function isDeviceSetting({ tab, id }: SettingIndexEntry): boolean {
+  if (tab === "notifications") return id in localNotificationDescriptions;
   if (tab === "general") return id !== "word-completion" && id !== "browser-transport";
   if (tab === "usage") return true;
-  return ["approval-mode", "bash-override", "composer-model-picker", "default-model", "reasoning", "thinking-blocks"].includes(id);
+  return ["app-connection", "approval-mode", "bash-override", "composer-model-picker", "default-model", "reasoning", "thinking-blocks"].includes(id);
 }
 
 const SETTING_INDEX: SettingIndexEntry[] = [
@@ -163,6 +164,7 @@ const SETTING_INDEX: SettingIndexEntry[] = [
   { id: "cache-savings", tab: "usage", sectionKey: "settingsTabs.usage.label", labelKey: "usageConfig.cacheSavings", descKey: "usageConfig.costQuality", fallbackSection: "Usage", fallbackLabel: "Cache Savings", fallbackDesc: "Prompt caching savings and cost quality breakdown", scope: "UI" },
   { id: "model-breakdown", tab: "usage", sectionKey: "settingsTabs.usage.label", labelKey: "usageConfig.breakdown", descKey: "usageConfig.model", fallbackSection: "Usage", fallbackLabel: "Model Breakdown", fallbackDesc: "Historical token usage and cost per model, day, and project", scope: "UI" },
   // System & Hosts
+  { id: "app-connection", tab: "system", sectionKey: "settingsTabs.system.label", labelKey: "settingsConfig.appConnectionTitle", descKey: "settingsConfig.appConnectionDesc", fallbackSection: "System & Hosts", fallbackLabel: "Manage Connection", fallbackDesc: "Switch between local OMP and a remote server." },
   { id: "omp-agent-dirs", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "ompAgentDirs.title", descKey: "ompAgentDirs.description", fallbackSection: "System & Hosts", fallbackLabel: "OMP Session & Data Directories", fallbackDesc: "Automatically detects OMP agent directories and merges or switches session history.", scope: "UI" },
   { id: "auto-resume-sessions", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.autoResumeSessions", descKey: "settingsConfig.autoResumeSessionsDesc", fallbackSection: "System & Hosts", fallbackLabel: "Resume running sessions after a restart", fallbackDesc: "When FOXNIO restarts while agents are working, restart those sessions and tell each agent: \"Session interrupted and resumed. Continue as you would have done without the interruption.\" Work in progress at the moment of the restart, such as a running command, is lost." },
   { id: "upload-retention", tab: "system", sectionKey: "settingsConfig.systemUpdates", labelKey: "settingsConfig.uploadRetention", descKey: "settingsConfig.uploadRetentionDesc", fallbackSection: "System & Hosts", fallbackLabel: "Delete sent uploads after", fallbackDesc: "Files attached As file are deleted from each session's local://uploads folder on every host, archived sessions included, once they are this old. Never keeps them for ever." },
@@ -420,14 +422,16 @@ export function SettingsConfig({ activeTab, toolCallsDefaultCollapsed, onToolCal
     }
     for (const setting of SETTING_INDEX) {
       if (onDevice && !isDeviceSetting(setting)) continue;
+      if (setting.id === "app-connection" && !("__FOXNIO_APP__" in window)) continue;
       if (setting.id === "auto-thinking-source" && nativeSettings?.defaultThinkingLevel !== "auto") continue;
       const trLabel = t(setting.labelKey);
-      const trDesc = t(setting.descKey);
+      const descKey = onDevice && setting.tab === "notifications" ? localNotificationDescriptions[setting.id] : setting.descKey;
+      const trDesc = t(descKey);
       const trSection = t(setting.sectionKey);
       const localizedLabel = trLabel !== setting.labelKey ? trLabel : setting.fallbackLabel;
-      const localizedDesc = trDesc !== setting.descKey ? trDesc : setting.fallbackDesc;
+      const localizedDesc = trDesc !== descKey ? trDesc : setting.fallbackDesc;
       const localizedSection = trSection !== setting.sectionKey ? trSection : setting.fallbackSection;
-      const haystack = `${localizedLabel} ${localizedDesc} ${localizedSection} ${setting.fallbackLabel} ${setting.fallbackDesc} ${setting.fallbackSection}`.toLowerCase();
+      const haystack = `${localizedLabel} ${localizedDesc} ${localizedSection} ${setting.fallbackLabel} ${descKey === setting.descKey ? setting.fallbackDesc : ""} ${setting.fallbackSection}`.toLowerCase();
       if (haystack.includes(trimmedQuery)) {
         results.push({
           id: setting.id,

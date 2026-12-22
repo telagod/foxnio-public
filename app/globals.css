@@ -17653,16 +17653,23 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
   }
 }
 
-/* Compact navigation. Installed clients render their platform tab bar;
-   browsers use the same labels, destinations, and reserved space. */
+/* Compact navigation shared by mobile browsers and installed clients. */
+.notification-list { list-style: none; margin: 0; padding: 4px; }
 .mobile-navigation { display: none; }
 @media (max-width: 640px) {
+  .app-conn-row { flex-direction: column; align-items: stretch; }
+  .app-conn-row .system-action-btn { justify-content: center; min-height: 44px; }
+  .app-conn-name { overflow-wrap: anywhere; }
+  .notification-list { padding: 10px 12px; }
+  .notification-list > li + li { margin-top: 6px; }
+  .notification-list .display-serif { font-size: 15px !important; }
+  .notification-list time { font-size: 12px !important; }
+  .notification-actions button, .toast-close-button { min-width: 40px; min-height: 40px; }
+  .notification-actions svg, .toast-close-button svg { width: 16px; height: 16px; }
   html[data-mobile-nav] {
     --mobile-bar-height: calc(60px + env(safe-area-inset-bottom, 0px));
     --composer-safe-bottom: 0px;
   }
-  html[data-mobile-nav="android"] { --mobile-bar-height: 64px; }
-  html[data-mobile-nav="ios"] { --mobile-bar-height: calc(49px + env(safe-area-inset-bottom, 0px)); }
   html[data-mobile-nav] .app-shell-frame {
     max-height: calc(100% - var(--mobile-bar-height));
   }
@@ -17671,7 +17678,7 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
   }
   html[data-mobile-nav] .right-panel-container { padding-bottom: 0; }
   html[data-mobile-nav] .settings-modal-overlay { bottom: var(--mobile-bar-height); }
-  html[data-mobile-nav="web"] .mobile-navigation {
+  html[data-mobile-nav] .mobile-navigation {
     display: grid;
     position: fixed;
     z-index: 1010;
@@ -17684,6 +17691,7 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .mobile-navigation button {
+    position: relative;
     min-width: 0;
     border: 0;
     border-radius: var(--radius-card);
@@ -17698,6 +17706,7 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
   }
   .mobile-navigation button[aria-current] { color: var(--accent); font-weight: 650; }
   .mobile-navigation button:active { background: var(--bg-hover); }
+  .mobile-navigation .panel-opener-badge { top: 3px; left: calc(50% + 6px); right: auto; }
   .mobile-navigation button span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 }
 

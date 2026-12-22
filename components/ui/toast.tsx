@@ -12,7 +12,7 @@
  */
 import { Toast } from "@base-ui/react/toast";
 import { AlertCircle, Check, Info, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/lib/i18n";
 import type React from "react";
@@ -114,7 +114,19 @@ export function clampDescriptionStyle(expanded: boolean): React.CSSProperties {
  * tool inventory) via toast.info(..., { clamp: true }).
  */
 export function ClampedDescription({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n();
+  const text = useRef<HTMLSpanElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const [expandable, setExpandable] = useState(true);
+  // A short description is part of the card's tap target. Only clipped text
+  // gets a separate focus stop and consumes the tap to expand.
+  useEffect(() => {
+    const el = text.current;
+    if (!el || expanded || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setExpandable(el.scrollHeight > el.clientHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [children, expanded]);
   // Keyboard-operable, but deliberately NOT a <button>: base-ui's ToastRoot
   // skips swipe gestures that start on a button (or [role="button"]), so a
   // button here would silently break swipe-to-dismiss starting on the
@@ -125,16 +137,17 @@ export function ClampedDescription({ children }: { children: React.ReactNode }) 
   // action.
   return (
     <span
-      tabIndex={0}
-      onClick={() => setExpanded((v) => !v)}
-      onKeyDown={(event) => {
+      ref={text}
+      tabIndex={expandable ? 0 : undefined}
+      onClick={expandable ? () => setExpanded((v) => !v) : undefined}
+      onKeyDown={expandable ? (event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         setExpanded((v) => !v);
-      }}
-      aria-expanded={expanded}
-      title={expanded ? undefined : "Click to expand"}
-      style={clampDescriptionStyle(expanded)}
+      } : undefined}
+      aria-expanded={expandable ? expanded : undefined}
+      title={expandable && !expanded ? t("messageView.expand") : undefined}
+      style={{ ...clampDescriptionStyle(expanded), ...(!expandable && { cursor: "inherit" }) }}
     >
       {children}
     </span>

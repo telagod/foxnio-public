@@ -35,7 +35,6 @@
         <section id="runtime-section" class="shell-section">
           <div id="runtime-kicker" class="section-kicker" data-i18n="localKicker">LOCAL RUNTIME</div>
 
-          <!-- Desktop bundled runtime card -->
           <div id="local-card" class="runtime-card hidden">
             <div class="runtime-icon" aria-hidden="true">
               <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
@@ -45,14 +44,14 @@
             </div>
             <div class="runtime-body">
               <div class="runtime-title-row">
-                <h2 data-i18n="localTitle">This Computer (Built-in OMP)</h2>
+                <h2 data-i18n="localTitle">Local OMP</h2>
                 <span id="local-status-pill" class="status-pill">
                   <span class="status-dot" aria-hidden="true"></span>
                   <span id="local-status-text">Checking</span>
                 </span>
                 <span id="local-active-badge" class="pill accent hidden" data-i18n="activeBadge">Active</span>
               </div>
-              <p class="runtime-desc" data-i18n="localDesc">Built-in full OMP core — runs locally with no external server.</p>
+              <p class="runtime-desc" data-i18n="localDesc">Manage sessions, files and Git on this device. Model requests go to your chosen provider.</p>
               <div id="local-meta" class="runtime-meta"></div>
             </div>
             <div class="runtime-actions">
@@ -61,33 +60,6 @@
               </button>
               <button id="local-stop-btn" type="button" class="btn btn-ghost btn-sm hidden" data-i18n="localStop">
                 Stop
-              </button>
-            </div>
-          </div>
-
-          <!-- Mobile in-process runtime card (strictly hidden on desktop) -->
-          <div id="embedded-card" class="runtime-card hidden">
-            <div class="runtime-icon" aria-hidden="true">
-              <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
-                <rect x="5.5" y="2.2" width="9" height="15.6" rx="1.8" stroke="currentColor" stroke-width="1.5" />
-                <circle cx="10" cy="15" r="0.8" fill="currentColor" />
-              </svg>
-            </div>
-            <div class="runtime-body">
-              <div class="runtime-title-row">
-                <h2 data-i18n="embeddedTitle">On-Device OMP Core</h2>
-                <span class="status-pill is-running">
-                  <span class="status-dot" aria-hidden="true"></span>
-                  <span data-i18n="embeddedBadge">On-Device</span>
-                </span>
-                <span id="embedded-active-badge" class="pill accent hidden" data-i18n="activeBadge">Active</span>
-              </div>
-              <p class="runtime-desc" data-i18n="embeddedDesc">Pure-Rust built-in OMP engine — zero external server, local workspace &amp; Git.</p>
-              <div id="embedded-meta" class="runtime-meta"></div>
-            </div>
-            <div class="runtime-actions">
-              <button id="embedded-connect-btn" type="button" class="btn btn-primary btn-sm" data-i18n="embeddedUse">
-                Use On-Device
               </button>
             </div>
           </div>

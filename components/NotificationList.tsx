@@ -20,7 +20,7 @@ export function NotificationActions() {
   const { t } = useI18n();
   const unread = useUnreadNotificationCount();
   return (
-    <div style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("appShell.notifications")}>
+    <div className="notification-actions" style={{ display: "flex", alignItems: "center", flexShrink: 0, padding: "0 2px" }} role="toolbar" aria-label={t("appShell.notifications")}>
       {/* aria-disabled (not disabled) keeps the button focusable after use. */}
       <button
         type="button"
@@ -66,7 +66,7 @@ export function NotificationList() {
   return (
     // overflowX hidden: a row swiped away must not flash a horizontal scrollbar.
     <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
-      <ul style={{ listStyle: "none", margin: 0, padding: 4 }}>
+      <ul className="notification-list">
         {entries.map((entry) => <NotificationRow key={entry.id} entry={entry} />)}
       </ul>
     </div>

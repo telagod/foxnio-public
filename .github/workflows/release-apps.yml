@@ -48,6 +48,8 @@ jobs:
             ./server/routes.test.ts ./lib/i18n.test.mjs ./components/CommandPalette.test.mjs \
             ./components/SettingsModal.test.mjs ./components/ChatInput.shell.test.mjs \
             ./components/MobileNavigation.test.mjs ./components/settings/CustomProvidersSection.test.mjs \
+            ./components/AppDevicesSetting.test.mjs ./components/SettingsConfig.cluster.test.mjs ./hooks/useTheme.test.mjs \
+            ./components/NotificationList.test.mjs ./components/ui/toast.test.mjs ./components/ui/toast.click.test.mjs \
             ./components/ImageLightbox.mobile.test.mjs ./components/ImageLightbox.test.mjs
           npm run build
 

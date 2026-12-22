@@ -133,6 +133,9 @@ test("browser chrome migrates legacy theme, switches mode/scheme independently, 
     else delete window.matchMedia;
   });
 
+  let systemBars;
+  window.foxnioSystemBars = { postMessage: (message) => { systemBars = JSON.parse(message); } };
+  t.after(() => { delete window.foxnioSystemBars; });
   let hook = renderHook(() => useTheme());
   const assertTheme = (theme, mode, scheme, color, dark, classes) => {
     assert.equal(hook.result.current.theme, theme);
@@ -144,6 +147,7 @@ test("browser chrome migrates legacy theme, switches mode/scheme independently, 
     assert.equal(root.getAttribute("data-color-mode"), dark ? "dark" : "light");
     assert.deepEqual([...root.classList].sort(), ["keep-layout", ...classes].sort());
     assert.equal(meta.getAttribute("content"), color);
+    assert.deepEqual(systemBars, { background: parseInt(color.slice(1), 16), dark });
     assert.match(document.cookie, new RegExp(`(^|; )omp-theme-color=${color.slice(1)}(;|$)`));
     assert.equal(manifest.getAttribute("href"), `/api/manifest?theme=${color.slice(1)}`);
   };

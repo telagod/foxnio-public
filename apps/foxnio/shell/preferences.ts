@@ -1,3 +1,4 @@
+import { syncSystemBars } from "../../../lib/foxnio-runtime";
 import { COLOR_SCHEMES } from "../../../lib/color-schemes";
 
 // Run before the first paint on both the startup and connection screens.
@@ -24,20 +25,7 @@ function update() {
   root.style.setProperty("--text", colors.text);
   root.style.setProperty("--border", colors.border);
   root.style.setProperty("--accent", colors.accent);
-  syncSystemBars();
+  syncSystemBars(colors.bg, appearance === "dark");
 }
 update();
 if (mode === "system") dark.addEventListener("change", update);
-
-// The manager and boot page replace the workspace in the same native view.
-function syncSystemBars() {
-  const host = window as Window & {
-    foxnioNavigation?: { postMessage: (value: string) => void };
-    webkit?: { messageHandlers?: { foxnioNavigation?: { postMessage: (value: string) => void } } };
-  };
-  const bar = host.foxnioNavigation ?? host.webkit?.messageHandlers?.foxnioNavigation;
-  if (!bar) return;
-  const background = parseInt(getComputedStyle(root).getPropertyValue("--bg").trim().slice(1), 16);
-  bar.postMessage(JSON.stringify({ visible: false, background, dark: root.dataset.colorMode !== "light" }));
-}
-window.addEventListener("foxnio:native-ready", syncSystemBars);

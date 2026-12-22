@@ -2197,5 +2197,19 @@
   "errors.discovery_unavailable": "Modely se nepodařilo načíst. Zkontrolujte adresu a připojení nebo přidejte model ručně.",
   "errors.discovery_invalid_response": "Služba nevrátila použitelný seznam modelů. Zkontrolujte protokol nebo přidejte model ručně.",
   "imagePreview.exportFailed": "Obrázek se nepodařilo uložit. Zkuste jiný formát nebo umístění.",
-  "imagePreview.exportTooLarge": "V aplikaci lze uložit obrázky do 5 MB."
+  "imagePreview.exportTooLarge": "V aplikaci lze uložit obrázky do 5 MB.",
+  "settingsConfig.appConnectionTitle": "Připojení tohoto okna",
+  "settingsConfig.appConnectionDesc": "Vyberte místní OMP nebo se připojte ke vzdálenému serveru FOXNIO.",
+  "settingsConfig.appConnectionSwitch": "Spravovat připojení",
+  "settingsConfig.appConnectionLocalTitle": "Místní OMP",
+  "settingsConfig.appConnectionLocalDesc": "Spravujte relace, soubory a Git na tomto zařízení. Požadavky na model se odesílají zvolenému poskytovateli.",
+  "settingsConfig.appConnectionLocalBadge": "Místní",
+  "settingsConfig.appConnectionRemoteBadge": "Vzdálené",
+  "settingsConfig.appConnectionSwitchRemote": "Připojit vzdálený server",
+  "settingsConfig.appConnectionSwitchBack": "Přepnout na místní OMP",
+  "notifications.localSubtitle": "Oznámení v aplikaci pro konverzace na tomto zařízení.",
+  "notifications.localDesc": "Za běhu FOXNIO najdete oznámení v Nástrojích. Posledních 100 se ukládá v tomto zařízení.",
+  "notifications.localCompleted": "Zpracování všech zpráv ve frontě skončilo.",
+  "notifications.localApproval": "Nástroj čeká na vaše schválení.",
+  "notifications.localError": "Úloha se zastavila kvůli chybě. Podrobnosti najdete v konverzaci."
 }

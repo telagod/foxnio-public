@@ -2668,11 +2668,9 @@
   "settingsConfig.appConnectionDesc": "このウィンドウで内蔵ローカル OMP ランタイムを使うか、リモート FOXNIO サーバーへ接続するかを選択します。",
   "settingsConfig.appConnectionSwitch": "接続を管理",
   "settingsConfig.appConnectionActive": "接続先:",
-  "settingsConfig.appConnectionLocalTitle": "ローカル内蔵 OMP ランタイム",
-  "settingsConfig.appConnectionLocalDesc": "外部サーバーに依存せず、このコンピューター上で直接動作します。",
+  "settingsConfig.appConnectionLocalTitle": "ローカル OMP",
+  "settingsConfig.appConnectionLocalDesc": "この端末でセッション、ファイル、Git を管理します。モデルへのリクエストは選択したプロバイダーに送信されます。",
   "settingsConfig.appConnectionLocalBadge": "ローカル",
-  "settingsConfig.appConnectionEmbeddedTitle": "端末内蔵 OMP コア",
-  "settingsConfig.appConnectionEmbeddedDesc": "外部サーバーなしで端末プロセス内に直接組み込まれた純 Rust 版 OMP エンジンです。",
   "settingsConfig.appConnectionRemoteBadge": "リモート",
   "settingsConfig.appConnectionSwitchRemote": "リモートサーバーへ接続",
   "settingsConfig.appConnectionSwitchBack": "切り替え / ローカルに戻る",
@@ -3105,5 +3103,10 @@
   "errors.discovery_unavailable": "モデルを取得できません。接続先とネットワークを確認するか、手動で追加してください。",
   "errors.discovery_invalid_response": "有効なモデル一覧が返されませんでした。プロトコルを確認するか、手動で追加してください。",
   "imagePreview.exportFailed": "画像を保存できません。別の形式か保存先をお試しください。",
-  "imagePreview.exportTooLarge": "アプリで保存できる画像は 5 MB までです。"
+  "imagePreview.exportTooLarge": "アプリで保存できる画像は 5 MB までです。",
+  "notifications.localSubtitle": "この端末の会話について、アプリ内でお知らせします。",
+  "notifications.localDesc": "FOXNIO の起動中は「ツール」で確認できます。最新の 100 件を端末に保存します。",
+  "notifications.localCompleted": "会話の送信待ちメッセージがすべて処理されました。",
+  "notifications.localApproval": "ツールが続行するには承認が必要です。",
+  "notifications.localError": "エラーでタスクが停止しました。詳細は会話で確認できます。"
 }

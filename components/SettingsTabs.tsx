@@ -43,11 +43,12 @@ export const SETTINGS_CATEGORIES: TabItem[] = [
 ];
 
 export function isSettingsTabAvailable(tab: SettingsTab): boolean {
-  return !isEmbeddedCore() || ["general", "safety", "providers", "models", "usage", "fox", "system"].includes(tab);
+  return !isEmbeddedCore() || ["general", "notifications", "safety", "providers", "models", "usage", "fox", "system"].includes(tab);
 }
 
 export function settingsTabDescriptionKey(id: SettingsTab): string {
   if (isEmbeddedCore()) {
+    if (id === "notifications") return "notifications.localSubtitle";
     if (id === "safety") return "settingsConfig.approvalModeDesc";
     if (id === "fox") return "fox.brain.localMemoryDesc";
     if (id === "system") return "settingsConfig.appConnectionDesc";

@@ -24,7 +24,6 @@ interface EmbeddedCoreStatus {
 
 interface RuntimeInfo {
   platform: string;
-  isDesktop: boolean;
   appVersion: string;
   activeServer: PublicServerProfile | null;
   localServer: LocalServerStatus | null;
@@ -36,9 +35,8 @@ const isZh = document.documentElement.lang === "zh-CN";
 const TEXT = {
   backToWorkspace: isZh ? "返回工作台" : "Back to Workspace",
   localKicker: isZh ? "本机运行环境" : "LOCAL RUNTIME",
-  embeddedKicker: isZh ? "本设备运行环境" : "ON-DEVICE RUNTIME",
-  localTitle: isZh ? "本机内置 OMP" : "This Computer (Built-in OMP)",
-  localDesc: isZh ? "内置完整 OMP 引擎，纯本地运行，无需外部服务器。" : "Built-in full OMP core — runs locally with no external server.",
+  localTitle: isZh ? "本机 OMP" : "Local OMP",
+  localDesc: isZh ? "在本机管理会话、文件和 Git。模型请求会发送到你选择的服务商。" : "Manage sessions, files and Git on this device. Model requests go to your chosen provider.",
   localStart: isZh ? "启动本机" : "Start Local",
   localOpen: isZh ? "进入工作台" : "Open Workspace",
   localSwitch: isZh ? "切回本机" : "Use Local",
@@ -49,11 +47,6 @@ const TEXT = {
   localMissingHint: isZh
     ? "未检测到内置 OMP 二进制，请重新安装桌面端或连接远程 FOXNIO"
     : "Bundled OMP runtime missing — reinstall Desktop or connect to a remote FOXNIO server",
-  embeddedTitle: isZh ? "本设备内置核心" : "On-Device OMP Core",
-  embeddedDesc: isZh ? "在这台设备上管理会话、文件和 Git。模型请求发送到你选择的服务商。" : "Keep sessions, files and Git on this device. Model requests go to your chosen provider.",
-  embeddedUse: isZh ? "切回本设备" : "Use On-Device",
-  embeddedOpen: isZh ? "进入工作台" : "Open Workspace",
-  embeddedBadge: isZh ? "内置" : "On-Device",
   remoteTitle: isZh ? "远程 FOXNIO" : "Remote FOXNIO",
   remoteDesc: isZh ? "可选：将当前窗口切换到其他电脑或云服务器上的 FOXNIO。" : "Optional: switch this window to FOXNIO running on another machine or server.",
   addRemoteBtn: isZh ? "添加远程" : "Add Remote",
@@ -72,8 +65,7 @@ const TEXT = {
   probeBtn: isZh ? "测试连通性" : "Test Connection",
   pairSubmit: isZh ? "配对并连接" : "Pair & Connect",
   loginSubmit: isZh ? "登录并连接" : "Sign In & Connect",
-  emptyServers: isZh ? "尚未添加远程服务器。在当前电脑使用时无需配置此项。" : "No remote servers saved. Nothing extra is needed when working locally.",
-  emptyMobileServers: isZh ? "尚未添加远程服务器。可使用本设备内置核心，或添加电脑/服务器上的 FOXNIO。" : "No remote servers saved. Use the on-device core or add a remote FOXNIO server.",
+  emptyServers: isZh ? "尚未添加远程服务器。使用本机时无需配置此项。" : "No remote servers saved. Nothing extra is needed when working locally.",
   switchBtn: isZh ? "切换" : "Switch",
   enterBtn: isZh ? "进入" : "Open",
   activeBadge: isZh ? "当前使用" : "Active",
@@ -113,7 +105,6 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
 const statusBanner = document.getElementById("status-banner")!;
 const platformPill = document.getElementById("platform-pill")!;
 const openWorkspaceBtn = document.getElementById("open-workspace-btn") as HTMLAnchorElement;
-const runtimeKicker = document.getElementById("runtime-kicker")!;
 const localCard = document.getElementById("local-card")!;
 const localStatusPill = document.getElementById("local-status-pill")!;
 const localStatusText = document.getElementById("local-status-text")!;
@@ -121,11 +112,6 @@ const localActiveBadge = document.getElementById("local-active-badge")!;
 const localMeta = document.getElementById("local-meta")!;
 const localConnectBtn = document.getElementById("local-connect-btn") as HTMLButtonElement;
 const localStopBtn = document.getElementById("local-stop-btn") as HTMLButtonElement;
-
-const embeddedCard = document.getElementById("embedded-card")!;
-const embeddedActiveBadge = document.getElementById("embedded-active-badge")!;
-const embeddedMeta = document.getElementById("embedded-meta")!;
-const embeddedConnectBtn = document.getElementById("embedded-connect-btn") as HTMLButtonElement;
 
 const serversList = document.getElementById("servers-list")!;
 const refreshBtn = document.getElementById("refresh-btn") as HTMLButtonElement;
@@ -151,8 +137,7 @@ const loginPasswordInput = document.getElementById("login-password") as HTMLInpu
 const probeBtn = document.getElementById("probe-btn") as HTMLButtonElement;
 const loginSubmitBtn = document.getElementById("login-submit") as HTMLButtonElement;
 
-let localAlreadyActiveAndRunning = false;
-let embeddedAlreadyActive = false;
+let localStartPath: string | null = null;
 
 function showBanner(message: string, kind: "ok" | "error" | "info" = "info"): void {
   statusBanner.textContent = message;
@@ -240,7 +225,7 @@ function renderServers(servers: PublicServerProfile[], runtime: RuntimeInfo): vo
 
     const msg = document.createElement("span");
     msg.className = "remote-empty-text";
-    msg.textContent = runtime.isDesktop ? TEXT.emptyServers : TEXT.emptyMobileServers;
+    msg.textContent = TEXT.emptyServers;
     empty.append(msg);
 
     serversList.append(empty);
@@ -348,76 +333,44 @@ function renderServers(servers: PublicServerProfile[], runtime: RuntimeInfo): vo
   }
 }
 
-function renderRuntime(runtime: RuntimeInfo): void {
-  const active = runtime.activeServer;
-  const localActive = Boolean(active?.isLocal && !active.isEmbedded);
-  const embeddedActive = Boolean(active?.isEmbedded);
-  document.querySelector(".shell-footnote")?.classList.toggle("hidden", embeddedActive);
-  const remoteActive = Boolean(active && !active.isLocal && !active.isEmbedded);
-  document.getElementById("runtime-section")!.classList.toggle("hidden", runtime.isDesktop ? !runtime.localServer : !runtime.embeddedCore?.available);
+function renderRuntime({ activeServer, localServer, embeddedCore }: RuntimeInfo): void {
+  const embedded = embeddedCore?.available;
+  document.querySelector(".shell-footnote")?.classList.toggle("hidden", Boolean(activeServer?.isEmbedded));
+  document.getElementById("runtime-section")!.classList.toggle("hidden", !localServer && !embedded);
+  if (!localServer && !embedded) return;
 
-  runtimeKicker.textContent = runtime.isDesktop ? TEXT.localKicker : TEXT.embeddedKicker;
+  const active = Boolean(embedded ? activeServer?.isEmbedded : activeServer?.isLocal && !activeServer.isEmbedded);
+  const running = Boolean(embedded || localServer?.running);
+  const remote = activeServer && !activeServer.isLocal && !activeServer.isEmbedded;
+  localCard.classList.remove("hidden");
+  localCard.classList.toggle("is-active", active);
+  localActiveBadge.classList.toggle("hidden", !active);
+  localStatusText.textContent = running ? TEXT.localRunning : TEXT.localStopped;
+  localStatusPill.classList.toggle("is-running", running);
+  localStopBtn.classList.toggle("hidden", !localServer?.managed);
+  localConnectBtn.className = remote ? "btn btn-subtle btn-sm" : "btn btn-primary btn-sm";
+  localConnectBtn.textContent = !running ? TEXT.localStart : active ? TEXT.localOpen : TEXT.localSwitch;
+  localStartPath = active && running ? null : embedded ? "/_foxnio/api/embedded/activate" : "/_foxnio/api/local/start";
 
-  if (runtime.isDesktop && runtime.localServer) {
-    const ls = runtime.localServer;
-    localAlreadyActiveAndRunning = localActive && ls.running;
-    localCard.classList.remove("hidden");
-    localCard.classList.toggle("is-active", localActive);
-    localActiveBadge.classList.toggle("hidden", !localActive);
-    embeddedCard.classList.add("hidden");
-
-    localStatusText.textContent = ls.running ? TEXT.localRunning : TEXT.localStopped;
-    localStatusPill.classList.toggle("is-running", ls.running);
-    localStopBtn.classList.toggle("hidden", !ls.managed);
-
-    if (ls.running) {
-      const port = extractPort(ls.url);
-      localMeta.classList.remove("is-warn");
-      localMeta.textContent = port
-        ? (isZh ? `完整 OMP 运行时 · 本机回环通道 :${port}` : `Full OMP runtime · loopback :${port}`)
-        : (isZh ? "完整 OMP 运行时 · 本地运行中" : "Full OMP runtime · running locally");
-    } else if (ls.binaryAvailable) {
-      localMeta.classList.remove("is-warn");
-      localMeta.textContent = TEXT.localStoppedHint;
-    } else {
-      localMeta.classList.add("is-warn");
-      localMeta.textContent = TEXT.localMissingHint;
-    }
-
-    localConnectBtn.className = remoteActive ? "btn btn-subtle btn-sm" : "btn btn-primary btn-sm";
-    if (localActive && ls.running) {
-      localConnectBtn.textContent = TEXT.localOpen;
-    } else if (ls.running) {
-      localConnectBtn.textContent = TEXT.localSwitch;
-    } else {
-      localConnectBtn.textContent = TEXT.localStart;
-    }
-
-    if (embeddedActive && statusBanner.classList.contains("hidden")) {
-      showBanner(
-        isZh
-          ? "检测到此前处于移动端兼容模式，点击右侧「切回本机」即可恢复桌面完整内置 OMP 运行时。"
-          : "Legacy on-device profile is active. Click Use Local to switch back to the full desktop OMP runtime.",
-        "info",
-      );
-    }
-    return;
+  localMeta.classList.toggle("is-warn", !running && !localServer?.binaryAvailable);
+  if (embedded) {
+    localMeta.textContent = `${embeddedCore.version} · ${embeddedCore.defaultWorkspace}`;
+  } else if (localServer?.running) {
+    const port = extractPort(localServer.url);
+    localMeta.textContent = port
+      ? (isZh ? `完整 OMP 运行时 · 本机回环通道 :${port}` : `Full OMP runtime · loopback :${port}`)
+      : (isZh ? "完整 OMP 运行时 · 本地运行中" : "Full OMP runtime · running locally");
+  } else {
+    localMeta.textContent = localServer?.binaryAvailable ? TEXT.localStoppedHint : TEXT.localMissingHint;
   }
 
-  localCard.classList.add("hidden");
-  localAlreadyActiveAndRunning = false;
-
-  if (!runtime.isDesktop && runtime.embeddedCore?.available) {
-    embeddedAlreadyActive = embeddedActive;
-    embeddedCard.classList.remove("hidden");
-    embeddedCard.classList.toggle("is-active", embeddedActive);
-    embeddedActiveBadge.classList.toggle("hidden", !embeddedActive);
-    embeddedMeta.textContent = `${runtime.embeddedCore.version} · ${runtime.embeddedCore.defaultWorkspace}`;
-    embeddedConnectBtn.className = remoteActive ? "btn btn-subtle btn-sm" : "btn btn-primary btn-sm";
-    embeddedConnectBtn.textContent = embeddedActive ? TEXT.embeddedOpen : TEXT.embeddedUse;
-  } else {
-    embeddedAlreadyActive = false;
-    embeddedCard.classList.add("hidden");
+  if (localServer && activeServer?.isEmbedded && statusBanner.classList.contains("hidden")) {
+    showBanner(
+      isZh
+        ? "检测到此前处于移动端兼容模式，点击「切回本机」即可恢复桌面完整内置 OMP 运行时。"
+        : "Legacy on-device profile is active. Click Use Local to switch back to the full desktop OMP runtime.",
+      "info",
+    );
   }
 }
 
@@ -497,14 +450,14 @@ tabLogin.addEventListener("click", () => setTab("login"));
 refreshBtn.addEventListener("click", () => void loadState());
 
 localConnectBtn.addEventListener("click", async () => {
-  if (localAlreadyActiveAndRunning) {
+  if (!localStartPath) {
     window.location.assign("/");
     return;
   }
   clearBanner();
   localConnectBtn.disabled = true;
   try {
-    await apiJson("/_foxnio/api/local/start", { method: "POST" });
+    await apiJson(localStartPath, { method: "POST" });
     window.location.assign("/");
   } catch (err) {
     showBanner(err instanceof Error ? err.message : String(err), "error");
@@ -522,22 +475,6 @@ localStopBtn.addEventListener("click", async () => {
     showBanner(err instanceof Error ? err.message : String(err), "error");
   } finally {
     localStopBtn.disabled = false;
-  }
-});
-
-embeddedConnectBtn.addEventListener("click", async () => {
-  if (embeddedAlreadyActive) {
-    window.location.assign("/");
-    return;
-  }
-  clearBanner();
-  embeddedConnectBtn.disabled = true;
-  try {
-    await apiJson("/_foxnio/api/embedded/activate", { method: "POST" });
-    window.location.assign("/");
-  } catch (err) {
-    showBanner(err instanceof Error ? err.message : String(err), "error");
-    embeddedConnectBtn.disabled = false;
   }
 });
 

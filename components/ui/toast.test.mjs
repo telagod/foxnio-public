@@ -16,7 +16,7 @@ test("clamped description renders collapsed to 2 lines with an expand affordance
   assert.match(html, /overflow:hidden/);
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /cursor:pointer/);
-  assert.match(html, /Click to expand/);
+  assert.match(html, /title="Expand"/);
 });
 
 test("clamp style helper drops the clamp when expanded", () => {

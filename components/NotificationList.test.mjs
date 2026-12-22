@@ -99,6 +99,36 @@ test("the click ending a drag is swallowed; taps and keyboard clicks still reach
   assert.equal(description().getAttribute("aria-expanded"), "false");
 });
 
+test("tapping the description opens the session when the text fits, and resizing can make it expandable", () => {
+  const previous = globalThis.ResizeObserver;
+  const opened = [];
+  const onOpen = (event) => opened.push(event.detail);
+  window.addEventListener(OPEN_SESSION_EVENT, onOpen);
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(cb) { resize = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  try {
+    const { description } = mount();
+    const body = description();
+    Object.defineProperties(body, { scrollHeight: { value: 36 }, clientHeight: { value: 36, configurable: true } });
+    act(() => resize());
+    assert.equal(description(), null);
+    act(() => body.click());
+    assert.deepEqual(opened, ["n1-session"]);
+    Object.defineProperty(body, "clientHeight", { value: 18 });
+    act(() => resize());
+    act(() => body.click());
+    assert.equal(description().getAttribute("aria-expanded"), "true");
+    assert.equal(opened.length, 1);
+  } finally {
+    window.removeEventListener(OPEN_SESSION_EVENT, onOpen);
+    globalThis.ResizeObserver = previous;
+  }
+});
+
 test("clicking or pressing Enter on a row marks it read and opens its session, but not from its controls", () => {
   const opened = [];
   const onOpen = (event) => opened.push(event.detail);

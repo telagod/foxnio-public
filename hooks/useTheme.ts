@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { syncSystemBars } from "@/lib/foxnio-runtime";
 import { manifestHref, THEME_COLOR_COOKIE } from "@/lib/manifest-theme";
 
 import { COLOR_SCHEMES, type ColorScheme } from "@/lib/color-schemes";
@@ -177,6 +178,7 @@ export function applyDomTheme(theme: Theme): void {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta && color) meta.setAttribute("content", color);
   if (!color) return;
+  syncSystemBars(color, dark);
   // The installed app's system bars use the manifest's color (lib/manifest-theme.ts):
   // the cookie lets the server render it into the link on the next load, and a
   // new href makes Chrome drop the manifest it cached for this page.

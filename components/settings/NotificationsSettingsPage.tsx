@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { isEmbeddedCore } from "@/lib/foxnio-runtime";
 import { AlertTriangle, Bell, BellRing } from "lucide-react";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
 import { toast } from "@/components/ui/toast";
@@ -25,6 +26,14 @@ import {
   SettingsStatusStrip,
 } from "./SettingsPrimitives";
 
+// Use the same local capabilities and wording in the page and settings search.
+export const localNotificationDescriptions: Record<string, string> = {
+  "notifications-enable": "notifications.localDesc",
+  "notifications-completed": "notifications.localCompleted",
+  "notifications-input": "notifications.localApproval",
+  "notifications-error": "notifications.localError",
+};
+
 const NOTIFICATION_TYPE_LABELS: Record<NotificationType, { label: string; desc: string }> = {
   completed: { label: "notifications.typeCompleted", desc: "notifications.typeCompletedDesc" },
   input: { label: "notifications.typeInput", desc: "notifications.typeInputDesc" },
@@ -43,11 +52,13 @@ const NOTIFICATION_STATUS_KEYS: Record<Exclude<NotificationSupport, "push" | "no
 export function NotificationsSettingsPage() {
   const { t, locale } = useI18n();
   const prefs = useNotificationPrefs();
+  const local = isEmbeddedCore();
   const [support, setSupport] = useState<NotificationSupport | null>(null);
   const [pushActive, setPushActive] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (local) return;
     let alive = true;
     setSupport(getNotificationSupport());
     // Enabled: join (or redo) the app's startup repair, which is single-flight,
@@ -59,7 +70,7 @@ export function NotificationsSettingsPage() {
           .then((data: { subscribed?: boolean } | null) => data?.subscribed === true);
     pushState.then((active) => { if (alive) setPushActive(active); }).catch(() => {});
     return () => { alive = false; };
-  }, []);
+  }, [local]);
 
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -68,6 +79,7 @@ export function NotificationsSettingsPage() {
   };
 
   const setEnabled = async (enabled: boolean) => {
+    if (local) return save({ enabled, locale });
     setBusy(true);
     try {
       // First await inside the click: Safari only prompts during the user gesture.
@@ -123,8 +135,8 @@ export function NotificationsSettingsPage() {
     <>
       <SettingsPageHeader
         title={t("notifications.title")}
-        subtitle={t("notifications.subtitle")}
-        action={(
+        subtitle={t(local ? "notifications.localSubtitle" : "notifications.subtitle")}
+        action={!local && (
           <button
             type="button"
             onClick={() => void sendTest()}
@@ -144,7 +156,7 @@ export function NotificationsSettingsPage() {
           searchId="notifications-enable"
           scope="UI"
           label={t("notifications.enable")}
-          description={t("notifications.enableDesc")}
+          description={t(local ? "notifications.localDesc" : "notifications.enableDesc")}
         >
           <ToggleSwitch checked={prefs.enabled} disabled={busy} onChange={(next) => void setEnabled(next)} />
         </SettingsRow>
@@ -159,14 +171,14 @@ export function NotificationsSettingsPage() {
       </SettingsGroup>
 
       <SettingsGroup title={t("settingsConfig.notificationsEventsGroup")} disabled={!prefs.enabled}>
-        {NOTIFICATION_TYPES.map((type) => (
+        {NOTIFICATION_TYPES.filter((type) => !local || `notifications-${type}` in localNotificationDescriptions).map((type) => (
           <SettingsRow
             key={type}
             searchId={`notifications-${type}`}
             scope="UI"
             disabled={!prefs.enabled}
             label={t(NOTIFICATION_TYPE_LABELS[type].label)}
-            description={t(NOTIFICATION_TYPE_LABELS[type].desc)}
+            description={t(local ? localNotificationDescriptions[`notifications-${type}`] : NOTIFICATION_TYPE_LABELS[type].desc)}
           >
             <ToggleSwitch
               checked={prefs.types[type]}
@@ -177,7 +189,7 @@ export function NotificationsSettingsPage() {
         ))}
       </SettingsGroup>
 
-      <SettingsGroup title={t("settingsConfig.notificationsDeliveryGroup")} disabled={!prefs.enabled}>
+      {!local && <SettingsGroup title={t("settingsConfig.notificationsDeliveryGroup")} disabled={!prefs.enabled}>
         <SettingsRow
           searchId="notifications-when-active"
           layout="stack"
@@ -197,7 +209,7 @@ export function NotificationsSettingsPage() {
             ]}
           />
         </SettingsRow>
-      </SettingsGroup>
+      </SettingsGroup>}
     </>
   );
 }

@@ -2743,11 +2743,9 @@
   "settingsConfig.appConnectionDesc": "Choose whether this FOXNIO window uses the built-in local OMP runtime or connects to a remote FOXNIO server.",
   "settingsConfig.appConnectionSwitch": "Manage Connection",
   "settingsConfig.appConnectionActive": "Connected:",
-  "settingsConfig.appConnectionLocalTitle": "Built-in Local OMP Runtime",
-  "settingsConfig.appConnectionLocalDesc": "Runs directly on this computer with zero external server dependency.",
+  "settingsConfig.appConnectionLocalTitle": "Local OMP",
+  "settingsConfig.appConnectionLocalDesc": "Manage sessions, files and Git on this device. Model requests go to your chosen provider.",
   "settingsConfig.appConnectionLocalBadge": "Local",
-  "settingsConfig.appConnectionEmbeddedTitle": "On-Device OMP Core",
-  "settingsConfig.appConnectionEmbeddedDesc": "Pure-Rust OMP core running directly inside this device — no external server required.",
   "settingsConfig.appConnectionRemoteBadge": "Remote",
   "settingsConfig.appConnectionSwitchRemote": "Connect Remote Server",
   "settingsConfig.appConnectionSwitchBack": "Switch / Return Local",
@@ -3153,5 +3151,10 @@
   "errors.discovery_unavailable": "Could not fetch models. Check the service address and connection, or add a model manually.",
   "errors.discovery_invalid_response": "The service did not return a usable model list. Check the protocol or add a model manually.",
   "imagePreview.exportFailed": "Couldn’t save this image. Try another format or location.",
-  "imagePreview.exportTooLarge": "The app can save images up to 5 MB."
+  "imagePreview.exportTooLarge": "The app can save images up to 5 MB.",
+  "notifications.localSubtitle": "In-app alerts for conversations on this device.",
+  "notifications.localDesc": "See alerts in Tools while Foxnio runs. The latest 100 stay on this device.",
+  "notifications.localCompleted": "The session has finished processing queued messages.",
+  "notifications.localApproval": "A tool needs your approval to continue.",
+  "notifications.localError": "A task stopped with an error. Open the conversation for details."
 }

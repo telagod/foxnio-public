@@ -97,11 +97,11 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             _window.with_webview(move |webview| {
                 extern "C" {
-                    fn foxnio_install_navigation(view: *mut std::ffi::c_void, port: u16);
+                    fn foxnio_install_image_export(view: *mut std::ffi::c_void, port: u16);
                 }
                 // SAFETY: with_webview runs on the main thread and the WKWebView
-                // remains alive for this call. The tab handler holds it weakly.
-                unsafe { foxnio_install_navigation(webview.inner(), port) }
+                // remains alive for this call. The export handler holds it weakly.
+                unsafe { foxnio_install_image_export(webview.inner(), port) }
             })?;
 
             #[cfg(desktop)]
