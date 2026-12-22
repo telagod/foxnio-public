@@ -123,17 +123,20 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: node scripts/build-desktop.mjs --ci --target ${{ matrix.target }}
+        run: node scripts/build-desktop.mjs --ci --target ${{ matrix.target }} ${{ runner.os == 'Linux' && '--verbose' || '' }}
 
       - name: Check both bundled programs after AppImage packaging
         if: runner.os == 'Linux'
         run: |
+          binaries="$PWD/apps/foxnio/src-tauri/binaries"
           for image in "$PWD/apps/foxnio/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/"*.AppImage; do
             (
               cd "$(mktemp -d)"
               "$image" --appimage-extract 'usr/bin/*' > /dev/null
-              ./squashfs-root/usr/bin/foxnio-server --version
-              ./squashfs-root/usr/bin/omp-core --version
+              for program in foxnio-server omp-core; do
+                cmp "$binaries/$program-${{ matrix.target }}" "squashfs-root/usr/bin/$program"
+                "./squashfs-root/usr/bin/$program" --version
+              done
             )
           done
 

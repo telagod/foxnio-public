@@ -50,7 +50,7 @@ Local `omp-core-mobile` / `foxnio-server + omp-core` OR Remote Foxnio Server
 - Node.js 24+ and Bun (`1.4.x`, already included in repo `npm ci`)
 - Rust toolchain (`rustc`, `cargo`) + Tauri v2 CLI (`cargo install tauri-cli --version "^2" --locked`)
 - Platform-specific toolchains:
-  - **Linux**: `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+  - **Linux**: `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm xdg-utils`
   - **Windows**: Visual Studio C++ Build Tools & WebView2
   - **macOS / iOS**: Xcode + Command Line Tools (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`)
   - **Android** requires JDK 21, Android SDK 36 and NDK (`ANDROID_HOME`, `NDK_HOME`), and Rust targets `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android`
