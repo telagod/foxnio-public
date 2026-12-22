@@ -112,8 +112,8 @@ async function worktreeMutation<T>(action: () => Promise<T>): Promise<T> {
     throw new HostOpError(dirty ? 409 : 400, dirty ? "worktree_dirty" : codes.find(([prefix]) => message.startsWith(prefix))?.[1] ?? "worktree_failed", message);
   }
 }
-function fileInfo(filePath: string, stat: fs.Stats): WorkspaceFileInfo {
-  return { path: filePath, name: path.basename(filePath), size: stat.size, mtimeMs: stat.mtimeMs,
+function fileInfo(filePath: string, stat: fs.BigIntStats): WorkspaceFileInfo {
+  return { path: filePath, name: path.basename(filePath), size: Number(stat.size), mtimeMs: Number(stat.mtimeNs) / 1e6,
     isDirectory: stat.isDirectory(), language: getFileLanguage(filePath),
     mime: getImageMime(filePath) ?? getAudioMime(filePath) ?? getDocumentMime(filePath) ?? "text/plain",
     previewKind: documentPreviewKind(filePath) };
@@ -143,9 +143,9 @@ async function listDirectory(input: WorkspaceFileRequest, root: string | null) {
   // parent swap in between would list a directory outside the authorized
   // root. Mirror openFile(): re-stat the same path and refuse when it is no
   // longer the authorized directory (409 file_changed).
-  let listed: fs.Stats;
+  let listed: fs.BigIntStats;
   try {
-    listed = fs.statSync(checked.filePath);
+    listed = fs.statSync(checked.filePath, { bigint: true });
   } catch {
     throw new HostOpError(409, "file_changed", "The directory changed while it was being listed");
   }

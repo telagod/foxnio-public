@@ -53,7 +53,7 @@ async function resolveReadFilePath(
 }
 
 export type FileAccessDecision =
-  | { ok: true; filePath: string; stat: fs.Stats }
+  | { ok: true; filePath: string; stat: fs.BigIntStats }
   | { ok: false; status: 403 | 404; error: string; code: "access_denied" | "file_not_found" };
 
 const ACCESS_DENIED: FileAccessDecision = { ok: false, status: 403, error: "Access denied", code: "access_denied" };
@@ -94,9 +94,11 @@ export async function authorizeFileAccess(
     && !isExistingFilePathAllowed(realPath, allowedRoots)
     && !await isFilePathReferencedBySession(realPath, sessionId)) return ACCESS_DENIED;
 
-  let stat: fs.Stats;
+  // Keep full-width file IDs for comparisons after readdir and open. NTFS
+  // can assign distinct IDs that round to the same JavaScript number.
+  let stat: fs.BigIntStats;
   try {
-    stat = fs.statSync(filePath);
+    stat = fs.statSync(filePath, { bigint: true });
   } catch {
     return { ok: false, status: 404, error: "Not found", code: "file_not_found" };
   }

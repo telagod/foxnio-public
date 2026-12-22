@@ -24,13 +24,13 @@ export function resolveBashOutputPath(filePath: string, tempRoot: string): strin
 }
 
 export async function openRegularFileNoFollow(filePath: string) {
-  const pathInfo = await lstat(filePath);
+  const pathInfo = await lstat(filePath, { bigint: true });
   if (!pathInfo.isFile()) throw new Error("Bash output path is not a regular file");
 
   const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
   const handle = await open(filePath, constants.O_RDONLY | noFollow);
   try {
-    const fileInfo = await handle.stat();
+    const fileInfo = await handle.stat({ bigint: true });
     if (!fileInfo.isFile()) throw new Error("Bash output path is not a regular file");
     // On platforms without O_NOFOLLOW (Windows defines none) a symlink swapped
     // between the lstat above and this open would pass the file-type checks.
@@ -40,7 +40,7 @@ export async function openRegularFileNoFollow(filePath: string) {
     // file.
     if (
       noFollow === 0
-      && (pathInfo.dev === 0 && pathInfo.ino === 0
+      && (pathInfo.dev === BigInt(0) && pathInfo.ino === BigInt(0)
         || pathInfo.dev !== fileInfo.dev
         || pathInfo.ino !== fileInfo.ino)
     ) {
@@ -59,9 +59,10 @@ export async function readUtf8FileWithinLimit(
 ): Promise<{ tooLarge: true; size: number } | { tooLarge: false; content: string; size: number }> {
   const { handle, fileInfo } = await openRegularFileNoFollow(filePath);
   try {
-    if (fileInfo.size > maxBytes) return { tooLarge: true, size: fileInfo.size };
+    const size = Number(fileInfo.size);
+    if (size > maxBytes) return { tooLarge: true, size };
 
-    const buffer = Buffer.alloc(fileInfo.size);
+    const buffer = Buffer.alloc(size);
     let bytesRead = 0;
     while (bytesRead < buffer.length) {
       const result = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
