@@ -47,7 +47,8 @@ jobs:
             ./lib/app-auth.test.mjs ./lib/web-auth.test.mjs ./lib/app-info-route.test.mjs \
             ./server/routes.test.ts ./lib/i18n.test.mjs ./components/CommandPalette.test.mjs \
             ./components/SettingsModal.test.mjs ./components/ChatInput.shell.test.mjs \
-            ./components/MobileNavigation.test.mjs ./components/settings/CustomProvidersSection.test.mjs
+            ./components/MobileNavigation.test.mjs ./components/settings/CustomProvidersSection.test.mjs \
+            ./components/ImageLightbox.mobile.test.mjs ./components/ImageLightbox.test.mjs
           npm run build
 
       - name: Typecheck shell & sync web-dist
@@ -80,7 +81,7 @@ jobs:
             os: macos-15
             target: aarch64-apple-darwin
           - label: macOS Intel
-            os: macos-15
+            os: macos-15-intel
             target: x86_64-apple-darwin
 
     steps:
@@ -322,8 +323,19 @@ jobs:
           started=$(xcrun simctl launch "$device" "$bundle")
           sleep 8
           kill -0 "${started##* }"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/foxnio-iphone.png"
+          fi
           xcrun simctl terminate "$device" "$bundle"
           ditto -c -k --keepParent "$APP_PATH" dist-ios/FOXNIO_iOS_Simulator_arm64.app.zip
+
+      - name: Capture first launch for manual UI review
+        if: github.event_name == 'workflow_dispatch' && env.SIGN_IOS != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: foxnio-iphone-preview
+          path: ${{ runner.temp }}/foxnio-iphone.png
+          if-no-files-found: error
 
       - name: Upload iOS Artifact
         uses: actions/upload-artifact@v4
