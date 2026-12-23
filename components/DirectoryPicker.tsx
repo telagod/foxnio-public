@@ -115,6 +115,7 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error, host,
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewVersionRef = useRef(0);
   const pathInputRef = useRef<HTMLInputElement>(null);
+  const breadcrumbsRef = useRef<HTMLElement>(null);
   const newFolderTriggerRef = useRef<HTMLButtonElement>(null);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
 
@@ -257,6 +258,11 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error, host,
   const effectiveTargetPath = selectedEntry?.path ?? currentPath;
   const breadcrumbs = !pool && drives === null ? parseBreadcrumbs(effectiveTargetPath) : [];
   const showDrivesButton = !pool && drives === null && isWindowsLikePath(currentPath);
+
+  useEffect(() => {
+    const trail = breadcrumbsRef.current;
+    if (trail) trail.scrollLeft = trail.scrollWidth;
+  }, [effectiveTargetPath]);
 
   const pickNativeDirectory = async () => {
     if (locked) return;
@@ -565,11 +571,12 @@ export function DirectoryPicker({ onCancel, onSelect, busy = false, error, host,
 
         {breadcrumbs.length > 0 && (
           <nav
+            ref={breadcrumbsRef}
             className="directory-picker-breadcrumbs"
             aria-label={t("directoryPicker.breadcrumbsLabel")}
           >
             {breadcrumbs.map((crumb, index) => (
-              <span key={crumb.path} style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0 }}>
+              <span key={crumb.path} style={{ display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
                 {index > 0 && <ChevronRight size={11} strokeWidth={1.8} aria-hidden="true" style={{ color: "var(--text-dim)", flexShrink: 0 }} />}
                 <button
                   type="button"

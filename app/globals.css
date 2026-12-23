@@ -15384,9 +15384,17 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
 }
 
 @container settings-content (max-width: 580px) {
+  .settings-group-head:has(.cmp-head-actions) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cmp-head-count {
+    white-space: normal;
+  }
   .cmp-body {
     grid-template-columns: 1fr;
     height: auto;
+    min-height: 0;
   }
   .cmp-rail {
     flex-direction: row;
@@ -15402,6 +15410,7 @@ html.omp .right-panel-tab-stage.is-reveal-flash {
   }
   .cmp-rail-btn {
     width: auto;
+    min-height: 36px;
   }
   .cmp-viewport {
     max-height: min(380px, 46vh);
