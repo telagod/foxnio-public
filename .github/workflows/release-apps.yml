@@ -211,10 +211,11 @@ jobs:
         run: |
           npm ci
           npm run build
-          node apps/foxnio/scripts/sync-web-dist.mjs
-          cd apps/foxnio
-          cargo tauri android init --ci
-          node scripts/configure-mobile.mjs --android
+          npm --prefix apps/foxnio run init:android
+          cd apps/foxnio/src-tauri
+          for icon in icons/android/mipmap-*/*; do
+            cmp "$icon" "gen/android/app/src/main/res/${icon#icons/android/}"
+          done
 
       - name: Build Android APK
         working-directory: apps/foxnio
@@ -305,9 +306,11 @@ jobs:
         run: |
           npm ci
           npm run build
-          node apps/foxnio/scripts/sync-web-dist.mjs
-          cd apps/foxnio
-          cargo tauri ios init --ci
+          npm --prefix apps/foxnio run init:ios
+          cd apps/foxnio/src-tauri
+          for icon in icons/ios/*.png; do
+            cmp "$icon" "gen/apple/Assets.xcassets/AppIcon.appiconset/${icon##*/}"
+          done
 
       - name: Build Signed iOS IPA (when Apple secrets are configured)
         if: env.SIGN_IOS == 'true'

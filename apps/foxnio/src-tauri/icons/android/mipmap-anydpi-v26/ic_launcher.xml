@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-  <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
   <background android:drawable="@color/ic_launcher_background"/>
+  <foreground>
+    <!-- Keep the ears inside the circular mask as well as the square one. -->
+    <inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="14%" />
+  </foreground>
 </adaptive-icon>

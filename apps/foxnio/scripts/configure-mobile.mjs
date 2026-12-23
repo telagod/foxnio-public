@@ -1,10 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const appRoot = path.resolve(import.meta.dirname, "..");
 const genRoot = path.join(appRoot, "src-tauri", "gen");
+const icons = path.join(appRoot, "src-tauri", "icons");
 const args = new Set(process.argv.slice(2));
-const runAndroid = args.size === 0 || args.has("--android");
 
 function configureAndroid() {
   const androidRoot = path.join(genRoot, "android");
@@ -13,7 +13,10 @@ function configureAndroid() {
     return;
   }
 
-  const xmlDir = path.join(androidRoot, "app", "src", "main", "res", "xml");
+  // Tauri init populates the native project with its own launcher artwork.
+  const res = path.join(androidRoot, "app", "src", "main", "res");
+  cpSync(path.join(icons, "android"), res, { recursive: true });
+  const xmlDir = path.join(res, "xml");
   mkdirSync(xmlDir, { recursive: true });
   const networkSecurityPath = path.join(xmlDir, "network_security_config.xml");
   const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -84,4 +87,13 @@ function configureAndroid() {
   console.log("[configure-mobile] Configured Android activity, network security and manifest.");
 }
 
-if (runAndroid) configureAndroid();
+function configureIos() {
+  const catalog = path.join(genRoot, "apple", "Assets.xcassets", "AppIcon.appiconset");
+  const { images } = JSON.parse(readFileSync(path.join(catalog, "Contents.json"), "utf8"));
+  for (const { filename } of images) {
+    copyFileSync(path.join(icons, "ios", filename), path.join(catalog, filename));
+  }
+}
+
+if (args.size === 0 || args.has("--android")) configureAndroid();
+if (args.has("--ios") || (args.size === 0 && existsSync(path.join(genRoot, "apple")))) configureIos();
