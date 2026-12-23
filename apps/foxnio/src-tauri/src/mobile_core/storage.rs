@@ -272,7 +272,7 @@ pub fn builtin_provider_presets() -> &'static [BuiltinProviderPreset] {
             api: "openai-completions",
             env_vars: &["DEEPSEEK_API_KEY"],
             models: vec![
-                model("deepseek-v4-flash", "DeepSeek V4 Flash", VISION, &["low", "high", "max"], 1_048_576, 393_216),
+                model("deepseek-flash", "DeepSeek Flash", VISION, &["low", "high", "max"], 1_048_576, 393_216),
                 model("deepseek-v4-pro", "DeepSeek V4 Pro", &["text"], &["low", "high", "max"], 1_048_576, 393_216),
             ],
         },

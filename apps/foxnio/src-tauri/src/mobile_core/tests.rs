@@ -820,6 +820,8 @@ async fn catalog_matches_picker_shape_and_new_presets_keep_the_runner_input_mode
         .get("models-config/catalog?q=gpt&provider=openrouter&limit=1")
         .await;
     assert_eq!(preferred["models"][0]["providerId"], "openrouter");
+    let flash = app.get("models-config/catalog?q=deepseek-flash&provider=deepseek").await;
+    assert_eq!(flash["models"][0]["id"], "deepseek-flash");
     let key = Uuid::new_v4().to_string();
     app.request("POST", "auth/api-key/openai", json!({"apiKey":key}), 200)
         .await;

@@ -283,18 +283,15 @@ async fn openai_request(
     send_request(req, &target.provider).await
 }
 
-async fn stream_openai<F>(
-    http_client: &reqwest::Client,
+fn chat_request_body(
     target: &ResolvedModelTarget,
     system_prompt: &str,
     history: &[Value],
     tools: &[ToolSpec],
     thinking_level: &str,
-    mut on_partial: F,
-) -> Result<CompletionResult, String>
-where
-    F: FnMut(Value) + Send,
-{
+) -> Value {
+    let deepseek = url::Url::parse(&target.base_url)
+        .is_ok_and(|url| url.host_str() == Some("api.deepseek.com"));
     let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
     for m in history {
         match m.get("role").and_then(|r| r.as_str()) {
@@ -334,6 +331,14 @@ where
                 if !tcs.is_empty() {
                     msg["tool_calls"] = json!(tcs);
                 }
+                // DeepSeek requires its original reasoning on subsequent tool turns.
+                if deepseek && !tools.is_empty() && m["provider"] == target.provider && m["api"] == target.api {
+                    if let Some(thinking) = m["content"].as_array().and_then(|blocks| {
+                        blocks.iter().find(|b| b["type"] == "thinking")
+                    }) {
+                        msg["reasoning_content"] = thinking["thinking"].clone();
+                    }
+                }
                 messages.push(msg);
             }
             Some("toolResult") => {
@@ -371,10 +376,28 @@ where
     if target.reasoning && !matches!(thinking_level, "off" | "auto") {
         body["reasoning_effort"] = json!(thinking_level);
     }
+    if deepseek && thinking_level == "off" {
+        body["thinking"] = json!({"type": "disabled"});
+    }
     if !tool_defs.is_empty() {
         body["tools"] = json!(tool_defs);
     }
+    body
+}
 
+async fn stream_openai<F>(
+    http_client: &reqwest::Client,
+    target: &ResolvedModelTarget,
+    system_prompt: &str,
+    history: &[Value],
+    tools: &[ToolSpec],
+    thinking_level: &str,
+    mut on_partial: F,
+) -> Result<CompletionResult, String>
+where
+    F: FnMut(Value) + Send,
+{
+    let body = chat_request_body(target, system_prompt, history, tools, thinking_level);
     let resp = openai_request(http_client, target, "chat/completions", &body).await?;
 
     let mut reasoning_text = String::new();
@@ -1046,6 +1069,44 @@ fn token_usage(input: u64, output: u64, read: u64, write: u64, reasoning: u64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deepseek_tool_turns_replay_only_matching_provider_reasoning_and_respect_off() {
+        let mut target = ResolvedModelTarget {
+            provider: "deepseek".into(),
+            model_id: "deepseek-flash".into(),
+            api: "openai-completions".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            api_key: None,
+            auth_none: true,
+            headers: BTreeMap::new(),
+            max_tokens: 4096,
+            reasoning: true,
+        };
+        let tools = crate::mobile_core::tools::available_tools();
+        let history = [
+            json!({"role":"assistant","provider":"other","api":"openai-completions",
+                "content":[{"type":"thinking","thinking":"other-provider"},{"type":"text","text":"Done"}]}),
+            json!({"role":"assistant","provider":"deepseek","api":"openai-completions","content":[
+                {"type":"thinking","thinking":"test-replay"},
+                {"type":"toolCall","toolCallId":"tool_1","toolName":"read","input":{"path":"index.html"}}
+            ]}),
+            json!({"role":"toolResult","toolCallId":"tool_1","content":"<title>Test</title>"}),
+        ];
+        let body = chat_request_body(&target, "test", &history, &tools, "low");
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["messages"][2]["reasoning_content"], "test-replay");
+        assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "tool_1");
+        assert_eq!(body["messages"][3]["tool_call_id"], "tool_1");
+        assert!(!body.to_string().contains("other-provider"));
+        let off = chat_request_body(&target, "test", &history, &[], "off");
+        assert_eq!(off["thinking"]["type"], "disabled");
+        assert!(!off.to_string().contains("test-replay"));
+        target.base_url = "https://example.com/v1".into();
+        let other = chat_request_body(&target, "test", &history, &tools, "off");
+        assert!(other.get("thinking").is_none());
+        assert!(!other.to_string().contains("test-replay"));
+    }
 
     #[test]
     fn cache_and_reasoning_are_counted_once_for_each_protocol() {
