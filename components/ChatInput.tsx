@@ -2508,7 +2508,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       style={{
         flexShrink: 0,
         background: "transparent",
-        padding: isMobile ? "0 12px calc(10px + var(--composer-safe-bottom, env(safe-area-inset-bottom)))" : "0 16px calc(8px + env(safe-area-inset-bottom))",
+        padding: isMobile ? "0 12px calc(10px + env(safe-area-inset-bottom, 0px))" : "0 16px calc(8px + env(safe-area-inset-bottom))",
       }}
     >
       <ConfirmDialog

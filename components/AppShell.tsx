@@ -143,7 +143,6 @@ import type { ChatInputHandle } from "./ChatInput";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { SettingsTab } from "./SettingsTabs";
 import { SettingsConfig } from "./SettingsConfig";
-import { MobileNavigation } from "./MobileNavigation";
 import {
   AppUpdateDialog,
   getAppUpdateStageIndex,
@@ -3756,25 +3755,6 @@ export function AppShell({ appName }: { appName: string }) {
     `}
     </style>
     <a href="#main-content" className="skip-link">{t("appShell.skipToContent")}</a>
-    {isMobile && mobileSidebarReady && (
-      <MobileNavigation
-        unread={unreadNotifications}
-        selected={settingsTab ? "settings" : rightPanelIsModal ? "tools" : sidebarOpen ? "workspaces" : "chat"}
-        onSelect={(tab) => {
-          if (tab === "settings" && settingsTab) {
-            settingsSearchClearRef.current?.();
-            return;
-          }
-          setActiveTopPanel(null);
-          setSessionMenuOpen(false);
-          chatInputRef.current?.dismissOverlay();
-          setSettingsTab(tab === "settings" ? "general" : null);
-          setSidebarOpen(tab === "workspaces");
-          if (tab === "tools" && opensNotifications) setRightView("notifications");
-          setRightPanelOpen(tab === "tools");
-        }}
-      />
-    )}
     <div className="app-shell-frame" style={{ display: "flex", height: "100%", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg-panel)" }}>
       <div
         ref={primaryShellRef}
@@ -4191,7 +4171,7 @@ export function AppShell({ appName }: { appName: string }) {
               </div>
             )}
             {!isMobile && <NotificationBell open={notificationsOpen} onOpenChange={setNotificationsOpen} />}
-            {isMobile && selectedSession ? (
+            {isMobile && selectedSession && (
               <button
                 type="button"
                 className="shell-toolbar-btn ui-focus-ring"
@@ -4203,7 +4183,8 @@ export function AppShell({ appName }: { appName: string }) {
               >
                 <SquarePen size={20} strokeWidth={1.8} aria-hidden="true" />
               </button>
-            ) : (isMobile || !rightPanelOpen || shellColumns.rightDerivedCollapsed) && (
+            )}
+            {(isMobile || !rightPanelOpen || shellColumns.rightDerivedCollapsed) && (
               <button
                 type="button"
                 className="shell-toolbar-btn shell-panel-opener ui-focus-ring"

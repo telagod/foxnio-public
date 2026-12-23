@@ -47,7 +47,7 @@ jobs:
             ./lib/app-auth.test.mjs ./lib/web-auth.test.mjs ./lib/app-info-route.test.mjs \
             ./server/routes.test.ts ./lib/i18n.test.mjs ./components/CommandPalette.test.mjs \
             ./components/SettingsModal.test.mjs ./components/ChatInput.shell.test.mjs \
-            ./components/MobileNavigation.test.mjs ./components/settings/CustomProvidersSection.test.mjs \
+            ./components/DirectoryPicker.test.mjs ./components/settings/ModelRolesAndPicker.test.mjs ./components/settings/CustomProvidersSection.test.mjs \
             ./components/SessionSidebar.presentation.test.mjs ./hooks/useSidebarHistory.test.mjs \
             ./components/AppDevicesSetting.test.mjs ./components/SettingsConfig.cluster.test.mjs ./hooks/useTheme.test.mjs \
             ./components/NotificationList.test.mjs ./components/ui/toast.test.mjs ./components/ui/toast.click.test.mjs \

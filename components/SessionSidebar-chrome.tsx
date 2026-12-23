@@ -160,7 +160,7 @@ function SidebarPortalMenu({
       if (Number.isFinite(v) && v > 0) scale = v;
     }
     const ru = scale !== 1 ? { top: r.top / scale, right: r.right / scale, bottom: r.bottom / scale, left: r.left / scale } : r;
-    // The drawer already excludes the phone's safe area and bottom navigation.
+    // The drawer already accounts for the phone's safe area.
     // Constrain the portal before measuring it, including after a rotation.
     const bounds = el.closest(".sidebar-shell")?.getBoundingClientRect();
     const minTop = (bounds?.top ?? 0) / scale + MENU_VIEWPORT_PAD;

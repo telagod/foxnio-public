@@ -33,7 +33,7 @@ test("mobile Back dismisses the sidebar menu and restores focus to its trigger",
   }
 });
 
-test("sidebar menus fit between the safe area and bottom navigation at the selected zoom", () => {
+test("sidebar menus fit inside the drawer at the selected zoom", () => {
   const root = document.documentElement;
   const previous = root.style.getPropertyValue("--ui-scale");
   try {
