@@ -62,7 +62,9 @@ export function turnHasError(messages: AgentMessage[], userIdx: number, endIdx: 
 // Treat a compaction summary as an anchor too, otherwise every
 // post-compaction message renders standalone and never folds.
 export function isGroupAnchor(message: AgentMessage): boolean {
-  if (message.role === "user") return true;
+  // ! and !! are entered by the user. Keeping them outside the previous
+  // turn leaves their output visible and its duration unchanged.
+  if (message.role === "user" || message.role === "bashExecution") return true;
   return message.role === "custom" && (message as CustomMessage).customType === "compaction";
 }
 
