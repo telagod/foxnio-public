@@ -3803,15 +3803,74 @@ export function AppShell({ appName }: { appName: string }) {
               : wandIsError
                 ? autoNameStatus.message
                 : t("appShell.generateSessionTitle");
+          const showFoxActions = isViewingPrimaryFox && !isEmbeddedCore();
+          const foxActionsInMenu = showFoxActions && isMobile && selectedSession !== null;
+          const briefingCount = (foxBriefingData?.items.length ?? 0) + unreadFoxInboxCount;
+          const briefingTooltip = briefingCount > 0
+            ? t("ompMemory.topbarBriefingTooltip", { count: briefingCount })
+            : t("ompMemory.topbarBriefingIdleTooltip");
+          const briefingBadge = briefingCount > 0 && (
+            <span className="fox-topbar-badge" aria-hidden="true">{briefingCount > 99 ? "99+" : briefingCount}</span>
+          );
+          const foxActionClass = foxActionsInMenu ? "session-actions-menu-item ui-focus-ring" : "shell-toolbar-btn ui-focus-ring";
+          const foxActions = showFoxActions && (
+            <>
+              <button
+                type="button"
+                role={foxActionsInMenu ? "menuitem" : undefined}
+                data-testid="fox-topbar-memory-btn"
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  setSettingsTab("fox");
+                }}
+                title={t("ompMemory.topbarMemoryTooltip")}
+                aria-label={t("ompMemory.topbarMemoryTooltip")}
+                className={foxActionClass}
+              >
+                <Brain size={15} strokeWidth={1.8} aria-hidden="true" />
+                {foxActionsInMenu && <span>{t("fox.primary.openMemory")}</span>}
+              </button>
+              <button
+                type="button"
+                role={foxActionsInMenu ? "menuitemcheckbox" : undefined}
+                data-testid="fox-topbar-briefing-btn"
+                aria-pressed={foxActionsInMenu ? undefined : showFoxBriefingCard}
+                aria-checked={foxActionsInMenu ? showFoxBriefingCard : undefined}
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  if (showFoxBriefingCard) {
+                    dismissFoxBriefing();
+                  } else {
+                    setFoxBriefingOpen(true);
+                    void refreshFoxBriefing();
+                  }
+                }}
+                title={briefingTooltip}
+                aria-label={briefingTooltip}
+                className={foxActionClass}
+                style={{
+                  position: "relative",
+                  ...(showFoxBriefingCard ? { background: "var(--bg-selected)", color: "var(--text)" } : undefined),
+                }}
+              >
+                <Inbox size={15} strokeWidth={1.8} aria-hidden="true" />
+                {foxActionsInMenu ? <span>{briefingTooltip}</span> : briefingBadge}
+              </button>
+            </>
+          );
           const autoNameButton = selectedSession && !childId && !isEmbeddedCore() ? (
             <button
               type="button"
-              onClick={() => void handleAutoName()}
+              role={isMobile ? "menuitem" : undefined}
+              onClick={() => {
+                setSessionMenuOpen(false);
+                void handleAutoName();
+              }}
               disabled={wandDisabled}
               title={wandTooltip}
               aria-label={wandLabel}
-              className="ui-focus-ring"
-              style={{
+              className={isMobile ? "session-actions-menu-item ui-focus-ring" : "ui-focus-ring"}
+              style={isMobile ? undefined : {
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
@@ -3839,6 +3898,7 @@ export function AppShell({ appName }: { appName: string }) {
               ) : (
                 <Wand2 size={12} strokeWidth={1.8} aria-hidden="true" />
               )}
+              {isMobile && <span>{wandLabel}</span>}
             </button>
           ) : null;
 
@@ -3994,7 +4054,7 @@ export function AppShell({ appName }: { appName: string }) {
                   >
                     {sessionTitle}
                   </span>
-                  {autoNameButton}
+                  {!isMobile && autoNameButton}
                 </div>
                 )}
               </div>
@@ -4013,53 +4073,7 @@ export function AppShell({ appName }: { appName: string }) {
               minWidth: 0,
             }}
           >
-            {isViewingPrimaryFox && !isEmbeddedCore() && (() => {
-              const briefingCount = (foxBriefingData?.items.length ?? 0) + unreadFoxInboxCount;
-              const briefingTooltip = briefingCount > 0
-                ? t("ompMemory.topbarBriefingTooltip", { count: briefingCount })
-                : t("ompMemory.topbarBriefingIdleTooltip");
-              return (
-                <>
-                  <button
-                    type="button"
-                    data-testid="fox-topbar-memory-btn"
-                    onClick={() => setSettingsTab("fox")}
-                    title={t("ompMemory.topbarMemoryTooltip")}
-                    aria-label={t("ompMemory.topbarMemoryTooltip")}
-                    className="shell-toolbar-btn ui-focus-ring"
-                  >
-                    <Brain size={15} strokeWidth={1.8} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="fox-topbar-briefing-btn"
-                    aria-pressed={showFoxBriefingCard}
-                    onClick={() => {
-                      if (showFoxBriefingCard) {
-                        dismissFoxBriefing();
-                      } else {
-                        setFoxBriefingOpen(true);
-                        void refreshFoxBriefing();
-                      }
-                    }}
-                    title={briefingTooltip}
-                    aria-label={briefingTooltip}
-                    className="shell-toolbar-btn ui-focus-ring"
-                    style={{
-                      position: "relative",
-                      ...(showFoxBriefingCard ? { background: "var(--bg-selected)", color: "var(--text)" } : undefined),
-                    }}
-                  >
-                    <Inbox size={15} strokeWidth={1.8} aria-hidden="true" />
-                    {briefingCount > 0 && (
-                      <span className="fox-topbar-badge">
-                        {briefingCount > 99 ? "99+" : briefingCount}
-                      </span>
-                    )}
-                  </button>
-                </>
-              );
-            })()}
+            {!foxActionsInMenu && foxActions}
             {hasSessionCost && sessionCostDisplay !== null && sessionCostNumber !== null && (() => {
               const costTitle = t("appShell.tooltipCost", { value: sessionCostNumber });
               return (
@@ -4109,15 +4123,19 @@ export function AppShell({ appName }: { appName: string }) {
                   onClick={() => setSessionMenuOpen((open) => !open)}
                   title={t("chatInput.moreControls")}
                   aria-label={t("chatInput.moreControls")}
+                  aria-description={foxActionsInMenu && briefingCount > 0 ? briefingTooltip : undefined}
                   aria-haspopup="menu"
                   aria-expanded={sessionMenuOpen}
                   className="shell-toolbar-btn ui-focus-ring"
                   style={sessionMenuOpen ? { background: "var(--bg-selected)", color: "var(--text)" } : undefined}
                 >
                   <Ellipsis size={16} strokeWidth={1.8} aria-hidden="true" />
+                  {foxActionsInMenu && briefingBadge}
                 </button>
                 {sessionMenuOpen && (
                   <div className="picker-panel session-actions-menu" role="menu">
+                    {foxActionsInMenu && foxActions}
+                    {isMobile && autoNameButton}
                     <button
                       type="button"
                       role="menuitem"

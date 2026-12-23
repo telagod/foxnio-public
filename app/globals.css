@@ -17684,6 +17684,17 @@ html[data-touch-targets="accessible"] .composer-minimize-handle {
     height: 40px;
     border-radius: 50%;
   }
+  .session-actions-menu {
+    max-height: calc(100dvh - var(--shell-topbar-height) - env(safe-area-inset-bottom, 0px) - 16px);
+    overflow-y: auto;
+  }
+  .session-actions-menu-item {
+    min-height: 40px;
+    height: auto;
+  }
+  .session-actions-menu-item:disabled {
+    opacity: 0.5;
+  }
   .chat-hero-inner { margin-bottom: auto; }
   .chat-hero-extension-slot, .hero-starter-chips { margin-inline: auto; }
   .fox-primary-header {
