@@ -639,6 +639,56 @@ async fn editing_and_forking_keep_previous_history_without_replaying_the_origina
 }
 
 #[tokio::test]
+async fn offline_project_can_run_fix_commit_and_reopen_a_saved_script() {
+    let mut app = App::new();
+    let folder = app
+        .request("POST", "cwd/browse", json!({"name":"report"}), 201)
+        .await;
+    let cwd = &folder["path"];
+    app.request("POST", "projects", json!({"cwd":cwd}), 200).await;
+    let session = app
+        .request(
+            "POST",
+            "agent/new",
+            json!({"type":"ensure_session","cwd":cwd}),
+            200,
+        )
+        .await;
+    let id = session["sessionId"].as_str().unwrap();
+    let bash = |command: &str| json!({"type":"bash", "command":command});
+    let setup = app
+        .command(id, bash(r#"git init && printf 'done\nopen\ndone\n' > tasks.txt && echo 'sort "$1" | uniq' > report.sh && echo 'sh report.sh tasks.txt | grep "2 done"' > check.sh"#))
+        .await;
+    assert_eq!(setup["exitCode"], 0, "{setup}");
+    let check = bash("sh check.sh");
+    let failed = app.command(id, check.clone()).await;
+    assert_eq!(failed["exitCode"], 1, "{failed}");
+
+    let edit = super::tools::execute_tool(
+        &app.core.storage,
+        &app.core.agent.get_live(id).unwrap().cwd,
+        &app.core.http_client,
+        "edit",
+        &json!({"path":"report.sh","oldText":"uniq","newText":"uniq -c"}),
+    )
+    .await;
+    assert!(!edit.is_error, "{}", edit.text);
+    let verified = app.command(id, check.clone()).await;
+    assert_eq!(verified["exitCode"], 0, "{verified}");
+    assert_eq!(verified["output"].as_str().unwrap().trim(), "2 done");
+    let saved = app
+        .command(id, bash("git add . && git commit -m report && git status"))
+        .await;
+    assert_eq!(saved["exitCode"], 0, "{saved}");
+    assert!(saved["output"].as_str().unwrap().contains("working tree clean"));
+
+    app.reopen();
+    assert_eq!(app.command(id, check).await["output"], verified["output"]);
+    let history = app.command(id, bash("git log -n 1")).await;
+    assert!(history["output"].as_str().unwrap().contains("report"));
+}
+
+#[tokio::test]
 async fn shell_commands_stay_in_the_session_workspace_and_can_be_cancelled() {
     let mut app = App::new();
     let created = app

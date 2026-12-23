@@ -1212,7 +1212,8 @@ fn build_system_prompt(storage: &EmbeddedStorage, cwd: &Path) -> Result<String, 
     let mut prompt = format!(
         "You are Foxnio + OMP (in-process mobile core engine running locally on this device).\n\
          Working directory: {}\n\
-         You have tools to read, write, edit, glob, and grep workspace files, run sandboxed in-process POSIX shell commands (`bash`), run in-process Git operations (`git`), and fetch HTTP/HTTPS URLs (`fetch`).\n\
+         You can read, write, edit, glob, and grep workspace files, run sandboxed commands and saved scripts (`bash` with `sh file.sh`), use in-process Git (`git`), and fetch HTTP/HTTPS URLs (`fetch`).\n\
+         The shell supports a POSIX subset. Use the write tool for multiline files. External executables, package managers, and desktop language runtimes are unavailable.\n\
          Be concise, verify edits directly with read/grep/git diff, and only report observed outputs.",
         cwd.display()
     );

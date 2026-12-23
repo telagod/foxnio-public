@@ -94,7 +94,7 @@ pub fn available_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "bash",
-            description: "Run an in-process POSIX-subset shell command in the workspace (pipelines, redirections, file/text ops, git, curl). Runs sandboxed without external processes.",
+            description: "Run a command or sh script.sh [args...] in the workspace. Scripts use the same built-ins, pipelines, redirections, && and ||. Use grep and test with && to check results. No if/then, loops, external executables, Node.js, npm or Python.",
             parameters: json!({
                 "type": "object",
                 "properties": {

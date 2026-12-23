@@ -8,11 +8,14 @@ use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const SHELL_TIMEOUT_SECS: u64 = 30;
+const MAX_SCRIPT_BYTES: usize = 256 * 1024;
+const MAX_SCRIPT_DEPTH: u8 = 8;
 
 #[derive(Debug, Clone)]
 pub struct ShellResult {
@@ -53,11 +56,13 @@ enum JoinOp {
     Or,
 }
 
+#[derive(Clone)]
 struct ShellCtx<'a> {
     root: &'a Path,
     cwd: PathBuf,
     env: HashMap<String, String>,
     last_exit: i32,
+    script_depth: u8,
     http_client: &'a reqwest::Client,
 }
 
@@ -86,6 +91,7 @@ pub async fn exec_shell(
         cwd: start_cwd,
         env,
         last_exit: 0,
+        script_depth: 0,
         http_client,
     };
 
@@ -138,6 +144,8 @@ async fn run_script(ctx: &mut ShellCtx<'_>, script: &str) -> (i32, String) {
         if !should_run {
             continue;
         }
+        // Give cancellation and the outer shell timeout a turn between commands.
+        tokio::task::yield_now().await;
         let (code, out) = run_pipeline(ctx, &pipeline).await;
         last_code = code;
         ctx.last_exit = code;
@@ -576,6 +584,43 @@ async fn exec_simple_command(
     let err = |s: String| (1, Vec::new(), s.into_bytes());
 
     match name {
+        "sh" => {
+            let Some(file) = args.first().filter(|s| !s.starts_with('-')) else {
+                return err("usage: sh script [args...]\n".into());
+            };
+            if ctx.script_depth >= MAX_SCRIPT_DEPTH {
+                return err("sh: script nesting limit reached\n".into());
+            }
+            let path = match resolve_safe_path(ctx.root, &ctx.cwd, file, false) {
+                Ok(p) => p,
+                Err(e) => return err(format!("sh: {e}\n")),
+            };
+            let mut script = String::new();
+            if let Err(e) = fs::File::open(path)
+                .and_then(|f| f.take(MAX_SCRIPT_BYTES as u64 + 1).read_to_string(&mut script))
+            {
+                return err(format!("sh: {file}: {e}\n"));
+            }
+            if script.len() > MAX_SCRIPT_BYTES {
+                return err(format!("sh: {file}: script exceeds 256 KiB\n"));
+            }
+            // Subshells inherit the workspace but cannot change the caller's cwd or parameters.
+            let mut child = ShellCtx {
+                script_depth: ctx.script_depth + 1,
+                last_exit: 0,
+                ..ctx.clone()
+            };
+            child.env.retain(|name, _| !name.bytes().all(|b| b.is_ascii_digit()));
+            for (i, arg) in args.iter().enumerate() {
+                child.env.insert(i.to_string(), arg.clone());
+            }
+            let (code, output) = Box::pin(run_script(&mut child, &script)).await;
+            if code == 0 {
+                ok(output)
+            } else {
+                (code, Vec::new(), output.into_bytes())
+            }
+        }
         "true" => (0, Vec::new(), Vec::new()),
         "false" => (1, Vec::new(), Vec::new()),
         "pwd" => ok(format!("{}\n", ctx.cwd.display())),
@@ -681,6 +726,7 @@ async fn exec_simple_command(
                     | "sha256sum"
                     | "curl"
                     | "git"
+                    | "sh"
             ) {
                 ok(format!("/bin/{target}\n"))
             } else {
@@ -1706,6 +1752,38 @@ mod tests {
         assert!(git_res.output.contains("nothing to commit"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn saved_scripts_use_the_session_root_and_an_isolated_working_directory() {
+        let dir = std::env::temp_dir().join(format!("foxnio-script-{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let client = reqwest::Client::new();
+        fs::write(dir.join("sub/build.sh"), "#!/bin/sh\ncd .. && echo \"$1\" > result\n").unwrap();
+        let res = exec_shell(
+            &dir,
+            &dir,
+            "cd sub && sh build.sh 'from a file' && cat ../result",
+            &client,
+        )
+        .await;
+        assert_eq!(res.exit_code, 0, "{}", res.output);
+        assert_eq!(res.output, "from a file\n");
+        assert_eq!(res.cwd, fs::canonicalize(dir.join("sub")).unwrap());
+
+        fs::write(dir.join("loop.sh"), "sh loop.sh").unwrap();
+        fs::write(dir.join("large.sh"), " ".repeat(MAX_SCRIPT_BYTES + 1)).unwrap();
+        for (command, message) in [
+            ("sh ../outside.sh", "Access denied"),
+            ("sh loop.sh", "nesting limit"),
+            ("sh large.sh", "exceeds"),
+            ("sh -c true", "usage:"),
+        ] {
+            let result = exec_shell(&dir, &dir, command, &client).await;
+            assert_ne!(result.exit_code, 0);
+            assert!(result.output.contains(message), "{}", result.output);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
