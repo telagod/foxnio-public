@@ -1,6 +1,6 @@
 [package]
 name = "foxnio"
-version = "0.9.0"
+version = "0.9.1"
 description = "Cross-platform Foxnio presentation client + OMP core (Windows, macOS, Linux, Android, iOS)"
 authors = ["Foxnio Contributors"]
 license = "MIT"

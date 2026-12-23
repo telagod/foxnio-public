@@ -1,4 +1,4 @@
-export {};
+import { version } from "../package.json";
 
 interface ActiveAppServer {
   id: string;
@@ -26,7 +26,7 @@ function mountBridge(): void {
   const state: FoxnioBridgeGlobal = {
     platform: "app",
     isDesktop: false,
-    appVersion: "0.9.0",
+    appVersion: version,
     activeServer: null,
     openServerManager: () => {
       window.location.assign("/_foxnio/");

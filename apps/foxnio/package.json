@@ -1,6 +1,6 @@
 {
   "name": "foxnio",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "private": true,
   "description": "Cross-platform Foxnio presentation client + bundled OMP core (Windows, macOS, Linux, Android, iOS)",
   "scripts": {
