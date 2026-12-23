@@ -27,7 +27,7 @@ pub struct ShellResult {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
-    Word(String),
+    Word(Word),
     Pipe,
     And,
     Or,
@@ -37,11 +37,37 @@ enum Token {
     RedirIn,
 }
 
+// Byte offsets in the literal text preserve single quotes and escapes. Expanded
+// values are never parsed as shell syntax.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Word {
+    text: String,
+    variables: Vec<(usize, String)>,
+}
+
+impl Word {
+    fn expand(&self, ctx: &ShellCtx<'_>) -> String {
+        let mut value = String::with_capacity(self.text.len());
+        let mut start = 0;
+        for (offset, name) in &self.variables {
+            value.push_str(&self.text[start..*offset]);
+            if name == "?" {
+                value.push_str(&ctx.last_exit.to_string());
+            } else if let Some(var) = ctx.env.get(name) {
+                value.push_str(var);
+            }
+            start = *offset;
+        }
+        value.push_str(&self.text[start..]);
+        value
+    }
+}
+
 #[derive(Debug, Clone)]
 struct SimpleCommand {
-    argv: Vec<String>,
-    stdin_file: Option<String>,
-    stdout_file: Option<(String, bool)>,
+    argv: Vec<Word>,
+    stdin_file: Option<Word>,
+    stdout_file: Option<(Word, bool)>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,7 +150,7 @@ pub async fn exec_shell(
 }
 
 async fn run_script(ctx: &mut ShellCtx<'_>, script: &str) -> (i32, String) {
-    let Ok(tokens) = tokenize(script, &ctx.env, ctx.last_exit) else {
+    let Ok(tokens) = tokenize(script) else {
         return (2, "Syntax error: unterminated quote".to_string());
     };
     let chains = match parse_chains(&tokens) {
@@ -133,13 +159,11 @@ async fn run_script(ctx: &mut ShellCtx<'_>, script: &str) -> (i32, String) {
     };
 
     let mut combined = String::new();
-    let mut last_code = 0i32;
-
     for (op, pipeline) in chains {
         let should_run = match op {
             JoinOp::Seq => true,
-            JoinOp::And => last_code == 0,
-            JoinOp::Or => last_code != 0,
+            JoinOp::And => ctx.last_exit == 0,
+            JoinOp::Or => ctx.last_exit != 0,
         };
         if !should_run {
             continue;
@@ -147,7 +171,6 @@ async fn run_script(ctx: &mut ShellCtx<'_>, script: &str) -> (i32, String) {
         // Give cancellation and the outer shell timeout a turn between commands.
         tokio::task::yield_now().await;
         let (code, out) = run_pipeline(ctx, &pipeline).await;
-        last_code = code;
         ctx.last_exit = code;
         if !out.is_empty() {
             if !combined.is_empty() && !combined.ends_with('\n') {
@@ -157,7 +180,7 @@ async fn run_script(ctx: &mut ShellCtx<'_>, script: &str) -> (i32, String) {
         }
     }
 
-    (last_code, combined)
+    (ctx.last_exit, combined)
 }
 
 async fn run_pipeline(ctx: &mut ShellCtx<'_>, pipeline: &Pipeline) -> (i32, String) {
@@ -166,8 +189,9 @@ async fn run_pipeline(ctx: &mut ShellCtx<'_>, pipeline: &Pipeline) -> (i32, Stri
     let total = pipeline.commands.len();
 
     for (idx, cmd) in pipeline.commands.iter().enumerate() {
-        let mut stdin_bytes = if let Some(ref in_file) = cmd.stdin_file {
-            match resolve_safe_path(ctx.root, &ctx.cwd, in_file, false) {
+        let mut stdin_bytes = if let Some(file) = &cmd.stdin_file {
+            let in_file = file.expand(ctx);
+            match resolve_safe_path(ctx.root, &ctx.cwd, &in_file, false) {
                 Ok(p) => match fs::read(&p) {
                     Ok(b) => b,
                     Err(e) => return (1, format!("{in_file}: {e}")),
@@ -180,10 +204,15 @@ async fn run_pipeline(ctx: &mut ShellCtx<'_>, pipeline: &Pipeline) -> (i32, Stri
             pipe_data
         };
 
-        let (code, stdout, stderr) = exec_simple_command(ctx, cmd, &mut stdin_bytes).await;
+        let argv: Vec<_> = cmd.argv.iter().map(|word| word.expand(ctx)).collect();
+        let redirect = cmd
+            .stdout_file
+            .as_ref()
+            .map(|(file, append)| (file.expand(ctx), *append));
+        let (code, stdout, stderr) = exec_simple_command(ctx, &argv, &mut stdin_bytes).await;
         last_code = code;
 
-        if let Some((ref out_file, append)) = cmd.stdout_file {
+        if let Some((ref out_file, append)) = redirect {
             match resolve_safe_path(ctx.root, &ctx.cwd, out_file, true) {
                 Ok(p) => {
                     if let Some(parent) = p.parent() {
@@ -223,25 +252,14 @@ async fn run_pipeline(ctx: &mut ShellCtx<'_>, pipeline: &Pipeline) -> (i32, Stri
     (last_code, String::from_utf8_lossy(&pipe_data).to_string())
 }
 
-fn expand_var(name: &str, env: &HashMap<String, String>, last_exit: i32) -> String {
-    if name == "?" {
-        return last_exit.to_string();
-    }
-    env.get(name).cloned().unwrap_or_default()
-}
-
-fn tokenize(
-    input: &str,
-    env: &HashMap<String, String>,
-    last_exit: i32,
-) -> Result<Vec<Token>, String> {
+fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0usize;
     let mut tokens = Vec::new();
-    let mut cur = String::new();
+    let mut cur = Word::default();
     let mut has_word = false;
 
-    let flush = |tokens: &mut Vec<Token>, cur: &mut String, has_word: &mut bool| {
+    let flush = |tokens: &mut Vec<Token>, cur: &mut Word, has_word: &mut bool| {
         if *has_word {
             tokens.push(Token::Word(std::mem::take(cur)));
             *has_word = false;
@@ -307,7 +325,7 @@ fn tokenize(
                         i += 1;
                         break;
                     }
-                    cur.push(chars[i]);
+                    cur.text.push(chars[i]);
                     i += 1;
                 }
                 if !closed {
@@ -327,12 +345,12 @@ fn tokenize(
                     } else if c == '\\' {
                         if let Some(&next) = chars.get(i + 1) {
                             match next {
-                                'n' => cur.push('\n'),
-                                't' => cur.push('\t'),
-                                '\\' | '"' | '$' => cur.push(next),
+                                'n' => cur.text.push('\n'),
+                                't' => cur.text.push('\t'),
+                                '\\' | '"' | '$' => cur.text.push(next),
                                 other => {
-                                    cur.push('\\');
-                                    cur.push(other);
+                                    cur.text.push('\\');
+                                    cur.text.push(other);
                                 }
                             }
                             i += 2;
@@ -341,9 +359,9 @@ fn tokenize(
                         }
                     } else if c == '$' {
                         i += 1;
-                        cur.push_str(&read_var_ref(&chars, &mut i, env, last_exit));
+                        read_var_ref(&chars, &mut i, &mut cur);
                     } else {
-                        cur.push(c);
+                        cur.text.push(c);
                         i += 1;
                     }
                 }
@@ -354,7 +372,7 @@ fn tokenize(
             '\\' => {
                 has_word = true;
                 if let Some(&next) = chars.get(i + 1) {
-                    cur.push(next);
+                    cur.text.push(next);
                     i += 2;
                 } else {
                     i += 1;
@@ -363,11 +381,11 @@ fn tokenize(
             '$' => {
                 has_word = true;
                 i += 1;
-                cur.push_str(&read_var_ref(&chars, &mut i, env, last_exit));
+                read_var_ref(&chars, &mut i, &mut cur);
             }
             other => {
                 has_word = true;
-                cur.push(other);
+                cur.text.push(other);
                 i += 1;
             }
         }
@@ -376,17 +394,11 @@ fn tokenize(
     Ok(tokens)
 }
 
-fn read_var_ref(
-    chars: &[char],
-    i: &mut usize,
-    env: &HashMap<String, String>,
-    last_exit: i32,
-) -> String {
-    if chars.get(*i) == Some(&'?') {
+fn read_var_ref(chars: &[char], i: &mut usize, word: &mut Word) {
+    let name = if chars.get(*i) == Some(&'?') {
         *i += 1;
-        return last_exit.to_string();
-    }
-    if chars.get(*i) == Some(&'{') {
+        "?".to_string()
+    } else if chars.get(*i) == Some(&'{') {
         *i += 1;
         let mut name = String::new();
         while *i < chars.len() && chars[*i] != '}' {
@@ -396,18 +408,19 @@ fn read_var_ref(
         if chars.get(*i) == Some(&'}') {
             *i += 1;
         }
-        return expand_var(&name, env, last_exit);
-    }
-    let mut name = String::new();
-    while *i < chars.len() && (chars[*i].is_ascii_alphanumeric() || chars[*i] == '_') {
-        name.push(chars[*i]);
-        *i += 1;
-    }
-    if name.is_empty() {
-        "$".to_string()
+        name
     } else {
-        expand_var(&name, env, last_exit)
-    }
+        let start = *i;
+        while *i < chars.len() && (chars[*i].is_ascii_alphanumeric() || chars[*i] == '_') {
+            *i += 1;
+        }
+        if start == *i {
+            word.text.push('$');
+            return;
+        }
+        chars[start..*i].iter().collect()
+    };
+    word.variables.push((word.text.len(), name));
 }
 
 fn parse_chains(tokens: &[Token]) -> Result<Vec<(JoinOp, Pipeline)>, String> {
@@ -571,14 +584,11 @@ fn decode_c_escapes(s: &str) -> String {
 
 async fn exec_simple_command(
     ctx: &mut ShellCtx<'_>,
-    cmd: &SimpleCommand,
+    argv: &[String],
     stdin: &mut Vec<u8>,
 ) -> (i32, Vec<u8>, Vec<u8>) {
-    if cmd.argv.is_empty() {
-        return (0, Vec::new(), Vec::new());
-    }
-    let name = cmd.argv[0].as_str();
-    let args = &cmd.argv[1..];
+    let name = argv[0].as_str();
+    let args = &argv[1..];
 
     let ok = |s: String| (0, s.into_bytes(), Vec::new());
     let err = |s: String| (1, Vec::new(), s.into_bytes());
@@ -1752,6 +1762,34 @@ mod tests {
         assert!(git_res.output.contains("nothing to commit"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn variables_expand_when_the_pipeline_runs() {
+        let dir = std::env::temp_dir().join(format!("foxnio-vars-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("status.sh"), "false\necho 失败=$?\nfalse\n").unwrap();
+        let client = reqwest::Client::new();
+        let result = exec_shell(
+            &dir,
+            &dir,
+            r#"echo sent | grep other; echo missing=$?; false; echo "fail=${?}"
+false && echo skipped || echo "$?$?" '$?' \$?
+sh status.sh; echo script=$?
+export name='file one' && echo 'literal $?' > "$name" && cat < "$name"
+mkdir sub && cd sub && echo "$PWD""#,
+            &client,
+        )
+        .await;
+        assert_eq!(result.exit_code, 0, "{}", result.output);
+        assert_eq!(
+            result.output,
+            format!(
+                "missing=1\nfail=1\n11 $? $?\n失败=1\nscript=1\nliteral $?\n{}\n",
+                result.cwd.display()
+            )
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
